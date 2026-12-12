@@ -24,6 +24,9 @@ pub struct Endpoint {
     pub name: String,
     pub kind: EndpointKind,
     pub channels: usize,
+    /// PipeWire channel positions in wire-index order. Older daemons omit this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_positions: Vec<String>,
     pub property: Option<model::AppProperty>,
     pub value: Option<String>,
 }

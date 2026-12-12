@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tributary_sdk::{
-    Client, EndpointKind, Peaks, Snapshot, Status,
+    Client, Endpoint, EndpointKind, Peaks, Snapshot, Status,
     model::{
         AppProperty, Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
         default_channel_name, identity,
@@ -106,7 +106,6 @@ enum Dialog {
         title: &'static str,
         search: Entity<TextInput>,
         sections: Sections,
-        deletion: Option<&'static str>,
     },
     Preferences(Preferences),
     Wires(wiring::Editor),
@@ -520,7 +519,6 @@ impl View {
             title,
             search,
             sections,
-            deletion: None,
         });
     }
     fn monitor_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1053,94 +1051,6 @@ impl View {
             })
     }
 
-    fn output_source(
-        &self,
-        device: &Device,
-        config: &Config,
-        channel: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let current: Vec<_> = device
-            .sources
-            .iter()
-            .flat_map(|source| {
-                source
-                    .wires
-                    .iter()
-                    .filter(move |wire| usize::from(wire.to) == channel)
-                    .map(move |wire| (source, wire.from))
-            })
-            .collect();
-        let label = match current.as_slice() {
-            [] => "No source".into(),
-            [(source, input)] => {
-                let route = Route::source(source, device, config, &self.status);
-                format!("{} · {}", source.name, route.inputs[usize::from(*input)])
-            }
-            _ => format!("{} sources", current.len()),
-        };
-        let id = device.id.clone();
-        let replacing = !current.is_empty();
-        button(
-            ("output-source", channel),
-            label,
-            cx,
-            move |view, window, cx| {
-                let Some(snapshot) = &view.snapshot else {
-                    return;
-                };
-                let Some(device) = snapshot
-                    .config
-                    .devices
-                    .iter()
-                    .find(|device| device.id == id)
-                else {
-                    return;
-                };
-                let edit = |selected: Option<(String, u8)>| -> Edit {
-                    let id = id.clone();
-                    Rc::new(move |config| {
-                        if let Some(device) =
-                            config.devices.iter_mut().find(|device| device.id == id)
-                            && channel < device.channels.len()
-                        {
-                            for source in &mut device.sources {
-                                source.wires.retain(|wire| usize::from(wire.to) != channel);
-                                if let Some((route, from)) = &selected
-                                    && source.id == *route
-                                {
-                                    source.wires.push(Wire {
-                                        from: *from,
-                                        to: channel as u8,
-                                    });
-                                }
-                            }
-                        }
-                    })
-                };
-                let mut choices = vec![("No source".into(), edit(None))];
-                for source in &device.sources {
-                    let route = Route::source(source, device, &snapshot.config, &view.status);
-                    choices.extend(route.inputs.iter().enumerate().map(|(index, name)| {
-                        (
-                            format!("{} · {name}", route.name),
-                            edit(Some((route.id.clone(), index as u8))),
-                        )
-                    }));
-                }
-                view.picker(
-                    "Choose Output Source",
-                    vec![("Sources", choices)],
-                    window,
-                    cx,
-                );
-                if let Some(Dialog::Picker { deletion, .. }) = &mut view.dialog {
-                    *deletion = replacing.then_some("Channel wiring changed");
-                }
-            },
-        )
-    }
-
     fn device_editor(
         &self,
         device: &Device,
@@ -1180,89 +1090,59 @@ impl View {
                 let remove = device.id.clone();
                 card()
                     .id(("pair", pair))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(subdued(format!(
-                                "Channels {}–{}",
-                                pair * 2 + 1,
-                                pair * 2 + 2
-                            )))
-                            .when(device.channels.len() > 2, |header| {
-                                header.child(button("remove", "Remove", cx, move |view, window, _| {
+                    .when(device.channels.len() > 2, |card| {
+                        card.child(
+                            row()
+                                .justify_between()
+                                .child(subdued(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)))
+                                .child(button("remove", "Remove", cx, move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_pair(&remove, pair),
                                         Some("Channel pair deleted"),
                                     ) {
                                         window.focus(&view.focus);
                                     }
-                                }))
-                            }),
-                    )
+                                })),
+                        )
+                    })
                     .children(names.iter().enumerate().map(|(index, name)| {
                         let channel = pair * 2 + index;
                         let id = device.id.clone();
                         let name = name.clone();
-                        let label = name.clone();
-                        column()
-                            .child(
-                                row()
-                                    .when(!narrow, |row| {
-                                        row.child(layout.port(
-                                            wiring::Socket::Input(channel as u8),
-                                            "●".into(),
-                                            &device.id,
-                                            self,
-                                            cx,
-                                        ))
-                                    })
-                                    .child(
-                                        button(
-                                            ("channel", channel),
-                                            label,
-                                            cx,
-                                            move |view, window, cx| {
-                                                let id = id.clone();
-                                                let original_name = name.clone();
-                                                view.text_dialog(
-                                                    "Rename Channel",
-                                                    &name,
-                                                    move |view, name| {
-                                                        view.try_commit(|config| {
-                                                            let label = config.devices.iter_mut()
-                                                                .find(|device| device.id == id)
-                                                                .and_then(|device| device.channels.get_mut(channel))
-                                                                .ok_or("This channel is no longer available")?;
-                                                            if label != &original_name {
-                                                                return Err("The channel changed. Reopen it to edit its current name.");
-                                                            }
-                                                            *label = name;
-                                                            Ok(())
-                                                        }, None)
-                                                    },
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap(),
-                                    )
-                                    .when(!narrow, |row| {
-                                        row.child(layout.port(
-                                            wiring::Socket::Send(channel as u8),
-                                            "●".into(),
-                                            &device.id,
-                                            self,
-                                            cx,
-                                        ))
-                                    }),
-                            )
-                            .when(narrow, |line| {
-                                line.child(self.output_source(device, config, channel, cx))
-                            })
+                        let label = channel_label(channel, &name);
+                        let rename = button(("channel", channel), label.clone(), cx, move |view, window, cx| {
+                            let id = id.clone();
+                            let original_name = name.clone();
+                            view.text_dialog(
+                                "Rename Channel",
+                                &name,
+                                move |view, name| {
+                                    view.try_commit(|config| {
+                                        let label = config.devices.iter_mut()
+                                            .find(|device| device.id == id)
+                                            .and_then(|device| device.channels.get_mut(channel))
+                                            .ok_or("This channel is no longer available")?;
+                                        if label != &original_name {
+                                            return Err("The channel changed. Reopen it to edit its current name.");
+                                        }
+                                        *label = name;
+                                        Ok(())
+                                    }, None)
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                        row()
+                            .when(!narrow, |row| row.child(layout.port(
+                                wiring::Socket::Input(channel as u8), format!("Receive · {label}").into(),
+                                &device.id, self, cx,
+                            )))
+                            .child(rename.flex_1().min_w_0().overflow_hidden().whitespace_nowrap())
+                            .when(!narrow, |row| row.child(layout.port(
+                                wiring::Socket::Send(channel as u8), format!("Send · {label}").into(),
+                                &device.id, self, cx,
+                            )))
                     }))
             });
         let panel = || {
@@ -1433,7 +1313,19 @@ impl View {
                     } else {
                         wiring::Socket::Source(route.id.clone(), index as u8)
                     };
-                    layout.port(socket, label.clone().into(), &device.id, self, cx)
+                    let label = channel_label(index, label);
+                    let jack = layout.port(socket, label.clone().into(), &device.id, self, cx);
+                    let name = div()
+                        .min_w_0()
+                        .text_sm()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(label);
+                    if monitor {
+                        row().w_full().child(jack).child(name)
+                    } else {
+                        row().w_full().justify_end().child(name).child(jack)
+                    }
                 }))
         };
         let wire_count = route.wires.len();
@@ -1637,10 +1529,8 @@ impl View {
                 title,
                 search,
                 sections,
-                deletion,
             } => {
                 let revision = *revision;
-                let deletion = *deletion;
                 let query = search.read(cx).value().trim().to_lowercase();
                 let mut body = column().child(search.clone());
                 let mut any = false;
@@ -1671,7 +1561,7 @@ impl View {
                                         view.notice("Routing changed. Reopen this list to see the current choices.", None);
                                         return;
                                     }
-                                    if view.commit(|config| edit(config), deletion) {
+                                    if view.commit(|config| edit(config), None) {
                                         view.dialog = None;
                                         window.focus(&view.focus);
                                     }
@@ -1812,33 +1702,58 @@ struct Route {
     capture_mute: Option<bool>,
 }
 
-fn numbered(count: usize) -> Vec<String> {
-    (1..=count.clamp(1, 64))
-        .map(|index| format!("Channel {index}"))
+fn channel_label(index: usize, name: &str) -> String {
+    let number = index + 1;
+    if name == format!("Channel {number}") {
+        format!("Ch {number}")
+    } else {
+        format!("{number} · {name}")
+    }
+}
+
+fn endpoint_labels(endpoint: Option<&Endpoint>, wired: usize) -> Vec<String> {
+    let count = endpoint.map_or(0, |item| item.channels);
+    let width = if count == 0 { 2 } else { count };
+    (0..width.max(wired).min(64))
+        .map(|index| {
+            let position = endpoint
+                .and_then(|item| item.channel_positions.get(index))
+                .map(String::as_str);
+            match position {
+                Some("FL") => "Left".into(),
+                Some("FR") => "Right".into(),
+                Some("MONO") => "Mono".into(),
+                None | Some("") if count == 1 && index == 0 => "Mono".into(),
+                _ => format!("Channel {}", index + 1),
+            }
+        })
         .collect()
 }
 
 impl Route {
     fn source(source: &Source, device: &Device, config: &Config, status: &Status) -> Self {
-        let (count, labels, capture_mute) = match &source.kind {
-            SourceKind::PassThru => (device.channels.len(), Some(device.channels.clone()), None),
+        let wired = source
+            .wires
+            .iter()
+            .map(|wire| usize::from(wire.from) + 1)
+            .max()
+            .unwrap_or(0);
+        let (inputs, capture_mute) = match &source.kind {
+            SourceKind::PassThru => (device.channels.clone(), None),
             SourceKind::Device { device } => {
                 let upstream = config.devices.iter().find(|item| &item.id == device);
                 (
-                    upstream.map_or(2, |item| item.channels.len()),
-                    upstream.map(|item| item.channels.clone()),
+                    upstream.map_or_else(
+                        || endpoint_labels(None, wired),
+                        |item| item.channels.clone(),
+                    ),
                     None,
                 )
             }
-            SourceKind::Hardware { node } => (
-                status
-                    .endpoints
-                    .iter()
-                    .find(|endpoint| &endpoint.node == node)
-                    .map_or(2, |endpoint| endpoint.channels),
-                None,
-                None,
-            ),
+            SourceKind::Hardware { node } => {
+                let endpoint = status.endpoints.iter().find(|item| &item.node == node);
+                (endpoint_labels(endpoint, wired), None)
+            }
             SourceKind::Application {
                 property,
                 value,
@@ -1850,25 +1765,15 @@ impl Route {
                         .is_some_and(|item| item.key() == property.key())
                         && endpoint.value.as_ref() == Some(value)
                 });
-                (
-                    endpoint.map_or(2, |endpoint| endpoint.channels),
-                    None,
-                    Some(*mute_when_capturing),
-                )
+                (endpoint_labels(endpoint, wired), Some(*mute_when_capturing))
             }
         };
-        let wired = source
-            .wires
-            .iter()
-            .map(|wire| usize::from(wire.from) + 1)
-            .max()
-            .unwrap_or(0);
         Self {
             id: source.id.clone(),
             name: source.name.clone(),
             controls: source.controls.clone(),
             wires: source.wires.clone(),
-            inputs: labels.unwrap_or_else(|| numbered(count.max(wired))),
+            inputs,
             outputs: device.channels.clone(),
             monitor: false,
             dynamic: source.controls.enabled && !matches!(source.kind, SourceKind::PassThru),
@@ -1877,11 +1782,10 @@ impl Route {
     }
 
     fn monitor(monitor: &Monitor, device: &Device, status: &Status) -> Self {
-        let count = status
+        let endpoint = status
             .endpoints
             .iter()
-            .find(|endpoint| endpoint.node == monitor.node)
-            .map_or(2, |endpoint| endpoint.channels);
+            .find(|endpoint| endpoint.node == monitor.node);
         let wired = monitor
             .wires
             .iter()
@@ -1894,10 +1798,35 @@ impl Route {
             controls: monitor.controls.clone(),
             wires: monitor.wires.clone(),
             inputs: device.channels.clone(),
-            outputs: numbered(count.max(wired)),
+            outputs: endpoint_labels(endpoint, wired),
             monitor: true,
             dynamic: monitor.controls.enabled,
             capture_mute: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn channel_names_follow_port_positions_and_keep_offline_wires_addressable() {
+        let mut input: Endpoint = serde_json::from_value(serde_json::json!({
+            "node": "test", "name": "Test Input", "kind": "input", "channels": 2
+        }))
+        .unwrap();
+        assert_eq!(endpoint_labels(Some(&input), 0), ["Channel 1", "Channel 2"]);
+        input.channel_positions = vec!["FR".into(), "FL".into()];
+        assert_eq!(
+            endpoint_labels(Some(&input), 3),
+            ["Right", "Left", "Channel 3"]
+        );
+        input.channels = 1;
+        input.channel_positions.clear();
+        assert_eq!(endpoint_labels(Some(&input), 1), ["Mono"]);
+        assert_eq!(channel_label(0, "Presenter"), "1 · Presenter");
+        assert_eq!(channel_label(2, "Channel 3"), "Ch 3");
+        assert_eq!(endpoint_labels(None, 64).len(), 64);
     }
 }

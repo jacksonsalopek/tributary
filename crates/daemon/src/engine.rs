@@ -193,17 +193,23 @@ impl Graph {
                             (!value.is_empty()).then(|| (Some(property), Some(value.to_owned())))
                         })
                         .unwrap_or_default();
-                let ports = self.ports(id, direction).len();
-                let channels = if ports == 0 {
+                let ports = self.ports(id, direction);
+                let channels = if ports.is_empty() {
                     number(props, "audio.channels").unwrap_or_default().min(64) as usize
                 } else {
-                    ports
+                    ports.len()
                 };
+                let channel_positions = ports
+                    .iter()
+                    .take(64)
+                    .map(|port| prop(&self.ports[port], "audio.channel").to_owned())
+                    .collect();
                 Some(Endpoint {
                     node: node.into(),
                     name: name.into(),
                     kind,
                     channels,
+                    channel_positions,
                     property,
                     value,
                 })
@@ -876,15 +882,19 @@ mod tests {
             ]),
         );
         assert_eq!(graph.endpoints()[0].channels, 1);
-        for port in [11, 12] {
+        for (port, index, position) in [(11, "1", "FR"), (12, "0", "FL")] {
             graph.ports.insert(
                 port,
                 Properties::from([
                     ("node.id".into(), "10".into()),
                     ("port.direction".into(), "out".into()),
+                    ("port.id".into(), index.into()),
+                    ("audio.channel".into(), position.into()),
                 ]),
             );
         }
-        assert_eq!(graph.endpoints()[0].channels, 2);
+        let endpoint = &graph.endpoints()[0];
+        assert_eq!(endpoint.channels, 2);
+        assert_eq!(endpoint.channel_positions, ["FL", "FR"]);
     }
 }
