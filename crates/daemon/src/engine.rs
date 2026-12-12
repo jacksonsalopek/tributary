@@ -193,11 +193,17 @@ impl Graph {
                             (!value.is_empty()).then(|| (Some(property), Some(value.to_owned())))
                         })
                         .unwrap_or_default();
+                let ports = self.ports(id, direction).len();
+                let channels = if ports == 0 {
+                    number(props, "audio.channels").unwrap_or_default().min(64) as usize
+                } else {
+                    ports
+                };
                 Some(Endpoint {
                     node: node.into(),
                     name: name.into(),
                     kind,
-                    channels: self.ports(id, direction).len(),
+                    channels,
                     property,
                     value,
                 })
@@ -855,5 +861,30 @@ mod tests {
         assert!(would_cycle(4, 4, &edges));
         assert!(!would_cycle(5, 1, &edges));
         assert!(!would_cycle(1, 4, &edges));
+    }
+
+    #[test]
+    fn input_channel_count_uses_advertised_format_until_ports_appear() {
+        let mut graph = Graph::default();
+        graph.nodes.insert(
+            10,
+            Properties::from([
+                ("node.name".into(), "Microphone".into()),
+                ("media.class".into(), "Audio/Source".into()),
+                ("device.id".into(), "8".into()),
+                ("audio.channels".into(), "1".into()),
+            ]),
+        );
+        assert_eq!(graph.endpoints()[0].channels, 1);
+        for port in [11, 12] {
+            graph.ports.insert(
+                port,
+                Properties::from([
+                    ("node.id".into(), "10".into()),
+                    ("port.direction".into(), "out".into()),
+                ]),
+            );
+        }
+        assert_eq!(graph.endpoints()[0].channels, 2);
     }
 }

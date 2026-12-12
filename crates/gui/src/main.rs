@@ -660,13 +660,12 @@ fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> (Str
         title,
         Rc::new(move |config| {
             if let Some(device) = config.devices.iter_mut().find(|item| item.id == id) {
-                device.sources.push(Source {
-                    id: new_id(),
-                    name: name.clone(),
-                    kind: kind.clone(),
-                    controls: Controls::default(),
-                    wires: identity(count.min(device.channels.len())),
-                });
+                device.sources.push(Source::new(
+                    name.clone(),
+                    kind.clone(),
+                    count,
+                    device.channels.len(),
+                ));
             }
         }),
     )

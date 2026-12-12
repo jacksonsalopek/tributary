@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use std::io::{self, Read};
 use tributary_sdk::{
-    Client,
+    Client, EndpointKind,
     model::{AppProperty, Config, Controls, Device, Monitor, Source, SourceKind, Wire, identity},
     new_id,
 };
@@ -115,65 +115,68 @@ fn main() -> Result<()> {
         [mode @ ("enable" | "disable"), id] => device(config, id)?.enabled = *mode == "enable",
         ["source", id, rest @ ..] => {
             let (name, kind, count) = match rest {
-                ["pass"] => ("Pass-Thru", SourceKind::PassThru, 64),
-                ["hardware", node] => (
-                    *node,
-                    SourceKind::Hardware {
-                        node: (*node).into(),
-                    },
-                    client
+                ["pass"] => ("Pass-Thru".to_owned(), SourceKind::PassThru, 64),
+                ["hardware", node] => {
+                    let endpoint = client
                         .status()?
                         .endpoints
                         .into_iter()
-                        .find(|e| e.node == *node)
-                        .map_or(2, |e| e.channels),
-                ),
+                        .find(|e| e.kind == EndpointKind::Input && e.node == *node);
+                    let (name, count) =
+                        endpoint.map_or_else(|| ((*node).to_owned(), 0), |e| (e.name, e.channels));
+                    (
+                        name,
+                        SourceKind::Hardware {
+                            node: (*node).into(),
+                        },
+                        count,
+                    )
+                }
                 ["device", source] => {
                     let upstream = device(config, source)?;
-                    let route = Source {
-                        id: new_id(),
-                        name: upstream.name.clone(),
-                        kind: SourceKind::Device {
+                    (
+                        upstream.name.clone(),
+                        SourceKind::Device {
                             device: (*source).into(),
                         },
-                        controls: Controls::default(),
-                        wires: identity(
-                            upstream
-                                .channels
-                                .len()
-                                .min(device(config, id)?.channels.len()),
-                        ),
-                    };
-                    let route_id = route.id.clone();
-                    device(config, id)?.sources.push(route);
-                    client.replace(snapshot.revision, config)?;
-                    println!("{route_id}");
-                    return Ok(());
+                        upstream.channels.len(),
+                    )
                 }
-                ["app", property, value] => (
-                    *value,
-                    SourceKind::Application {
-                        property: match *property {
-                            "name" => AppProperty::Name,
-                            "binary" => AppProperty::Binary,
-                            "flatpak" => AppProperty::Flatpak,
-                            _ => bail!("Expected name, binary, or flatpak"),
+                ["app", property, value] => {
+                    let property = match *property {
+                        "name" => AppProperty::Name,
+                        "binary" => AppProperty::Binary,
+                        "flatpak" => AppProperty::Flatpak,
+                        _ => bail!("Expected name, binary, or flatpak"),
+                    };
+                    let channels = client
+                        .status()?
+                        .endpoints
+                        .into_iter()
+                        .filter(|endpoint| {
+                            endpoint.kind == EndpointKind::Application
+                                && endpoint
+                                    .property
+                                    .is_some_and(|key| key.key() == property.key())
+                                && endpoint.value.as_deref() == Some(*value)
+                        })
+                        .map(|endpoint| endpoint.channels)
+                        .max()
+                        .unwrap_or(0);
+                    (
+                        (*value).to_owned(),
+                        SourceKind::Application {
+                            property,
+                            value: (*value).into(),
+                            mute_when_capturing: true,
                         },
-                        value: (*value).into(),
-                        mute_when_capturing: true,
-                    },
-                    2,
-                ),
+                        channels,
+                    )
+                }
                 _ => bail!("{HELP}"),
             };
             let device = device(config, id)?;
-            let route = Source {
-                id: new_id(),
-                name: name.into(),
-                kind,
-                controls: Controls::default(),
-                wires: identity(count.min(device.channels.len())),
-            };
+            let route = Source::new(name, kind, count, device.channels.len());
             let route_id = route.id.clone();
             device.sources.push(route);
             client.replace(snapshot.revision, config)?;

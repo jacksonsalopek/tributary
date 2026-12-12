@@ -131,6 +131,34 @@ pub fn identity(count: usize) -> Vec<Wire> {
         .collect()
 }
 
+impl Source {
+    /// Build the initial mapping for a newly added source. A single-channel
+    /// microphone feeds both sides of the first stereo pair.
+    pub fn new(
+        name: impl Into<String>,
+        kind: SourceKind,
+        input_channels: usize,
+        output_channels: usize,
+    ) -> Self {
+        let inputs = if input_channels == 0 {
+            2
+        } else {
+            input_channels
+        };
+        let mut wires = identity(inputs.min(output_channels));
+        if inputs == 1 && output_channels >= 2 && matches!(kind, SourceKind::Hardware { .. }) {
+            wires.push(Wire { from: 0, to: 1 });
+        }
+        Self {
+            id: crate::new_id(),
+            name: name.into(),
+            kind,
+            controls: Controls::default(),
+            wires,
+        }
+    }
+}
+
 impl Config {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported configuration version");
@@ -271,13 +299,7 @@ impl Device {
             name: name.into(),
             enabled: true,
             channels: (0..count).map(default_channel_name).collect(),
-            sources: vec![Source {
-                id: crate::new_id(),
-                name: "Pass-Thru".into(),
-                kind: SourceKind::PassThru,
-                controls: Controls::default(),
-                wires: identity(count),
-            }],
+            sources: vec![Source::new("Pass-Thru", SourceKind::PassThru, count, count)],
             monitors: Vec::new(),
         }
     }
@@ -378,5 +400,31 @@ impl Config {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_microphone_wiring() {
+        let mic = |inputs, outputs| {
+            Source::new(
+                "Microphone",
+                SourceKind::Hardware { node: "mic".into() },
+                inputs,
+                outputs,
+            )
+            .wires
+        };
+
+        assert_eq!(
+            mic(1, 8),
+            vec![Wire { from: 0, to: 0 }, Wire { from: 0, to: 1 }]
+        );
+        assert_eq!(mic(0, 8), identity(2));
+        assert_eq!(mic(2, 8), identity(2));
+        assert_eq!(mic(6, 4), identity(4));
     }
 }
