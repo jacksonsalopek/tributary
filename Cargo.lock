@@ -5892,6 +5892,7 @@ dependencies = [
  "futures",
  "gio",
  "gpui",
+ "rust-embed",
  "serde_json",
  "tributary-sdk",
  "unicode-segmentation",
