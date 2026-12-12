@@ -93,7 +93,8 @@ impl Layout {
         .when(named_port, |port| {
             port.w_full()
                 .max_w(px(154.))
-                .truncate()
+                .whitespace_nowrap()
+                .overflow_hidden()
                 .tooltip(move |_, cx| cx.new(|_| SocketLabel(tooltip.clone())).into())
         })
         .text_center()
