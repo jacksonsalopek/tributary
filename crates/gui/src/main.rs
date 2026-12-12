@@ -126,8 +126,7 @@ struct View {
     peaks: Peaks,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
-    socket: Option<wiring::Socket>,
-    wire: Option<(String, Wire)>,
+    cable_drag: Option<wiring::CableDrag>,
     narrow_editor: bool,
     focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
@@ -178,8 +177,7 @@ impl View {
             peaks: Peaks::new(),
             dialog: None,
             notice: None,
-            socket: None,
-            wire: None,
+            cable_drag: None,
             narrow_editor: false,
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
@@ -245,8 +243,7 @@ impl View {
                 .devices
                 .first()
                 .map(|device| device.id.clone());
-            self.socket = None;
-            self.wire = None;
+            self.cable_drag = None;
         }
     }
 
@@ -424,8 +421,7 @@ impl View {
     fn select(&mut self, id: Option<String>) {
         self.selected = id;
         self.narrow_editor = true;
-        self.socket = None;
-        self.wire = None;
+        self.cable_drag = None;
     }
 
     fn shortcuts(&mut self, cx: &mut Context<Self>) {
@@ -794,6 +790,9 @@ impl gpui::Render for View {
         let editor_width = if narrow { width } else { width - px(240.) };
         let stacked = editor_width < px(840.);
         let dialog_open = self.dialog.is_some();
+        if stacked && !dialog_open {
+            self.cable_drag = None;
+        }
         let client_decorations = matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
@@ -818,11 +817,6 @@ impl gpui::Render for View {
             .text_color(rgb(TEXT))
             .text_sm()
             .track_focus(&self.focus)
-            .on_mouse_move(cx.listener(|view, _, _, cx| {
-                if view.socket.is_some() {
-                    cx.notify();
-                }
-            }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "tab" => {
@@ -844,18 +838,13 @@ impl gpui::Render for View {
                         }
                         cx.stop_propagation();
                     }
+                    "escape" if view.cable_drag.take().is_some() => {
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                     "escape" if view.dialog.is_some() => {
                         view.dialog = None;
                         window.focus(&view.focus);
-                        cx.notify();
-                    }
-                    "escape" => {
-                        view.socket = None;
-                        view.wire = None;
-                        cx.notify();
-                    }
-                    "delete" if view.dialog.is_none() && view.wire.is_some() => {
-                        view.delete_selected_wire();
                         cx.notify();
                     }
                     "enter" if matches!(&view.dialog, Some(Dialog::Text { input, .. }) if input.focus_handle(cx).is_focused(window)) => {
@@ -890,6 +879,9 @@ impl gpui::Render for View {
                 )
             })
             .when(dialog_open, |root| root.child(self.dialog(cx)))
+            .when(self.cable_drag.as_ref().is_some_and(wiring::CableDrag::moving_wire), |root| {
+                root.child(wiring::disconnect_target(cx))
+            })
     }
 }
 
@@ -1392,14 +1384,6 @@ impl View {
             .child(diagram.when(!narrow, |diagram| {
                 diagram.child(layout.canvas(device, self, cx))
             }))
-            .when(self.wire.is_some() && !narrow, |editor| {
-                editor.child(button(
-                    "delete-wire",
-                    "Delete Selected Wire",
-                    cx,
-                    |view, _, _| view.delete_selected_wire(),
-                ))
-            })
     }
 
     fn route_card(

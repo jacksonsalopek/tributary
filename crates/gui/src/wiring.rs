@@ -1,9 +1,11 @@
 use super::{
-    ACCENT, BACKGROUND, Dialog, Route, SELECTED, View, button, column, heading, row, subdued,
+    ACCENT, BACKGROUND, BORDER, CONTROL, MUTED, Route, SELECTED, View, column, heading, row,
+    subdued,
 };
 use gpui::{
-    Context, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, SharedString, canvas, div,
-    point, prelude::*, px, rgb,
+    Context, CursorStyle, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, SharedString, canvas, div, point, prelude::*, px,
+    rgb,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use tributary_sdk::model::{Device, Wire};
@@ -38,23 +40,42 @@ impl Socket {
     }
 }
 
-struct SocketLabel(SharedString);
+#[derive(Clone)]
+pub struct CableDrag {
+    device: String,
+    revision: u64,
+    anchor: Socket,
+    previous: Option<(String, Wire)>,
+    pressed_at: Point<Pixels>,
+    moved: bool,
+}
 
-impl gpui::Render for SocketLabel {
+impl CableDrag {
+    pub fn moving_wire(&self) -> bool {
+        self.moved && self.previous.is_some()
+    }
+}
+
+struct PortTip(SharedString);
+
+impl gpui::Render for PortTip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(320.))
-            .px_2()
+        column()
             .rounded_md()
-            .bg(rgb(ACCENT))
-            .text_color(rgb(BACKGROUND))
+            .bg(rgb(CONTROL))
+            .p_2()
+            .gap_0()
             .child(self.0.clone())
+            .child(subdued(
+                "Drag a jack to connect. Drag a cable to move or disconnect.",
+            ))
     }
 }
 
 #[derive(Default)]
 pub struct Layout {
-    ports: Rc<RefCell<HashMap<Socket, Point<Pixels>>>>,
+    ports: Rc<RefCell<HashMap<Socket, Hitbox>>>,
+    modal: bool,
 }
 
 impl Layout {
@@ -64,73 +85,56 @@ impl Layout {
         label: SharedString,
         device: &str,
         view: &View,
-        cx: &Context<View>,
+        _: &Context<View>,
     ) -> impl IntoElement + use<> {
         let ports = self.ports.clone();
-        let location = socket.clone();
-        let click = socket.clone();
-        let id = device.to_owned();
-        let drop_id = id.clone();
-        let named_port = matches!(socket, Socket::Source(..) | Socket::Monitor(..));
-        let tooltip = label.clone();
-        let drag_label = label.clone();
-        button(
-            SharedString::from(format!("{socket:?}")),
-            label,
-            cx,
-            move |view, _, _| {
-                if let Some(previous) = view.socket.take() {
-                    if previous != click && !view.connect(&id, &previous, &click) {
-                        view.socket = Some(click.clone());
-                    }
-                } else {
-                    view.socket = Some(click.clone());
-                }
-            },
-        )
-        .relative()
-        .min_w(px(23.))
-        .when(named_port, |port| {
-            port.w_full()
-                .max_w(px(154.))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .tooltip(move |_, cx| cx.new(|_| SocketLabel(tooltip.clone())).into())
-        })
-        .text_center()
-        .text_xs()
-        .when(view.socket.as_ref() == Some(&socket), |port| {
-            port.bg(rgb(SELECTED))
-                .text_color(rgb(ACCENT))
-                .border_color(rgb(ACCENT))
-        })
-        .on_drag(socket.clone(), move |_: &Socket, _, _, cx| {
-            cx.new(|_| SocketLabel(drag_label.clone()))
-        })
-        .on_drop(cx.listener(move |view, from: &Socket, _, cx| {
-            view.socket = None;
-            view.connect(&drop_id, from, &socket);
-            cx.notify();
-        }))
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    let x = if location.sends() {
-                        bounds.right()
-                    } else {
-                        bounds.left()
-                    };
-                    ports
-                        .borrow_mut()
-                        .insert(location.clone(), point(x, bounds.center().y));
-                },
-                |_, _, _, _| {},
+        let drag = view.cable_drag.as_ref().filter(|drag| {
+            drag.moved && drag.device == device && self.modal == view.dialog.is_some()
+        });
+        let compatible = drag.is_some_and(|drag| drag.anchor.connection(&socket).is_some());
+        let color = match drag {
+            Some(drag) if compatible || drag.anchor == socket => ACCENT,
+            Some(_) => BORDER,
+            None => 0x91b3ae,
+        };
+        div()
+            .id(SharedString::from(format!("{socket:?}")))
+            .size(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor(if drag.is_some() && !compatible {
+                CursorStyle::OperationNotAllowed
+            } else {
+                CursorStyle::Crosshair
+            })
+            .hover(|s| s.bg(rgb(SELECTED)))
+            .tooltip(move |_, cx| cx.new(|_| PortTip(label.clone())).into())
+            .relative()
+            .child(
+                div()
+                    .size(px(12.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(color))
+                    .bg(rgb(BACKGROUND)),
             )
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0(),
-        )
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        ports.borrow_mut().insert(
+                            socket.clone(),
+                            window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                        );
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
     }
 
     pub fn canvas(
@@ -140,26 +144,28 @@ impl Layout {
         cx: &Context<View>,
     ) -> impl IntoElement + use<> {
         let ports = self.ports.clone();
-        let selected = view.wire.clone();
-        let armed = view.socket.clone();
-        let dialog = view.dialog.is_some();
+        let modal = self.modal;
+        let interactive = modal == view.dialog.is_some();
+        let drag = view
+            .cable_drag
+            .clone()
+            .filter(|drag| drag.device == device.id && interactive);
         let entity = cx.weak_entity();
+        let device_id = device.id.clone();
         let connections: Vec<_> = device
             .sources
             .iter()
             .flat_map(|source| {
-                source.wires.iter().map(|&wire| {
+                source.wires.iter().map(|wire| {
                     (
-                        (source.id.clone(), wire),
                         Socket::Source(source.id.clone(), wire.from),
                         Socket::Input(wire.to),
                     )
                 })
             })
             .chain(device.monitors.iter().flat_map(|monitor| {
-                monitor.wires.iter().map(|&wire| {
+                monitor.wires.iter().map(|wire| {
                     (
-                        (monitor.id.clone(), wire),
                         Socket::Send(wire.from),
                         Socket::Monitor(monitor.id.clone(), wire.to),
                     )
@@ -168,64 +174,246 @@ impl Layout {
             .collect();
 
         canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let ports = ports.borrow();
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, surface, window, _| {
+                let ports_ref = ports.borrow();
                 let mut curves = Vec::new();
-                for (key, from, to) in &connections {
-                    if let Some((&from, &to)) = ports.get(from).zip(ports.get(to)) {
-                        let curve = Curve::new(from, to);
-                        let active = selected.as_ref() == Some(key);
-                        curve.paint(window, active);
-                        curves.push((key.clone(), curve));
+                for (from, to) in connections {
+                    let Some((output, input)) = ports_ref.get(&from).zip(ports_ref.get(&to)) else {
+                        continue;
+                    };
+                    // The dialog's two channel lists scroll independently.
+                    if modal
+                        && [output, input]
+                            .iter()
+                            .any(|port| !port.content_mask.bounds.contains(&port.center()))
+                    {
+                        continue;
                     }
+                    let curve = Curve::new(output.center(), input.center());
+                    let moving = drag.as_ref().is_some_and(|drag| {
+                        drag.moving_wire() && from.connection(&to) == drag.previous
+                    });
+                    if !moving {
+                        curve.paint(window, false);
+                    }
+                    curves.push((from, to, curve));
                 }
-                if let Some(armed) = &armed
-                    && let Some(&port) = ports.get(armed)
-                    && bounds.contains(&window.mouse_position())
+                if let Some(drag) = &drag
+                    && drag.moved
+                    && let Some(port) = ports_ref.get(&drag.anchor)
                 {
                     let mouse = window.mouse_position();
-                    let (from, to) = if armed.sends() {
-                        (port, mouse)
+                    let end = ports_ref
+                        .iter()
+                        .find(|(socket, target)| {
+                            target.is_hovered(window) && drag.anchor.connection(socket).is_some()
+                        })
+                        .map_or(mouse, |(_, port)| port.center());
+                    if drag.anchor.sends() {
+                        Curve::new(port.center(), end).paint(window, true);
                     } else {
-                        (mouse, port)
-                    };
-                    Curve::new(from, to).paint(window, true);
+                        Curve::new(end, port.center()).paint(window, true);
+                    }
                 }
-
-                if !dialog {
-                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if !phase.bubble()
-                            || event.button != MouseButton::Left
-                            || !bounds.contains(&event.position)
+                drop(ports_ref);
+                if !interactive {
+                    return;
+                }
+                let start_ports = ports.clone();
+                let start_entity = entity.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                    if !phase.bubble()
+                        || e.button != MouseButton::Left
+                        || !surface.is_hovered(window)
+                    {
+                        return;
+                    }
+                    let ports = start_ports.borrow();
+                    let hit = ports.iter().find(|(_, port)| port.is_hovered(window));
+                    let (anchor, previous) = if let Some((socket, _)) = hit {
+                        (socket.clone(), None)
+                    } else {
+                        let Some((_, from, to, curve)) = curves
+                            .iter()
+                            .filter_map(|(from, to, curve)| {
+                                let distance = curve.distance_squared(e.position);
+                                (distance < 36.).then_some((distance, from, to, curve))
+                            })
+                            .min_by(|a, b| a.0.total_cmp(&b.0))
+                        else {
+                            return;
+                        };
+                        let anchor = if (curve.from - e.position).magnitude()
+                            < (curve.to - e.position).magnitude()
                         {
+                            to
+                        } else {
+                            from
+                        };
+                        (anchor.clone(), from.connection(to))
+                    };
+                    let _ = start_entity.update(cx, |view, cx| {
+                        let Some(snapshot) = &view.snapshot else {
+                            return;
+                        };
+                        view.cable_drag = Some(CableDrag {
+                            device: device_id.clone(),
+                            revision: snapshot.revision,
+                            anchor,
+                            previous,
+                            pressed_at: e.position,
+                            moved: false,
+                        });
+                        window.focus(if modal {
+                            &view.dialog_focus
+                        } else {
+                            &view.focus
+                        });
+                        cx.stop_propagation();
+                    });
+                });
+
+                let moving_entity = entity.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let _ = moving_entity.update(cx, |view, cx| {
+                        let Some(drag) = view.cable_drag.as_mut() else {
+                            return;
+                        };
+                        if !e.dragging() {
+                            view.cable_drag = None;
+                        } else if drag.moved || (drag.pressed_at - e.position).magnitude() >= 3. {
+                            drag.moved = true;
+                        } else {
                             return;
                         }
-                        // Let the socket controls own clicks near connection endpoints.
-                        let hit = curves
-                            .iter()
-                            .filter_map(|(key, curve)| {
-                                let distance = curve.distance_squared(event.position);
-                                (distance < 36.).then_some((distance, key))
-                            })
-                            .min_by(|a, b| a.0.total_cmp(&b.0));
-                        if let Some((_, key)) = hit {
-                            let _ = entity.update(cx, |view, cx| {
-                                view.wire = Some(key.clone());
-                                view.socket = None;
-                                window.focus(&view.focus);
-                                cx.notify();
-                            });
-                            cx.stop_propagation();
-                        }
+                        cx.notify();
                     });
-                }
+                });
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                    if !phase.bubble() || e.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = entity.update(cx, |view, cx| {
+                        let Some(drag) = view.cable_drag.take() else {
+                            return;
+                        };
+                        if drag.moved
+                            && let Some((target, _)) = ports
+                                .borrow()
+                                .iter()
+                                .find(|(_, port)| port.is_hovered(window))
+                            && let Some(connection) = drag.anchor.connection(target)
+                        {
+                            view.finish_cable(drag, Some(connection));
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    });
+                });
             },
         )
         .absolute()
         .size_full()
         .top_0()
         .left_0()
+    }
+}
+
+pub fn disconnect_target(cx: &Context<View>) -> impl IntoElement {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_4()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("disconnect-cable")
+                .occlude()
+                .cursor(CursorStyle::ClosedHand)
+                .rounded_lg()
+                .bg(rgb(CONTROL))
+                .border_1()
+                .border_color(rgb(0xca807e))
+                .text_color(rgb(0xffb4ae))
+                .hover(|s| s.bg(rgb(0x502725)))
+                .px_4()
+                .py_2()
+                .child("Drop to disconnect")
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        if let Some(drag) = view.cable_drag.take()
+                            && drag.moving_wire()
+                        {
+                            view.finish_cable(drag, None);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                ),
+        )
+}
+
+impl View {
+    fn finish_cable(&mut self, drag: CableDrag, replacement: Option<(String, Wire)>) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        if snapshot.revision != drag.revision || drag.previous == replacement {
+            return;
+        }
+        let Some(device) = snapshot
+            .config
+            .devices
+            .iter()
+            .find(|device| device.id == drag.device)
+        else {
+            return;
+        };
+        if let Some((id, wire)) = &replacement {
+            let wires = device
+                .sources
+                .iter()
+                .find(|source| &source.id == id)
+                .map(|source| &source.wires)
+                .or_else(|| {
+                    device
+                        .monitors
+                        .iter()
+                        .find(|monitor| &monitor.id == id)
+                        .map(|monitor| &monitor.wires)
+                });
+            if wires.is_none_or(|wires| wires.contains(wire)) {
+                return;
+            }
+        }
+        let notice = match (&drag.previous, &replacement) {
+            (Some(_), None) => Some("Cable disconnected"),
+            (Some(_), Some(_)) => Some("Cable moved"),
+            _ => None,
+        };
+        self.edit_device(
+            &drag.device,
+            |device| {
+                if let Some((id, wire)) = &drag.previous
+                    && let Some((_, wires)) = device.route_mut(id)
+                {
+                    wires.retain(|old| old != wire);
+                }
+                if let Some((id, wire)) = replacement
+                    && let Some((_, wires)) = device.route_mut(&id)
+                {
+                    wires.push(wire);
+                }
+            },
+            notice,
+        );
     }
 }
 
@@ -249,58 +437,36 @@ impl Curve {
     }
 
     fn paint(&self, window: &mut gpui::Window, active: bool) {
-        let mut builder = PathBuilder::stroke(px(if active { 3. } else { 1.5 }));
+        let mut builder = PathBuilder::stroke(px(if active { 2.8 } else { 1.8 }));
         builder.move_to(self.from);
         builder.cubic_bezier_to(self.to, self.a, self.b);
         if let Ok(path) = builder.build() {
             let color: gpui::Hsla = rgb(ACCENT).into();
-            window.paint_path(path, color.opacity(if active { 1. } else { 0.5 }));
+            window.paint_path(path, color.opacity(if active { 1. } else { 0.68 }));
         }
     }
 
     fn distance_squared(&self, target: Point<Pixels>) -> f32 {
-        (2..31)
-            .map(|step| {
-                let t = step as f32 / 32.;
-                let m = 1. - t;
-                let at = self.from * (m * m * m)
-                    + self.a * (3. * m * m * t)
-                    + self.b * (3. * m * t * t)
-                    + self.to * (t * t * t);
-                let x = f32::from(target.x - at.x);
-                let y = f32::from(target.y - at.y);
-                x * x + y * y
-            })
-            .fold(f32::INFINITY, f32::min)
-    }
-}
-
-impl View {
-    fn connect(&mut self, device: &str, from: &Socket, to: &Socket) -> bool {
-        let Some((route, wire)) = from.connection(to) else {
-            return false;
-        };
-        self.edit_route(
-            device,
-            &route,
-            |_, wires| {
-                if !wires.contains(&wire) {
-                    wires.push(wire);
-                }
-            },
-            None,
-        )
-    }
-
-    pub fn delete_selected_wire(&mut self) {
-        if let Some(((route, wire), device)) = self.wire.take().zip(self.selected.clone()) {
-            self.edit_route(
-                &device,
-                &route,
-                |_, wires| wires.retain(|item| *item != wire),
-                Some("Wire deleted"),
-            );
+        let mut closest = f32::MAX;
+        let mut previous = self.from;
+        for step in 1..=24 {
+            let t = step as f32 / 24.;
+            let m = 1. - t;
+            let at = self.from * (m * m * m)
+                + self.a * (3. * m * m * t)
+                + self.b * (3. * m * t * t)
+                + self.to * (t * t * t);
+            let segment = at - previous;
+            let delta = target - previous;
+            let (dx, dy) = (f32::from(segment.x), f32::from(segment.y));
+            let fraction = ((f32::from(delta.x) * dx + f32::from(delta.y) * dy)
+                / (dx * dx + dy * dy).max(f32::EPSILON))
+            .clamp(0., 1.);
+            let offset = delta - segment * fraction;
+            closest = closest.min(f32::from(offset.x).powi(2) + f32::from(offset.y).powi(2));
+            previous = at;
         }
+        closest
     }
 }
 
@@ -308,8 +474,6 @@ pub struct Editor {
     device: String,
     route: String,
     monitor: bool,
-    from: u8,
-    to: u8,
 }
 
 impl Editor {
@@ -318,121 +482,90 @@ impl Editor {
             device,
             route,
             monitor,
-            from: 0,
-            to: 0,
         }
     }
 
     pub fn render(&self, view: &View, cx: &Context<View>) -> gpui::Div {
-        let current = view.snapshot.as_ref().and_then(|snapshot| {
-            let device = snapshot
-                .config
-                .devices
-                .iter()
-                .find(|device| device.id == self.device)?;
-            if self.monitor {
-                let monitor = device
-                    .monitors
-                    .iter()
-                    .find(|monitor| monitor.id == self.route)?;
-                Some(Route::monitor(monitor, device, &view.status))
-            } else {
-                let source = device
-                    .sources
-                    .iter()
-                    .find(|source| source.id == self.route)?;
-                Some(Route::source(
-                    source,
-                    device,
-                    &snapshot.config,
-                    &view.status,
-                ))
-            }
-        });
-        let Some(route) = current else {
+        let Some(snapshot) = &view.snapshot else {
             return column().child(subdued("Route unavailable"));
         };
-        let from = self.from.min((route.inputs.len() - 1) as u8);
-        let to = self.to.min((route.outputs.len() - 1) as u8);
-        let wire = Wire { from, to };
-        let device = self.device.clone();
-        let id = route.id.clone();
-        column()
-            .child(heading(route.name))
-            .child(
-                row()
-                    .items_start()
-                    .child(channel_list("From", &route.inputs, from, true, cx))
-                    .child(channel_list("To", &route.outputs, to, false, cx)),
-            )
-            .child(if route.wires.contains(&wire) {
-                subdued("These channels are connected").into_any_element()
+        let Some(device) = snapshot
+            .config
+            .devices
+            .iter()
+            .find(|device| device.id == self.device)
+        else {
+            return column().child(subdued("Route unavailable"));
+        };
+        let route = if self.monitor {
+            device
+                .monitors
+                .iter()
+                .find(|item| item.id == self.route)
+                .map(|monitor| Route::monitor(monitor, device, &view.status))
+        } else {
+            device
+                .sources
+                .iter()
+                .find(|item| item.id == self.route)
+                .map(|source| Route::source(source, device, &snapshot.config, &view.status))
+        };
+        let Some(route) = route else {
+            return column().child(subdued("Route unavailable"));
+        };
+        let layout = Layout {
+            modal: true,
+            ..Default::default()
+        };
+        let group = |left: bool| {
+            let names = if left { &route.inputs } else { &route.outputs };
+            let title = if left == self.monitor {
+                device.name.clone()
             } else {
-                button("add-wire", "Add Wire", cx, move |view, _, _| {
-                    view.edit_route(
-                        &device,
-                        &id,
-                        |_, wires| {
-                            if !wires.contains(&wire) {
-                                wires.push(wire);
-                            }
-                        },
-                        None,
-                    );
-                })
-                .into_any_element()
-            })
-            .children(route.wires.iter().map(|&wire| {
-                let device = self.device.clone();
-                let id = route.id.clone();
-                row()
-                    .id(("wire", usize::from(wire.from) * 64 + usize::from(wire.to)))
-                    .justify_between()
-                    .child(subdued(format!(
-                        "{} → {}",
-                        route.inputs[usize::from(wire.from)],
-                        route.outputs[usize::from(wire.to)]
-                    )))
-                    .child(button("remove", "Remove", cx, move |view, _, _| {
-                        view.edit_route(
-                            &device,
-                            &id,
-                            |_, wires| wires.retain(|item| *item != wire),
-                            Some("Wire deleted"),
-                        );
-                    }))
-            }))
+                route.name.clone()
+            };
+            column().flex_1().child(heading(title).text_sm()).child(
+                column()
+                    .id(if left { "wire-from" } else { "wire-to" })
+                    .gap_1()
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .children(names.iter().enumerate().map(|(index, name)| {
+                        let label = super::channel_label(index, name);
+                        let index = index as u8;
+                        let socket = match (self.monitor, left) {
+                            (false, true) => Socket::Source(route.id.clone(), index),
+                            (false, false) => Socket::Input(index),
+                            (true, true) => Socket::Send(index),
+                            (true, false) => Socket::Monitor(route.id.clone(), index),
+                        };
+                        let jack = layout.port(socket, label.clone().into(), &device.id, view, cx);
+                        row()
+                            .px_1()
+                            .rounded_md()
+                            .bg(rgb(CONTROL))
+                            .when(!left, |r| r.flex_row_reverse())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_color(rgb(MUTED))
+                                    .child(label),
+                            )
+                            .child(jack)
+                    })),
+            )
+        };
+        column().child(
+            row()
+                .relative()
+                .items_start()
+                .gap(px(36.))
+                .child(group(true))
+                .child(group(false))
+                .child(layout.canvas(device, view, cx)),
+        )
     }
-}
-
-fn channel_list(
-    title: &'static str,
-    names: &[String],
-    selected: u8,
-    input: bool,
-    cx: &Context<View>,
-) -> impl IntoElement {
-    column().flex_1().child(subdued(title)).child(
-        column()
-            .id(title)
-            .max_h(px(158.))
-            .overflow_y_scroll()
-            .gap_1()
-            .children(names.iter().enumerate().map(|(index, name)| {
-                button(("port", index), name.clone(), cx, move |view, _, _| {
-                    if let Some(Dialog::Wires(editor)) = &mut view.dialog {
-                        if input {
-                            editor.from = index as u8;
-                        } else {
-                            editor.to = index as u8;
-                        }
-                    }
-                })
-                .when(index == usize::from(selected), |item| {
-                    item.bg(rgb(SELECTED))
-                        .text_color(rgb(ACCENT))
-                        .border_color(rgb(ACCENT))
-                })
-            })),
-    )
 }
