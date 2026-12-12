@@ -729,10 +729,15 @@ fn button(
 
 fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
     row()
-        .justify_between()
-        .child(div().min_w_0().child(notice.text.clone()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(notice.undo.is_some(), |message| message.whitespace_nowrap())
+                .child(notice.text.clone()),
+        )
         .when(notice.undo.is_some(), |row| {
-            row.child(button("undo", "Undo", cx, |view, _, _| view.undo()))
+            row.child(button("undo", "Undo", cx, |view, _, _| view.undo()).flex_shrink_0())
         })
 }
 
@@ -876,6 +881,7 @@ impl gpui::Render for View {
                         .absolute()
                         .bottom_4()
                         .right_4()
+                        .w(px(360.))
                         .max_w(gpui::relative(0.9))
                         .rounded_lg()
                         .shadow_md()
@@ -1788,7 +1794,7 @@ impl View {
                     )
                     .child(body.id("dialog-body").min_h_0().overflow_y_scroll())
                     .when_some(self.notice.as_ref(), |dialog, notice| {
-                        dialog.child(notice_row(notice, cx).flex_shrink_0())
+                        dialog.child(notice_row(notice, cx).w_full().flex_shrink_0())
                     }),
             )
     }
