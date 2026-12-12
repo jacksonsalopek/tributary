@@ -1,8 +1,10 @@
+mod controls;
 mod input;
 mod portal;
 mod service;
 mod wiring;
 
+use controls::{glyph, hint, icon_button, icons, switch};
 use gio::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, Entity, Focusable, Window, WindowBounds, WindowOptions, div,
@@ -41,7 +43,8 @@ fn main() {
         return;
     }
 
-    Application::new().run(|cx: &mut App| {
+    let application = Application::new().with_assets(controls::Icons);
+    application.run(|cx: &mut App| {
         input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.on_window_closed(|cx| {
@@ -706,10 +709,7 @@ fn button(
     cx: &Context<View>,
     action: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .tab_index(0)
-        .cursor_pointer()
+    controls::action(id, cx, action)
         .px_2()
         .py_1()
         .rounded_md()
@@ -717,12 +717,7 @@ fn button(
         .border_color(rgb(BORDER))
         .bg(rgb(CONTROL))
         .hover(|style| style.bg(rgb(HOVER)))
-        .focus(|style| style.border_color(rgb(ACCENT)))
         .child(label.into())
-        .on_click(cx.listener(move |view, _, window, cx| {
-            action(view, window, cx);
-            cx.notify();
-        }))
 }
 
 fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
@@ -780,9 +775,13 @@ fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
                 |_, window, _| window.zoom_window(),
             ))
         })
-        .child(button("close-window", "×", cx, |_, window, _| {
-            window.remove_window()
-        }))
+        .child(icon_button(
+            "close-window",
+            icons::CLOSE,
+            "Close window",
+            cx,
+            |_, window, _| window.remove_window(),
+        ))
 }
 
 impl gpui::Render for View {
@@ -931,21 +930,23 @@ impl View {
                                 .text_ellipsis()
                                 .whitespace_nowrap(),
                             )
-                            .child(
-                                button(
-                                    "enable",
-                                    if device.enabled { "On" } else { "Off" },
-                                    cx,
-                                    move |view, _, _| {
-                                        view.edit_device(
-                                            &toggle_id,
-                                            |device| device.enabled = !device.enabled,
-                                            None,
-                                        );
-                                    },
-                                )
-                                .when(device.enabled, |toggle| toggle.text_color(rgb(ACCENT))),
-                            ),
+                            .child(switch(
+                                "enable",
+                                device.enabled,
+                                format!(
+                                    "{} {}",
+                                    if device.enabled { "Disable" } else { "Enable" },
+                                    device.name
+                                ),
+                                cx,
+                                move |view, _, _| {
+                                    view.edit_device(
+                                        &toggle_id,
+                                        |device| device.enabled = !device.enabled,
+                                        None,
+                                    );
+                                },
+                            )),
                     )
             });
         column()
@@ -964,9 +965,13 @@ impl View {
                     .child(subdued("Virtual Devices"))
                     .when(self.snapshot.is_some(), |bar| {
                         bar.child(
-                            button("add-device", "+ New", cx, |view, window, cx| {
-                                view.name_dialog(None, window, cx)
-                            })
+                            icon_button(
+                                "add-device",
+                                icons::ADD,
+                                "Create device",
+                                cx,
+                                |view, window, cx| view.name_dialog(None, window, cx),
+                            )
                             .bg(rgb(SELECTED))
                             .text_color(rgb(ACCENT)),
                         )
@@ -991,24 +996,30 @@ impl View {
                         |list| list.child(subdued("Create a device to start routing audio.")),
                     ),
             )
-            .child(button(
-                "shortcuts",
-                "Global Shortcuts",
-                cx,
-                |view, _, cx| view.shortcuts(cx),
-            ))
-            .when_some(self.snapshot.as_ref(), |sidebar, snapshot| {
-                let preferences = snapshot.config.preferences.clone();
-                sidebar.child(button(
-                    "preferences",
-                    "Preferences",
-                    cx,
-                    move |view, window, _| {
-                        view.dialog = Some(Dialog::Preferences(preferences.clone()));
-                        window.focus(&view.dialog_focus);
-                    },
-                ))
-            })
+            .child(
+                row()
+                    .gap_1()
+                    .child(icon_button(
+                        "shortcuts",
+                        icons::KEYBOARD,
+                        "Global shortcuts",
+                        cx,
+                        |view, _, cx| view.shortcuts(cx),
+                    ))
+                    .when_some(self.snapshot.as_ref(), |bar, snapshot| {
+                        let preferences = snapshot.config.preferences.clone();
+                        bar.child(icon_button(
+                            "preferences",
+                            icons::SETTINGS,
+                            "Preferences",
+                            cx,
+                            move |view, window, _| {
+                                view.dialog = Some(Dialog::Preferences(preferences.clone()));
+                                window.focus(&view.dialog_focus);
+                            },
+                        ))
+                    }),
+            )
     }
 
     fn workspace(&self, narrow: bool, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
@@ -1024,9 +1035,15 @@ impl View {
         let header = row()
             .justify_between()
             .when(narrow, |header| {
-                header.child(button("back", "Devices", cx, |view, _, _| {
-                    view.narrow_editor = false;
-                }))
+                header.child(icon_button(
+                    "back",
+                    icons::BACK,
+                    "Back to devices",
+                    cx,
+                    |view, _, _| {
+                        view.narrow_editor = false;
+                    },
+                ))
             })
             .child(
                 row()
@@ -1095,7 +1112,7 @@ impl View {
                             row()
                                 .justify_between()
                                 .child(subdued(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)))
-                                .child(button("remove", "Remove", cx, move |view, window, _| {
+                                .child(icon_button("remove", icons::TRASH, "Remove channel pair", cx, move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_pair(&remove, pair),
                                         Some("Channel pair deleted"),
@@ -1155,79 +1172,87 @@ impl View {
                 .when(!narrow, |panel| panel.flex_1())
                 .when(narrow, |panel| panel.flex_shrink_0().w_full())
         };
-        let diagram = div()
-            .relative()
-            .flex()
-            .gap(if narrow { px(12.) } else { px(24.) })
-            .when(narrow, |row| row.flex_col())
-            .when(!narrow, |row| row.items_start())
-            .child(
-                panel()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(heading("Sources"))
-                            .child(button("add-source", "Add", cx, move |view, window, cx| {
-                                view.source_picker(&source_picker, window, cx)
-                            })),
-                    )
-                    .when(device.sources.is_empty(), |panel| {
-                        panel.child(subdued("No sources"))
-                    })
-                    .children(sources),
-            )
-            .child(
-                panel()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(heading("Output Channels"))
-                            .when(device.channels.len() < 64, |header| {
-                                header.child(button(
-                                    "add-pair",
-                                    "Add Pair",
-                                    cx,
-                                    move |view, _, _| {
-                                        view.commit(
-                                            |config| {
-                                                if let Some(device) = config
-                                                    .devices
-                                                    .iter()
-                                                    .find(|device| device.id == add_pair)
-                                                    && device.channels.len() < 64
-                                                {
-                                                    let mut labels = device.channels.clone();
-                                                    let count = labels.len();
-                                                    labels.extend([
-                                                        default_channel_name(count),
-                                                        default_channel_name(count + 1),
-                                                    ]);
-                                                    config.set_channels(&add_pair, labels);
-                                                }
-                                            },
-                                            None,
-                                        );
-                                    },
-                                ))
-                            }),
-                    )
-                    .children(pairs),
-            )
-            .child(
-                panel()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(heading("Monitors"))
-                            .child(button("add-monitor", "Add", cx, move |view, window, cx| {
-                                view.monitor_picker(&monitor_picker, window, cx)
-                            })),
-                    )
-                    .when(device.monitors.is_empty(), |panel| {
-                        panel.child(subdued("No hardware monitors"))
-                    })
-                    .children(monitors),
-            );
+        let diagram =
+            div()
+                .relative()
+                .flex()
+                .gap(if narrow { px(12.) } else { px(24.) })
+                .when(narrow, |row| row.flex_col())
+                .when(!narrow, |row| row.items_start())
+                .child(
+                    panel()
+                        .child(row().justify_between().child(heading("Sources")).child(
+                            icon_button(
+                                "add-source",
+                                icons::ADD,
+                                "Add source",
+                                cx,
+                                move |view, window, cx| {
+                                    view.source_picker(&source_picker, window, cx)
+                                },
+                            ),
+                        ))
+                        .when(device.sources.is_empty(), |panel| {
+                            panel.child(subdued("No sources"))
+                        })
+                        .children(sources),
+                )
+                .child(
+                    panel()
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(heading("Output Channels"))
+                                .when(device.channels.len() < 64, |header| {
+                                    header.child(icon_button(
+                                        "add-pair",
+                                        icons::ADD,
+                                        "Add output channel pair",
+                                        cx,
+                                        move |view, _, _| {
+                                            view.commit(
+                                                |config| {
+                                                    if let Some(device) = config
+                                                        .devices
+                                                        .iter()
+                                                        .find(|device| device.id == add_pair)
+                                                        && device.channels.len() < 64
+                                                    {
+                                                        let mut labels = device.channels.clone();
+                                                        let count = labels.len();
+                                                        labels.extend([
+                                                            default_channel_name(count),
+                                                            default_channel_name(count + 1),
+                                                        ]);
+                                                        config.set_channels(&add_pair, labels);
+                                                    }
+                                                },
+                                                None,
+                                            );
+                                        },
+                                    ))
+                                }),
+                        )
+                        .children(pairs),
+                )
+                .child(
+                    panel()
+                        .child(row().justify_between().child(heading("Monitors")).child(
+                            icon_button(
+                                "add-monitor",
+                                icons::ADD,
+                                "Add monitor",
+                                cx,
+                                move |view, window, cx| {
+                                    view.monitor_picker(&monitor_picker, window, cx)
+                                },
+                            ),
+                        ))
+                        .when(device.monitors.is_empty(), |panel| {
+                            panel.child(subdued("No hardware monitors"))
+                        })
+                        .children(monitors),
+                );
         column()
             .gap_4()
             .child(
@@ -1247,15 +1272,17 @@ impl View {
                     )
                     .child(
                         row()
-                            .child(button(
+                            .child(icon_button(
                                 "rename-device",
-                                "Rename",
+                                icons::EDIT,
+                                "Rename device",
                                 cx,
                                 move |view, window, cx| view.name_dialog(Some(&rename), window, cx),
                             ))
-                            .child(button(
+                            .child(icon_button(
                                 "delete-device",
-                                "Delete Device",
+                                icons::TRASH,
+                                "Delete device",
                                 cx,
                                 move |view, window, _| {
                                     if view.commit(
@@ -1328,6 +1355,7 @@ impl View {
                     }
                 }))
         };
+        let capture = (device.id.clone(), route.id.clone());
         let wire_count = route.wires.len();
         let waiting = device.enabled && route.dynamic && !self.status.live_routes.contains(&key);
         let enabled = route.controls.enabled;
@@ -1342,22 +1370,24 @@ impl View {
                             .text_ellipsis()
                             .whitespace_nowrap(),
                     )
-                    .child(
-                        button(
-                            "toggle",
-                            if route.controls.enabled { "On" } else { "Off" },
-                            cx,
-                            move |view, _, _| {
-                                view.edit_route(
-                                    &toggle_id.0,
-                                    &toggle_id.1,
-                                    |controls, _| controls.enabled = !controls.enabled,
-                                    None,
-                                );
-                            },
-                        )
-                        .when(enabled, |toggle| toggle.text_color(rgb(ACCENT))),
-                    ),
+                    .child(switch(
+                        "toggle",
+                        enabled,
+                        format!(
+                            "{} {}",
+                            if enabled { "Disable" } else { "Enable" },
+                            route.name
+                        ),
+                        cx,
+                        move |view, _, _| {
+                            view.edit_route(
+                                &toggle_id.0,
+                                &toggle_id.1,
+                                |controls, _| controls.enabled = !controls.enabled,
+                                None,
+                            );
+                        },
+                    )),
             )
             .when(waiting, |card| {
                 card.child(subdued("Waiting for audio endpoint"))
@@ -1370,15 +1400,20 @@ impl View {
                     .bg(rgb(BACKGROUND))
                     .child(div().h_full().w(gpui::relative(meter)).bg(rgb(ACCENT))),
             )
-            .child(controls)
             .child(
-                row()
-                    .flex_wrap()
-                    .child(button(
+                controls
+                    .child(icon_button(
                         "wires",
+                        icons::WIRING,
                         format!(
-                            "{wire_count} {}",
-                            if wire_count == 1 { "wire" } else { "wires" }
+                            "Edit {} wiring ({} {})",
+                            route.name,
+                            wire_count,
+                            if wire_count == 1 {
+                                "connection"
+                            } else {
+                                "connections"
+                            }
                         ),
                         cx,
                         move |view, window, _| {
@@ -1390,41 +1425,81 @@ impl View {
                             window.focus(&view.dialog_focus);
                         },
                     ))
-                    .child(button("delete", "Remove", cx, move |view, _, _| {
-                        view.edit_device(
-                            &delete_id.0,
-                            |device| {
-                                if monitor {
-                                    device.monitors.retain(|route| route.id != delete_id.1);
+                    .child(icon_button(
+                        "delete",
+                        icons::TRASH,
+                        format!("Remove {}", route.name),
+                        cx,
+                        move |view, _, _| {
+                            view.edit_device(
+                                &delete_id.0,
+                                |device| {
+                                    if monitor {
+                                        device.monitors.retain(|route| route.id != delete_id.1);
+                                    } else {
+                                        device.sources.retain(|route| route.id != delete_id.1);
+                                    }
+                                },
+                                Some(if monitor {
+                                    "Monitor deleted"
                                 } else {
-                                    device.sources.retain(|route| route.id != delete_id.1);
-                                }
-                            },
-                            Some(if monitor {
-                                "Monitor deleted"
-                            } else {
-                                "Source deleted"
-                            }),
-                        );
-                    })),
+                                    "Source deleted"
+                                }),
+                            );
+                        },
+                    )),
             )
+            .when_some(route.capture_mute, |card, active| {
+                card.child(
+                    row()
+                        .justify_between()
+                        .child(subdued("Mute when capturing"))
+                        .child(switch(
+                            "capture-mute",
+                            active,
+                            if active {
+                                "Keep playback audible during capture"
+                            } else {
+                                "Mute playback during capture"
+                            },
+                            cx,
+                            move |view, _, _| {
+                                view.edit_device(
+                                    &capture.0,
+                                    |device| {
+                                        if let Some(source) = device
+                                            .sources
+                                            .iter_mut()
+                                            .find(|source| source.id == capture.1)
+                                            && let SourceKind::Application {
+                                                mute_when_capturing,
+                                                ..
+                                            } = &mut source.kind
+                                        {
+                                            *mute_when_capturing = !*mute_when_capturing;
+                                        }
+                                    },
+                                    None,
+                                );
+                            },
+                        )),
+                )
+            })
             .when(!narrow, |card| card.child(ports()))
     }
 
     fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
         let id = (device.id.clone(), route.id.clone());
         let mute = id.clone();
-        let capture = id.clone();
         let gain = id;
         let volume = format!("{}", (route.controls.gain * 100.).round());
         let muted = route.controls.mute;
+        let gain_label = format!("{volume}%");
         row()
+            .gap_1()
             .flex_wrap()
-            .child(button(
-                "volume",
-                format!("Volume {volume}%"),
-                cx,
-                move |view, window, cx| {
+            .child(
+                controls::action("volume", cx, move |view, window, cx| {
                     let id = gain.clone();
                     view.text_dialog(
                         "Volume (0–400%)",
@@ -1444,16 +1519,24 @@ impl View {
                         window,
                         cx,
                     );
-                },
-            ))
+                })
+                .h(px(30.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .bg(rgb(CONTROL))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(glyph(icons::GAIN))
+                .child(gain_label)
+                .tooltip(hint(format!("Adjust {} volume", route.name))),
+            )
             .child(
-                button(
+                icon_button(
                     "mute",
-                    if route.controls.mute {
-                        "Unmute"
-                    } else {
-                        "Mute"
-                    },
+                    if muted { icons::MUTED } else { icons::SPEAKER },
+                    format!("{} {}", if muted { "Unmute" } else { "Mute" }, route.name),
                     cx,
                     move |view, _, _| {
                         view.edit_route(
@@ -1468,32 +1551,6 @@ impl View {
                     button.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
                 }),
             )
-            .when_some(route.capture_mute, |options, active| {
-                options.child(button(
-                    "capture-mute",
-                    format!("Mute when capturing {}", if active { "✓" } else { "○" }),
-                    cx,
-                    move |view, _, _| {
-                        view.edit_device(
-                            &capture.0,
-                            |device| {
-                                if let Some(source) = device
-                                    .sources
-                                    .iter_mut()
-                                    .find(|source| source.id == capture.1)
-                                    && let SourceKind::Application {
-                                        mute_when_capturing,
-                                        ..
-                                    } = &mut source.kind
-                                {
-                                    *mute_when_capturing = !*mute_when_capturing;
-                                }
-                            },
-                            None,
-                        );
-                    },
-                ))
-            })
     }
 
     fn submit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1580,36 +1637,38 @@ impl View {
                 (
                     "Preferences",
                     column()
-                        .child(button(
-                            "login",
-                            format!(
-                                "Start at login {}",
-                                if preferences.start_at_login {
-                                    "✓"
-                                } else {
-                                    "○"
-                                }
-                            ),
-                            cx,
-                            |view, _, _| {
-                                if let Some(Dialog::Preferences(item)) = &mut view.dialog {
-                                    item.start_at_login = !item.start_at_login;
-                                }
-                            },
-                        ))
-                        .child(button(
-                            "tray",
-                            format!(
-                                "Show tray icon {}",
-                                if preferences.show_tray { "✓" } else { "○" }
-                            ),
-                            cx,
-                            |view, _, _| {
-                                if let Some(Dialog::Preferences(item)) = &mut view.dialog {
-                                    item.show_tray = !item.show_tray;
-                                }
-                            },
-                        ))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(div().child("Start at login"))
+                                .child(switch(
+                                    "login",
+                                    preferences.start_at_login,
+                                    "Start at login",
+                                    cx,
+                                    |view, _, _| {
+                                        if let Some(Dialog::Preferences(item)) = &mut view.dialog {
+                                            item.start_at_login = !item.start_at_login;
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(div().child("Show tray icon"))
+                                .child(switch(
+                                    "tray",
+                                    preferences.show_tray,
+                                    "Show tray icon",
+                                    cx,
+                                    |view, _, _| {
+                                        if let Some(Dialog::Preferences(item)) = &mut view.dialog {
+                                            item.show_tray = !item.show_tray;
+                                        }
+                                    },
+                                )),
+                        )
                         .child(
                             row()
                                 .justify_between()
@@ -1677,10 +1736,16 @@ impl View {
                         row()
                             .justify_between()
                             .child(heading(title).text_xl())
-                            .child(button("close-dialog", "Close", cx, |view, window, _| {
-                                view.dialog = None;
-                                window.focus(&view.focus);
-                            })),
+                            .child(icon_button(
+                                "close-dialog",
+                                icons::CLOSE,
+                                "Close dialog",
+                                cx,
+                                |view, window, _| {
+                                    view.dialog = None;
+                                    window.focus(&view.focus);
+                                },
+                            )),
                     )
                     .child(body.id("dialog-body").min_h_0().overflow_y_scroll())
                     .when_some(self.notice.as_ref(), |dialog, notice| {

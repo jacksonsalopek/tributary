@@ -1,0 +1,143 @@
+use super::{ACCENT, BORDER, CARD, CONTROL, HOVER, MUTED, TEXT, View};
+use gpui::{
+    App, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
+use std::borrow::Cow;
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "icons/"]
+pub struct Icons;
+
+impl gpui::AssetSource for Icons {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(Self::get(path).map(|asset| asset.data))
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Self::iter()
+            .filter(|name| name.starts_with(path))
+            .map(|name| SharedString::from(name.into_owned()))
+            .collect())
+    }
+}
+
+pub mod icons {
+    pub const ADD: &str = "add.svg";
+    pub const BACK: &str = "back.svg";
+    pub const CLOSE: &str = "close.svg";
+    pub const EDIT: &str = "edit.svg";
+    pub const GAIN: &str = "gain.svg";
+    pub const KEYBOARD: &str = "keyboard.svg";
+    pub const MUTED: &str = "muted.svg";
+    pub const SETTINGS: &str = "settings.svg";
+    pub const SPEAKER: &str = "speaker.svg";
+    pub const TRASH: &str = "trash.svg";
+    pub const WIRING: &str = "wiring.svg";
+}
+
+struct Tip(SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(320.))
+            .px_2()
+            .py_1()
+            .bg(rgb(CARD))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .text_color(rgb(TEXT))
+            .text_xs()
+            .child(self.0.clone())
+    }
+}
+
+pub fn hint(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+pub fn action(
+    id: impl Into<ElementId>,
+    cx: &Context<View>,
+    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .cursor_pointer()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus(|style| style.border_color(rgb(ACCENT)))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            callback(view, window, cx);
+            cx.notify();
+        }))
+}
+
+pub fn glyph(path: &'static str) -> gpui::Svg {
+    gpui::svg()
+        .path(path)
+        .text_color(rgb(TEXT))
+        .size(px(16.))
+        .flex_shrink_0()
+}
+
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    description: impl Into<SharedString>,
+    cx: &Context<View>,
+    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> Stateful<Div> {
+    action(id, cx, callback)
+        .size(px(30.))
+        .flex_shrink_0()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(MUTED))
+        .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .child(glyph(icon))
+        .tooltip(hint(description))
+}
+
+pub fn switch(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    description: impl Into<SharedString>,
+    cx: &Context<View>,
+    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> Stateful<Div> {
+    let track = div()
+        .flex()
+        .items_center()
+        .w(px(31.))
+        .h(px(18.))
+        .px(px(2.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if enabled { ACCENT } else { 0x677172 }))
+        .bg(rgb(if enabled { ACCENT } else { CONTROL }))
+        .when(enabled, |track| track.justify_end())
+        .child(div().size(px(12.)).rounded_full().bg(rgb(if enabled {
+            0x10342f
+        } else {
+            0xb8c3c2
+        })));
+    action(id, cx, callback)
+        .w(px(36.))
+        .h(px(30.))
+        .flex_shrink_0()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(|style| style.bg(rgb(HOVER)))
+        .child(track)
+        .tooltip(hint(description))
+}
