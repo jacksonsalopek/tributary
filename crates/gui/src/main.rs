@@ -1,5 +1,6 @@
 mod input;
 mod portal;
+mod service;
 mod wiring;
 
 use gio::prelude::*;
@@ -91,7 +92,7 @@ fn main() {
 }
 
 type Edit = Rc<dyn Fn(&mut Config)>;
-type TextEdit = Rc<dyn Fn(&mut View, String)>;
+type TextEdit = Rc<dyn Fn(&mut View, String) -> bool>;
 type Sections = Vec<(&'static str, Vec<(String, Edit)>)>;
 
 enum Dialog {
@@ -101,6 +102,7 @@ enum Dialog {
         apply: TextEdit,
     },
     Picker {
+        revision: u64,
         title: &'static str,
         search: Entity<TextInput>,
         sections: Sections,
@@ -116,16 +118,9 @@ struct Notice {
     expires: Instant,
 }
 
-struct Frame {
-    started: Instant,
-    snapshot: Option<Snapshot>,
-    status: Status,
-}
-
 struct View {
     client: Option<Client>,
     snapshot: Option<Snapshot>,
-    last_write: Option<Instant>,
     selected: Option<String>,
     status: Status,
     peaks: Peaks,
@@ -141,64 +136,21 @@ struct View {
 impl View {
     fn new(cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = async_channel::bounded(1);
-        let frames = cx.background_spawn(async move {
-            // Run the blocking SDK calls on the background executor.
-            let client = Client::connect().ok();
-            let mut client = client;
-            let mut next_status = Instant::now();
-            loop {
-                let frame = if Instant::now() >= next_status {
-                    next_status = Instant::now() + Duration::from_millis(550);
-                    if client.is_none() {
-                        client = Client::connect().ok();
-                    }
-                    Some(Frame {
-                        started: Instant::now(),
-                        snapshot: client.as_ref().and_then(|client| client.snapshot().ok()),
-                        status: client
-                            .as_ref()
-                            .and_then(|client| client.status().ok())
-                            .unwrap_or_default(),
-                    })
-                } else {
-                    None
-                };
-                let peaks = client
-                    .as_ref()
-                    .and_then(|client| client.peaks().ok())
-                    .unwrap_or_default();
-                if sender.send((frame, peaks)).await.is_err() {
-                    break;
-                }
-                gpui::Timer::after(Duration::from_millis(83)).await;
-            }
-        });
+        let frames = cx.background_spawn(service::watch(sender));
         cx.spawn(async move |view, cx| {
             let _frames = frames;
-            while let Ok((frame, peaks)) = receiver.recv().await {
+            while let Ok(update) = receiver.recv().await {
                 if view
                     .update(cx, |this, cx| {
-                        let status_polled = frame.is_some();
-                        if let Some(frame) = frame {
-                            // A response already in flight can predate a local commit.
-                            if this.last_write.is_none_or(|write| frame.started >= write) {
-                                this.snapshot = frame.snapshot;
-                                this.fix_selection();
-                            }
-                            this.status = frame.status;
-                        }
-                        let notice_expired = this
+                        let changed = this.apply_update(update);
+                        let expired = this
                             .notice
                             .as_ref()
                             .is_some_and(|notice| Instant::now() >= notice.expires);
-                        if notice_expired {
+                        if expired {
                             this.notice = None;
                         }
-                        let peaks_changed = this.peaks != peaks;
-                        if peaks_changed {
-                            this.peaks = peaks;
-                        }
-                        if status_polled || notice_expired || peaks_changed {
+                        if changed || expired {
                             cx.notify();
                         }
                     })
@@ -212,7 +164,6 @@ impl View {
         Self {
             client: None,
             snapshot: None,
-            last_write: None,
             selected: None,
             status: Status::default(),
             peaks: Peaks::new(),
@@ -223,6 +174,50 @@ impl View {
             narrow_editor: false,
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
+        }
+    }
+
+    fn apply_update(&mut self, update: service::Update) -> bool {
+        match update {
+            service::Update::Configuration(snapshot) => {
+                // A signal can have been read before a more recent local write.
+                if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|old| old.revision >= snapshot.revision)
+                {
+                    return false;
+                }
+                self.snapshot = Some(snapshot);
+                self.fix_selection();
+                if self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.undo.is_some())
+                {
+                    self.notice = None;
+                }
+                true
+            }
+            service::Update::Status(status) => {
+                let changed = self.status != status;
+                self.status = status;
+                changed
+            }
+            service::Update::Peaks(peaks) => {
+                let changed = self.peaks != peaks;
+                self.peaks = peaks;
+                changed
+            }
+            service::Update::Disconnected => {
+                let changed = self.snapshot.take().is_some()
+                    || self.status.connected
+                    || !self.peaks.is_empty();
+                self.status = Status::default();
+                self.peaks.clear();
+                self.client = None;
+                changed
+            }
         }
     }
 
@@ -262,11 +257,9 @@ impl View {
             self.client.as_ref().unwrap().replace(revision, config)
         })();
         match result {
-            Ok(revision) => {
-                self.last_write = Some(Instant::now());
-                Some(revision)
-            }
+            Ok(revision) => Some(revision),
             Err(error) => {
+                self.client = None;
                 self.notice(error.to_string(), None);
                 None
             }
@@ -274,19 +267,38 @@ impl View {
     }
 
     fn commit(&mut self, edit: impl FnOnce(&mut Config), deletion: Option<&str>) -> bool {
-        let Some(snapshot) = self.snapshot.clone() else {
+        self.try_commit(
+            |config| {
+                edit(config);
+                Ok(())
+            },
+            deletion,
+        )
+    }
+
+    fn try_commit(
+        &mut self,
+        edit: impl FnOnce(&mut Config) -> Result<(), &'static str>,
+        deletion: Option<&str>,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref() else {
             self.notice("The Tributary service is unavailable", None);
             return false;
         };
         let mut config = snapshot.config.clone();
-        edit(&mut config);
+        if let Err(error) = edit(&mut config) {
+            self.notice(error, None);
+            return false;
+        }
         let Some(revision) = self.replace(snapshot.revision, &config) else {
             return false;
         };
-        self.snapshot = Some(Snapshot { revision, config });
+        let previous = self.snapshot.replace(Snapshot { revision, config });
         self.fix_selection();
-        if let Some(message) = deletion {
-            self.notice(message, Some((revision, snapshot.config)));
+        if let Some((message, previous)) = deletion.zip(previous) {
+            self.notice(message, Some((revision, previous.config)));
+        } else {
+            self.notice = None;
         }
         true
     }
@@ -306,11 +318,15 @@ impl View {
         edit: impl FnOnce(&mut Device),
         deletion: Option<&str>,
     ) -> bool {
-        self.commit(
+        self.try_commit(
             |config| {
-                if let Some(device) = config.devices.iter_mut().find(|item| item.id == id) {
-                    edit(device);
-                }
+                let device = config
+                    .devices
+                    .iter_mut()
+                    .find(|item| item.id == id)
+                    .ok_or("This device is no longer available")?;
+                edit(device);
+                Ok(())
             },
             deletion,
         )
@@ -323,12 +339,16 @@ impl View {
         edit: impl FnOnce(&mut Controls, &mut Vec<Wire>),
         deletion: Option<&str>,
     ) -> bool {
-        self.edit_device(
-            device,
-            |device| {
-                if let Some((controls, wires)) = device.route_mut(route) {
-                    edit(controls, wires);
-                }
+        self.try_commit(
+            |config| {
+                let (controls, wires) = config
+                    .devices
+                    .iter_mut()
+                    .find(|item| item.id == device)
+                    .and_then(|device| device.route_mut(route))
+                    .ok_or("This route is no longer available")?;
+                edit(controls, wires);
+                Ok(())
             },
             deletion,
         )
@@ -338,7 +358,7 @@ impl View {
         &mut self,
         title: &'static str,
         value: &str,
-        apply: impl Fn(&mut Self, String) + 'static,
+        apply: impl Fn(&mut Self, String) -> bool + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -362,9 +382,7 @@ impl View {
             self.text_dialog(
                 "Rename Device",
                 &device.name,
-                move |view, name| {
-                    view.edit_device(&id, |device| device.name = name, None);
-                },
+                move |view, name| view.edit_device(&id, |device| device.name = name, None),
                 window,
                 cx,
             );
@@ -374,7 +392,7 @@ impl View {
                 "Tributary Audio",
                 |view, name| {
                     let mut created = None;
-                    if view.commit(
+                    let saved = view.commit(
                         |config| {
                             let device =
                                 Device::new(name, config.preferences.default_channels.into());
@@ -382,9 +400,11 @@ impl View {
                             config.devices.push(device);
                         },
                         None,
-                    ) {
+                    );
+                    if saved {
                         view.select(created);
                     }
+                    saved
                 },
                 window,
                 cx,
@@ -420,7 +440,7 @@ impl View {
         .detach();
     }
 
-    fn save_preferences(&mut self, preferences: Preferences, cx: &mut Context<Self>) {
+    fn save_preferences(&mut self, preferences: Preferences, cx: &mut Context<Self>) -> bool {
         let change_login = self.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.config.preferences.start_at_login != preferences.start_at_login
         });
@@ -434,18 +454,25 @@ impl View {
                     .await
                     .unwrap_or_else(|_| Err("Background request was interrupted".into()));
                 let _ = view.update(cx, |view, cx| {
-                    match result {
+                    let saved = match result {
                         Ok(()) => {
-                            view.commit(|config| config.preferences = preferences, None);
+                            view.commit(|config| config.preferences = preferences.clone(), None)
                         }
-                        Err(error) => view.notice(error, None),
+                        Err(error) => {
+                            view.notice(error, None);
+                            false
+                        }
+                    };
+                    if !saved && view.dialog.is_none() {
+                        view.dialog = Some(Dialog::Preferences(preferences));
                     }
                     cx.notify();
                 });
             })
             .detach();
+            true
         } else {
-            self.commit(|config| config.preferences = preferences, None);
+            self.commit(|config| config.preferences = preferences, None)
         }
     }
 
@@ -472,10 +499,15 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(revision) = self.snapshot.as_ref().map(|snapshot| snapshot.revision) else {
+            self.notice("The Tributary service is unavailable", None);
+            return;
+        };
         let search = cx.new(|cx| TextInput::new("", "Search", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         window.focus(&search.focus_handle(cx));
         self.dialog = Some(Dialog::Picker {
+            revision,
             title,
             search,
             sections,
@@ -1170,21 +1202,22 @@ impl View {
                                             cx,
                                             move |view, window, cx| {
                                                 let id = id.clone();
+                                                let original_name = name.clone();
                                                 view.text_dialog(
                                                     "Rename Channel",
                                                     &name,
                                                     move |view, name| {
-                                                        view.edit_device(
-                                                            &id,
-                                                            |device| {
-                                                                if let Some(label) =
-                                                                    device.channels.get_mut(channel)
-                                                                {
-                                                                    *label = name;
-                                                                }
-                                                            },
-                                                            None,
-                                                        );
+                                                        view.try_commit(|config| {
+                                                            let label = config.devices.iter_mut()
+                                                                .find(|device| device.id == id)
+                                                                .and_then(|device| device.channels.get_mut(channel))
+                                                                .ok_or("This channel is no longer available")?;
+                                                            if label != &original_name {
+                                                                return Err("The channel changed. Reopen it to edit its current name.");
+                                                            }
+                                                            *label = name;
+                                                            Ok(())
+                                                        }, None)
                                                     },
                                                     window,
                                                     cx,
@@ -1483,15 +1516,16 @@ impl View {
                         "Volume (0–400%)",
                         &volume,
                         move |view, value| match value.parse::<f32>() {
-                            Ok(value) if (0.0..=400.0).contains(&value) => {
-                                view.edit_route(
-                                    &id.0,
-                                    &id.1,
-                                    |controls, _| controls.gain = value / 100.,
-                                    None,
-                                );
+                            Ok(value) if (0.0..=400.0).contains(&value) => view.edit_route(
+                                &id.0,
+                                &id.1,
+                                |controls, _| controls.gain = value / 100.,
+                                None,
+                            ),
+                            _ => {
+                                view.notice("Enter a volume from 0 to 400", None);
+                                false
                             }
-                            _ => view.notice("Enter a volume from 0 to 400", None),
                         },
                         window,
                         cx,
@@ -1549,25 +1583,20 @@ impl View {
     }
 
     fn submit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Dialog::Text {
-            title,
-            input,
-            apply,
-        }) = self.dialog.take()
-        {
-            let value = input.read(cx).value().trim().to_owned();
-            if value.is_empty() {
-                self.notice("Enter a value", None);
-                self.dialog = Some(Dialog::Text {
-                    title,
-                    input,
-                    apply,
-                });
-            } else {
-                apply(self, value);
-                window.focus(&self.focus);
-            }
+        let Some(Dialog::Text { input, apply, .. }) = &self.dialog else {
+            return;
+        };
+        let input = input.clone();
+        let apply = apply.clone();
+        let value = input.read(cx).value().trim().to_owned();
+        if value.is_empty() {
+            self.notice("Enter a value", None);
+        } else if apply(self, value) {
+            self.dialog = None;
+            window.focus(&self.focus);
+            return;
         }
+        window.focus(&input.focus_handle(cx));
     }
 
     fn dialog(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1582,11 +1611,13 @@ impl View {
                 )),
             ),
             Dialog::Picker {
+                revision,
                 title,
                 search,
                 sections,
                 deletion,
             } => {
+                let revision = *revision;
                 let deletion = *deletion;
                 let query = search.read(cx).value().trim().to_lowercase();
                 let mut body = column().child(search.clone());
@@ -1614,6 +1645,10 @@ impl View {
                                 name.clone(),
                                 cx,
                                 move |view, window, _| {
+                                    if view.snapshot.as_ref().map(|snapshot| snapshot.revision) != Some(revision) {
+                                        view.notice("Routing changed. Reopen this list to see the current choices.", None);
+                                        return;
+                                    }
                                     if view.commit(|config| edit(config), deletion) {
                                         view.dialog = None;
                                         window.focus(&view.focus);
@@ -1695,9 +1730,10 @@ impl View {
                             "Save",
                             cx,
                             move |view, window, cx| {
-                                view.dialog = None;
-                                view.save_preferences(saved.clone(), cx);
-                                window.focus(&view.focus);
+                                if view.save_preferences(saved.clone(), cx) {
+                                    view.dialog = None;
+                                    window.focus(&view.focus);
+                                }
                             },
                         )),
                 )

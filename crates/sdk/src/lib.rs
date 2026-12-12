@@ -9,7 +9,7 @@ pub type Peaks = std::collections::BTreeMap<String, Vec<f32>>;
 pub const SERVICE: &str = "audio.fluid.Tributary.Daemon";
 pub const PATH: &str = "/audio/fluid/Tributary";
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub connected: bool,
     pub endpoints: Vec<Endpoint>,
@@ -18,7 +18,7 @@ pub struct Status {
     pub live_routes: std::collections::BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Endpoint {
     pub node: String,
     pub name: String,
@@ -46,7 +46,8 @@ pub struct Snapshot {
     interface = "audio.fluid.Tributary1",
     default_service = "audio.fluid.Tributary.Daemon",
     default_path = "/audio/fluid/Tributary",
-    gen_async = false
+    async_name = "AsyncRouterProxy",
+    blocking_name = "RouterProxy"
 )]
 pub trait Router {
     fn configuration(&self) -> zbus::Result<String>;
@@ -59,6 +60,10 @@ pub trait Router {
     fn peaks_changed(&self, rate: u8, frame: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     fn changed(&self, revision: u64) -> zbus::Result<()>;
+}
+
+pub async fn connect_router() -> zbus::Result<AsyncRouterProxy<'static>> {
+    AsyncRouterProxy::new(&zbus::Connection::session().await?).await
 }
 
 pub struct Client {
