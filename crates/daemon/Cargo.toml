@@ -1,0 +1,21 @@
+[package]
+name = "tributaryd"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus.workspace = true
+tributary-sdk.workspace = true
+pipewire.workspace = true
+
+ksni = { version = "0.3", features = ["blocking"] }
+async-io = "2"
+futures-lite = "2"
+async-lock = "3"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

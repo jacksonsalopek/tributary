@@ -1,0 +1,43 @@
+app-id: audio.fluid.Tributary
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm22
+command: tributary-launch
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=xdg-run/pipewire-0
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
+  env:
+    LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+    BINDGEN_EXTRA_CLANG_ARGS: -resource-dir=/usr/lib/sdk/llvm22/lib/clang/22
+modules:
+  - name: tributary
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/tributary/cargo
+    build-commands:
+      - cargo --offline build --release --locked
+      - make install-app PREFIX=/app
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .aws
+          - .codex
+          - .agents
+          - target
+          - build-flatpak
+          - .flatpak-builder
+          - packaging/cargo-sources.json
+      - cargo-sources.json

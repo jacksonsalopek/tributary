@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tributary
+Comment=Create and route virtual audio devices
+Exec=tributary-launch
+Icon=audio.fluid.Tributary
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=PipeWire;Loopback;Audio;Routing;Virtual Device;
+StartupNotify=true

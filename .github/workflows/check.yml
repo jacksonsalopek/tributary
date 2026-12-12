@@ -1,0 +1,15 @@
+name: Check
+on: [push, pull_request]
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install build and audio tools
+        run: pacman -Syu --noconfirm --needed base-devel clang dbus fontconfig git glib2 libxkbcommon-x11 pipewire pipewire-audio python rust wireplumber
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked
+      - run: scripts/test-isolated.sh

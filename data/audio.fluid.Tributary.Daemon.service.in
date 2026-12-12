@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=audio.fluid.Tributary.Daemon
+Exec=@BINDIR@/tributaryd
+SystemdService=tributaryd.service

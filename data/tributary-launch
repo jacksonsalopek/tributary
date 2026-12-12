@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+bin=${0%/*}
+if [ "$bin" = "$0" ]; then
+    bin=$(dirname "$(command -v "$0")")
+fi
+
+if [ "${1:-}" = --daemon ]; then
+    exec "$bin/tributaryd"
+fi
+
+if [ -f /.flatpak-info ]; then
+    if ! "$bin/tributaryctl" list >/dev/null 2>&1; then
+        "$bin/tributaryd" &
+        tries=0
+        until "$bin/tributaryctl" list >/dev/null 2>&1 || [ "$tries" -ge 30 ]; do
+            tries=$((tries + 1))
+            sleep 0.1
+        done
+    fi
+fi
+
+exec "$bin/tributary" "$@"

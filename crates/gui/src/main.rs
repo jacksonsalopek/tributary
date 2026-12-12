@@ -1,0 +1,1769 @@
+mod input;
+mod portal;
+mod wiring;
+
+use gio::prelude::*;
+use gpui::{
+    App, Application, Bounds, Context, Entity, Focusable, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, rgb, size,
+};
+use input::TextInput;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use tributary_sdk::{
+    Client, EndpointKind, Peaks, Snapshot, Status,
+    model::{
+        AppProperty, Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
+        default_channel_name, identity,
+    },
+    new_id,
+};
+
+const APP_ID: &str = "audio.fluid.Tributary";
+const BACKGROUND: u32 = 0x111823;
+const PANEL: u32 = 0x1a2433;
+const CARD: u32 = 0x243144;
+const MUTED: u32 = 0xa2b1c4;
+const ACCENT: u32 = 0x69c9ff;
+
+fn main() {
+    let registration = gio::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
+    if registration.register(gio::Cancellable::NONE).is_ok() && registration.is_remote() {
+        registration.activate();
+        return;
+    }
+
+    Application::new().run(|cx: &mut App| {
+        input::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let handle = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(360.), px(420.))),
+                    window_decorations: (cx.compositor_name() == "Wayland")
+                        .then_some(gpui::WindowDecorations::Client),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_app_id(APP_ID);
+                    window.set_window_title("Tributary");
+                    let view = cx.new(View::new);
+                    window.focus(&view.read(cx).focus);
+                    view
+                },
+            )
+            .expect("open Tributary window");
+        let activation = Rc::new(std::cell::Cell::new(false));
+        registration.connect_activate({
+            let activation = activation.clone();
+            move |_| activation.set(true)
+        });
+        cx.spawn(async move |cx| {
+            let _registration = registration;
+            let glib = gio::glib::MainContext::default();
+            loop {
+                while glib.pending() {
+                    glib.iteration(false);
+                }
+                if activation.replace(false) {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+                gpui::Timer::after(Duration::from_millis(40)).await;
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+type Edit = Rc<dyn Fn(&mut Config)>;
+type TextEdit = Rc<dyn Fn(&mut View, String)>;
+type Sections = Vec<(&'static str, Vec<(String, Edit)>)>;
+
+enum Dialog {
+    Text {
+        title: &'static str,
+        input: Entity<TextInput>,
+        apply: TextEdit,
+    },
+    Picker {
+        title: &'static str,
+        search: Entity<TextInput>,
+        sections: Sections,
+        deletion: Option<&'static str>,
+    },
+    Preferences(Preferences),
+    Wires(wiring::Editor),
+}
+
+struct Notice {
+    text: String,
+    undo: Option<(u64, Config)>,
+    expires: Instant,
+}
+
+struct Frame {
+    started: Instant,
+    snapshot: Option<Snapshot>,
+    status: Status,
+}
+
+struct View {
+    client: Option<Client>,
+    snapshot: Option<Snapshot>,
+    last_write: Option<Instant>,
+    selected: Option<String>,
+    status: Status,
+    peaks: Peaks,
+    dialog: Option<Dialog>,
+    notice: Option<Notice>,
+    open_options: std::collections::HashSet<String>,
+    socket: Option<wiring::Socket>,
+    wire: Option<(String, Wire)>,
+    narrow_editor: bool,
+    focus: gpui::FocusHandle,
+}
+
+impl View {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let (sender, receiver) = async_channel::bounded(1);
+        let frames = cx.background_spawn(async move {
+            // Run the blocking SDK calls on the background executor.
+            let client = Client::connect().ok();
+            let mut client = client;
+            let mut next_status = Instant::now();
+            loop {
+                let frame = if Instant::now() >= next_status {
+                    next_status = Instant::now() + Duration::from_millis(550);
+                    if client.is_none() {
+                        client = Client::connect().ok();
+                    }
+                    Some(Frame {
+                        started: Instant::now(),
+                        snapshot: client.as_ref().and_then(|client| client.snapshot().ok()),
+                        status: client
+                            .as_ref()
+                            .and_then(|client| client.status().ok())
+                            .unwrap_or_default(),
+                    })
+                } else {
+                    None
+                };
+                let peaks = client
+                    .as_ref()
+                    .and_then(|client| client.peaks().ok())
+                    .unwrap_or_default();
+                if sender.send((frame, peaks)).await.is_err() {
+                    break;
+                }
+                gpui::Timer::after(Duration::from_millis(83)).await;
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let _frames = frames;
+            while let Ok((frame, peaks)) = receiver.recv().await {
+                if view
+                    .update(cx, |this, cx| {
+                        let status_polled = frame.is_some();
+                        if let Some(frame) = frame {
+                            // A response already in flight can predate a local commit.
+                            if this.last_write.is_none_or(|write| frame.started >= write) {
+                                this.snapshot = frame.snapshot;
+                                this.fix_selection();
+                            }
+                            this.status = frame.status;
+                        }
+                        let notice_expired = this
+                            .notice
+                            .as_ref()
+                            .is_some_and(|notice| Instant::now() >= notice.expires);
+                        if notice_expired {
+                            this.notice = None;
+                        }
+                        let peaks_changed = this.peaks != peaks;
+                        if peaks_changed {
+                            this.peaks = peaks;
+                        }
+                        if status_polled || notice_expired || peaks_changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            client: None,
+            snapshot: None,
+            last_write: None,
+            selected: None,
+            status: Status::default(),
+            peaks: Peaks::new(),
+            dialog: None,
+            notice: None,
+            open_options: Default::default(),
+            socket: None,
+            wire: None,
+            narrow_editor: false,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn fix_selection(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        if !snapshot
+            .config
+            .devices
+            .iter()
+            .any(|device| Some(&device.id) == self.selected.as_ref())
+        {
+            self.selected = snapshot
+                .config
+                .devices
+                .first()
+                .map(|device| device.id.clone());
+            self.socket = None;
+            self.wire = None;
+        }
+    }
+
+    fn notice(&mut self, text: impl Into<String>, undo: Option<(u64, Config)>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            undo,
+            expires: Instant::now() + Duration::from_secs(7),
+        });
+    }
+
+    fn replace(&mut self, revision: u64, config: &Config) -> Option<u64> {
+        let result = (|| {
+            if self.client.is_none() {
+                self.client = Some(Client::connect()?);
+            }
+            self.client.as_ref().unwrap().replace(revision, config)
+        })();
+        match result {
+            Ok(revision) => {
+                self.last_write = Some(Instant::now());
+                Some(revision)
+            }
+            Err(error) => {
+                self.notice(error.to_string(), None);
+                None
+            }
+        }
+    }
+
+    fn commit(&mut self, edit: impl FnOnce(&mut Config), deletion: Option<&str>) -> bool {
+        let Some(snapshot) = self.snapshot.clone() else {
+            self.notice("The Tributary service is unavailable", None);
+            return false;
+        };
+        let mut config = snapshot.config.clone();
+        edit(&mut config);
+        let Some(revision) = self.replace(snapshot.revision, &config) else {
+            return false;
+        };
+        self.snapshot = Some(Snapshot { revision, config });
+        self.fix_selection();
+        if let Some(message) = deletion {
+            self.notice(message, Some((revision, snapshot.config)));
+        }
+        true
+    }
+
+    fn undo(&mut self) {
+        if let Some((revision, config)) = self.notice.take().and_then(|notice| notice.undo)
+            && let Some(revision) = self.replace(revision, &config)
+        {
+            self.snapshot = Some(Snapshot { revision, config });
+            self.fix_selection();
+        }
+    }
+
+    fn edit_device(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&mut Device),
+        deletion: Option<&str>,
+    ) -> bool {
+        self.commit(
+            |config| {
+                if let Some(device) = config.devices.iter_mut().find(|item| item.id == id) {
+                    edit(device);
+                }
+            },
+            deletion,
+        )
+    }
+
+    fn edit_route(
+        &mut self,
+        device: &str,
+        route: &str,
+        edit: impl FnOnce(&mut Controls, &mut Vec<Wire>),
+        deletion: Option<&str>,
+    ) -> bool {
+        self.edit_device(
+            device,
+            |device| {
+                if let Some((controls, wires)) = device.route_mut(route) {
+                    edit(controls, wires);
+                }
+            },
+            deletion,
+        )
+    }
+
+    fn text_dialog(
+        &mut self,
+        title: &'static str,
+        value: &str,
+        apply: impl Fn(&mut Self, String) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| TextInput::new(value, "", cx));
+        window.focus(&input.focus_handle(cx));
+        self.dialog = Some(Dialog::Text {
+            title,
+            input,
+            apply: Rc::new(apply),
+        });
+    }
+
+    fn name_dialog(
+        &mut self,
+        device: Option<&Device>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(device) = device {
+            let id = device.id.clone();
+            self.text_dialog(
+                "Rename Device",
+                &device.name,
+                move |view, name| {
+                    view.edit_device(&id, |device| device.name = name, None);
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.text_dialog(
+                "Create Device",
+                "Tributary Audio",
+                |view, name| {
+                    let mut created = None;
+                    if view.commit(
+                        |config| {
+                            let device =
+                                Device::new(name, config.preferences.default_channels.into());
+                            created = Some(device.id.clone());
+                            config.devices.push(device);
+                        },
+                        None,
+                    ) {
+                        view.select(created);
+                    }
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn select(&mut self, id: Option<String>) {
+        self.selected = id;
+        self.narrow_editor = true;
+        self.socket = None;
+        self.wire = None;
+    }
+
+    fn shortcuts(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async {
+            Client::connect()
+                .and_then(|client| client.configure_shortcuts())
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.notice(
+                    result
+                        .err()
+                        .unwrap_or_else(|| "Global shortcuts configured".into()),
+                    None,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_preferences(&mut self, preferences: Preferences, cx: &mut Context<Self>) {
+        let change_login = self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.config.preferences.start_at_login != preferences.start_at_login
+        });
+        if portal::sandboxed() && change_login {
+            let (send, receive) = futures::channel::oneshot::channel();
+            portal::background(preferences.start_at_login, move |result| {
+                let _ = send.send(result);
+            });
+            cx.spawn(async move |view, cx| {
+                let result = receive
+                    .await
+                    .unwrap_or_else(|_| Err("Background request was interrupted".into()));
+                let _ = view.update(cx, |view, cx| {
+                    match result {
+                        Ok(()) => {
+                            view.commit(|config| config.preferences = preferences, None);
+                        }
+                        Err(error) => view.notice(error, None),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            self.commit(|config| config.preferences = preferences, None);
+        }
+    }
+
+    fn peak(&self, key: &str) -> f32 {
+        self.peaks
+            .get(key)
+            .map(|values| values.iter().copied().fold(0., f32::max))
+            .unwrap_or(0.)
+    }
+
+    fn selected(&self) -> Option<&Device> {
+        self.snapshot
+            .as_ref()?
+            .config
+            .devices
+            .iter()
+            .find(|device| Some(&device.id) == self.selected.as_ref())
+    }
+
+    fn picker(
+        &mut self,
+        title: &'static str,
+        sections: Sections,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = cx.new(|cx| TextInput::new("", "Search", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        window.focus(&search.focus_handle(cx));
+        self.dialog = Some(Dialog::Picker {
+            title,
+            search,
+            sections,
+            deletion: None,
+        });
+    }
+    fn monitor_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let outputs = self
+            .status
+            .endpoints
+            .iter()
+            .filter(|endpoint| endpoint.kind == EndpointKind::Output)
+            .cloned();
+        let mut choices = Vec::new();
+        for endpoint in outputs {
+            let name = endpoint.name.clone();
+            let device = id.to_owned();
+            choices.push((
+                name,
+                Rc::new(move |config: &mut Config| {
+                    if let Some(device) = config.devices.iter_mut().find(|item| item.id == device) {
+                        device.monitors.push(Monitor {
+                            id: new_id(),
+                            name: endpoint.name.clone(),
+                            node: endpoint.node.clone(),
+                            controls: Controls::default(),
+                            wires: identity(endpoint.channels.min(device.channels.len())),
+                        });
+                    }
+                }) as Edit,
+            ));
+        }
+        self.picker("Add Monitor", vec![("Audio Devices", choices)], window, cx);
+    }
+
+    fn source_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut apps = Vec::new();
+        let mut hardware = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for endpoint in self.status.endpoints.iter().cloned() {
+            match endpoint.kind {
+                EndpointKind::Input => hardware.push(source_choice(
+                    id,
+                    endpoint.name,
+                    SourceKind::Hardware {
+                        node: endpoint.node,
+                    },
+                    endpoint.channels,
+                )),
+                EndpointKind::Application => {
+                    if let (Some(property), Some(value)) = (endpoint.property, endpoint.value)
+                        && seen.insert((property.key(), value.to_lowercase()))
+                    {
+                        apps.push(source_choice(
+                            id,
+                            endpoint.name,
+                            SourceKind::Application {
+                                property,
+                                value,
+                                mute_when_capturing: true,
+                            },
+                            endpoint.channels,
+                        ));
+                    }
+                }
+                EndpointKind::Output => {}
+            }
+        }
+        for app in gio::AppInfo::all()
+            .into_iter()
+            .filter(|app| app.should_show())
+        {
+            let desktop = app.downcast_ref::<gio::DesktopAppInfo>();
+            let flatpak = desktop
+                .and_then(|app| app.string("X-Flatpak"))
+                .map(|s| s.to_string());
+            let candidate = std::path::Path::new(&app.executable())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+            let (property, value) = match (flatpak, candidate) {
+                (Some(id), _) => (AppProperty::Flatpak, id),
+                (None, Some(binary)) if binary != "env" && binary != "sh" => {
+                    (AppProperty::Binary, binary)
+                }
+                _ => (AppProperty::Name, app.name().to_string()),
+            };
+            if seen.insert((property.key(), value.to_lowercase())) {
+                apps.push(source_choice(
+                    id,
+                    app.display_name().to_string(),
+                    SourceKind::Application {
+                        property,
+                        value,
+                        mute_when_capturing: true,
+                    },
+                    2,
+                ));
+            }
+        }
+        apps.sort_by_key(|(name, _)| name.to_lowercase());
+        let upstream = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                snapshot
+                    .config
+                    .devices
+                    .iter()
+                    .filter(|device| device.id != id)
+                    .map(|device| {
+                        source_choice(
+                            id,
+                            device.name.clone(),
+                            SourceKind::Device {
+                                device: device.id.clone(),
+                            },
+                            device.channels.len(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.picker(
+            "Add Source",
+            vec![
+                (
+                    "Pass-Thru",
+                    vec![source_choice(
+                        id,
+                        "Pass-Thru".into(),
+                        SourceKind::PassThru,
+                        64,
+                    )],
+                ),
+                ("Audio Devices", hardware),
+                ("Tributary Devices", upstream),
+                ("Applications", apps),
+            ],
+            window,
+            cx,
+        );
+    }
+}
+
+fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> (String, Edit) {
+    let id = id.to_owned();
+    let title = name.clone();
+    (
+        title,
+        Rc::new(move |config| {
+            if let Some(device) = config.devices.iter_mut().find(|item| item.id == id) {
+                device.sources.push(Source {
+                    id: new_id(),
+                    name: name.clone(),
+                    kind: kind.clone(),
+                    controls: Controls::default(),
+                    wires: identity(count.min(device.channels.len())),
+                });
+            }
+        }),
+    )
+}
+
+fn column() -> gpui::Div {
+    div().flex().flex_col().gap_2().min_w_0()
+}
+
+fn row() -> gpui::Div {
+    div().flex().items_center().gap_2().min_w_0()
+}
+
+fn heading(label: impl Into<gpui::SharedString>) -> gpui::Div {
+    div()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label.into())
+}
+
+fn subdued(label: impl Into<gpui::SharedString>) -> gpui::Div {
+    div().text_color(rgb(MUTED)).child(label.into())
+}
+
+fn card() -> gpui::Div {
+    column().rounded_md().bg(rgb(CARD)).p_3()
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    cx: &Context<View>,
+    action: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .tab_stop(true)
+        .cursor_pointer()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(rgb(0x31425a))
+        .hover(|style| style.bg(rgb(0x405675)))
+        .focus(|style| style.bg(rgb(0x405675)))
+        .child(label.into())
+        .on_click(cx.listener(move |view, _, window, cx| {
+            action(view, window, cx);
+            cx.notify();
+        }))
+}
+
+fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
+    let controls = window.window_controls();
+    row()
+        .h(px(36.))
+        .flex_shrink_0()
+        .px_2()
+        .bg(rgb(PANEL))
+        .child(
+            row()
+                .h_full()
+                .flex_1()
+                .px_2()
+                .child(heading("Tributary"))
+                .on_mouse_down(gpui::MouseButton::Left, move |event, window, _| {
+                    if event.click_count == 2 && controls.maximize {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+                .on_mouse_down(gpui::MouseButton::Right, move |event, window, _| {
+                    if controls.window_menu {
+                        window.show_window_menu(event.position);
+                    }
+                }),
+        )
+        .when(controls.minimize, |bar| {
+            bar.child(button("minimize", "−", cx, |_, window, _| {
+                window.minimize_window()
+            }))
+        })
+        .when(controls.maximize, |bar| {
+            bar.child(button(
+                "maximize",
+                if window.is_maximized() { "❐" } else { "□" },
+                cx,
+                |_, window, _| window.zoom_window(),
+            ))
+        })
+        .child(button("close-window", "×", cx, |_, window, _| {
+            window.remove_window()
+        }))
+}
+
+impl gpui::Render for View {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = window.viewport_size().width < px(820.);
+        let dialog_open = self.dialog.is_some();
+        let client_decorations = matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        );
+        let resize_grip = matches!(window.window_decorations(), gpui::Decorations::Client { tiling } if !tiling.is_tiled())
+            && !window.is_maximized();
+        let workspace = row()
+            .size_full()
+            .gap_0()
+            .items_start()
+            .when(!narrow || !self.narrow_editor, |body| {
+                body.child(self.sidebar(narrow, cx))
+            })
+            .when(!narrow || self.narrow_editor, |body| {
+                body.child(self.workspace(narrow, cx))
+            });
+        column()
+            .gap_0()
+            .size_full()
+            .relative()
+            .bg(rgb(BACKGROUND))
+            .text_color(rgb(0xe5edf7))
+            .text_sm()
+            .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(|view, _, _, cx| {
+                if view.socket.is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "tab" => {
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev();
+                        } else {
+                            window.focus_next();
+                        }
+                        cx.stop_propagation();
+                    }
+                    "escape" if view.dialog.is_some() => {
+                        view.dialog = None;
+                        window.focus(&view.focus);
+                        cx.notify();
+                    }
+                    "escape" => {
+                        view.socket = None;
+                        view.wire = None;
+                        cx.notify();
+                    }
+                    "delete" if view.dialog.is_none() && view.wire.is_some() => {
+                        view.delete_selected_wire();
+                        cx.notify();
+                    }
+                    "enter" if matches!(&view.dialog, Some(Dialog::Text { input, .. }) if input.focus_handle(cx).is_focused(window)) => {
+                        view.submit_text(window, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
+            .when(client_decorations, |root| root.child(titlebar(window, cx)))
+            .child(div().flex_1().min_h_0().child(workspace))
+            .when(resize_grip && !dialog_open, |root| {
+                root.child(div().absolute().bottom_0().right_0().size(px(13.))
+                    .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                        window.start_window_resize(gpui::ResizeEdge::BottomRight);
+                        cx.stop_propagation();
+                    }))
+            })
+            .when_some(self.notice.as_ref(), |root, notice| {
+                root.child(
+                    row()
+                        .absolute()
+                        .bottom_4()
+                        .right_4()
+                        .max_w(gpui::relative(0.9))
+                        .rounded_lg()
+                        .shadow_md()
+                        .bg(rgb(0x31425a))
+                        .p_3()
+                        .child(div().child(notice.text.clone()))
+                        .when(notice.undo.is_some(), |toast| {
+                            toast.child(button("undo", "Undo", cx, |view, _, _| view.undo()))
+                        }),
+                )
+            })
+            .when(dialog_open, |root| root.child(self.dialog(cx)))
+    }
+}
+
+impl View {
+    fn sidebar(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
+        let devices = self
+            .snapshot
+            .iter()
+            .flat_map(|snapshot| &snapshot.config.devices)
+            .map(|device| {
+                let select_id = device.id.clone();
+                let toggle_id = device.id.clone();
+                column()
+                    .id(gpui::SharedString::from(device.id.clone()))
+                    .p_2()
+                    .rounded_md()
+                    .when(Some(&device.id) == self.selected.as_ref(), |item| {
+                        item.bg(rgb(CARD))
+                    })
+                    .child(
+                        row()
+                            .child(
+                                div()
+                                    .text_color(rgb(if self.peak(&device.id) > 0.002 {
+                                        ACCENT
+                                    } else {
+                                        0x536479
+                                    }))
+                                    .child("●"),
+                            )
+                            .child(
+                                button("select", device.name.clone(), cx, move |view, _, _| {
+                                    view.select(Some(select_id.clone()))
+                                })
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap(),
+                            )
+                            .child(button(
+                                "enable",
+                                if device.enabled { "On" } else { "Off" },
+                                cx,
+                                move |view, _, _| {
+                                    view.edit_device(
+                                        &toggle_id,
+                                        |device| device.enabled = !device.enabled,
+                                        None,
+                                    );
+                                },
+                            )),
+                    )
+            });
+        column()
+            .h_full()
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .p_3()
+            .when(narrow, |sidebar| sidebar.w_full())
+            .when(!narrow, |sidebar| sidebar.w(px(240.)))
+            .child(heading("Tributary").text_xl())
+            .child(
+                row()
+                    .justify_between()
+                    .child(subdued("Virtual Devices"))
+                    .when(self.snapshot.is_some(), |bar| {
+                        bar.child(button("add-device", "New", cx, |view, window, cx| {
+                            view.name_dialog(None, window, cx)
+                        }))
+                    }),
+            )
+            .child(
+                column()
+                    .id("device-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .children(devices),
+            )
+            .child(button(
+                "shortcuts",
+                "Global Shortcuts",
+                cx,
+                |view, _, cx| view.shortcuts(cx),
+            ))
+            .when_some(self.snapshot.as_ref(), |sidebar, snapshot| {
+                let preferences = snapshot.config.preferences.clone();
+                sidebar.child(button(
+                    "preferences",
+                    "Preferences",
+                    cx,
+                    move |view, window, _| {
+                        view.dialog = Some(Dialog::Preferences(preferences.clone()));
+                        window.focus(&view.focus);
+                    },
+                ))
+            })
+    }
+
+    fn workspace(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
+        let status = if self.snapshot.is_none() {
+            "Waiting for the Tributary service"
+        } else if let Some(error) = &self.status.error {
+            error
+        } else if self.status.connected {
+            "●  PipeWire connected"
+        } else {
+            "Connecting to PipeWire…"
+        };
+        column().id("workspace").flex_1().h_full().p_4().gap_4().overflow_y_scroll()
+            .child(row().justify_between()
+                .when(narrow, |header| header.child(button("back", "Devices", cx, |view, _, _| {
+                    view.narrow_editor = false;
+                }))).child(subdued(status.to_owned())))
+            .when_some(self.selected().zip(self.snapshot.as_ref()), |editor, (device, snapshot)| {
+                editor.child(self.device_editor(device, &snapshot.config, narrow, cx))
+            })
+            .when(self.selected().is_none() && self.snapshot.is_some(), |editor| {
+                editor.child(heading("Create a virtual device").text_xl())
+                    .child(subdued("Combine app audio and hardware inputs into a device other apps can use."))
+                    .child(button("create-device", "Create Device", cx, |view, window, cx| view.name_dialog(None, window, cx)))
+            })
+    }
+
+    fn output_source(
+        &self,
+        device: &Device,
+        config: &Config,
+        channel: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let current: Vec<_> = device
+            .sources
+            .iter()
+            .flat_map(|source| {
+                source
+                    .wires
+                    .iter()
+                    .filter(move |wire| usize::from(wire.to) == channel)
+                    .map(move |wire| (source, wire.from))
+            })
+            .collect();
+        let label = match current.as_slice() {
+            [] => "No source".into(),
+            [(source, input)] => {
+                let route = Route::source(source, device, config, &self.status);
+                format!("{} · {}", source.name, route.inputs[usize::from(*input)])
+            }
+            _ => format!("{} sources", current.len()),
+        };
+        let id = device.id.clone();
+        let replacing = !current.is_empty();
+        button(
+            ("output-source", channel),
+            label,
+            cx,
+            move |view, window, cx| {
+                let Some(snapshot) = &view.snapshot else {
+                    return;
+                };
+                let Some(device) = snapshot
+                    .config
+                    .devices
+                    .iter()
+                    .find(|device| device.id == id)
+                else {
+                    return;
+                };
+                let edit = |selected: Option<(String, u8)>| -> Edit {
+                    let id = id.clone();
+                    Rc::new(move |config| {
+                        if let Some(device) =
+                            config.devices.iter_mut().find(|device| device.id == id)
+                            && channel < device.channels.len()
+                        {
+                            for source in &mut device.sources {
+                                source.wires.retain(|wire| usize::from(wire.to) != channel);
+                                if let Some((route, from)) = &selected
+                                    && source.id == *route
+                                {
+                                    source.wires.push(Wire {
+                                        from: *from,
+                                        to: channel as u8,
+                                    });
+                                }
+                            }
+                        }
+                    })
+                };
+                let mut choices = vec![("No source".into(), edit(None))];
+                for source in &device.sources {
+                    let route = Route::source(source, device, &snapshot.config, &view.status);
+                    choices.extend(route.inputs.iter().enumerate().map(|(index, name)| {
+                        (
+                            format!("{} · {name}", route.name),
+                            edit(Some((route.id.clone(), index as u8))),
+                        )
+                    }));
+                }
+                view.picker(
+                    "Choose Output Source",
+                    vec![("Sources", choices)],
+                    window,
+                    cx,
+                );
+                if let Some(Dialog::Picker { deletion, .. }) = &mut view.dialog {
+                    *deletion = replacing.then_some("Channel wiring changed");
+                }
+            },
+        )
+    }
+
+    fn device_editor(
+        &self,
+        device: &Device,
+        config: &Config,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let rename = device.clone();
+        let delete = device.id.clone();
+        let add_pair = device.id.clone();
+        let source_picker = device.id.clone();
+        let monitor_picker = device.id.clone();
+        let layout = wiring::Layout::default();
+        let sources = device.sources.iter().map(|source| {
+            self.route_card(
+                device,
+                Route::source(source, device, config, &self.status),
+                &layout,
+                narrow,
+                cx,
+            )
+        });
+        let monitors = device.monitors.iter().map(|monitor| {
+            self.route_card(
+                device,
+                Route::monitor(monitor, device, &self.status),
+                &layout,
+                narrow,
+                cx,
+            )
+        });
+        let pairs = device
+            .channels
+            .chunks_exact(2)
+            .enumerate()
+            .map(|(pair, names)| {
+                let remove = device.id.clone();
+                card()
+                    .id(("pair", pair))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(subdued(format!(
+                                "Channels {}–{}",
+                                pair * 2 + 1,
+                                pair * 2 + 2
+                            )))
+                            .when(device.channels.len() > 2, |header| {
+                                header.child(button("remove", "Remove", cx, move |view, _, _| {
+                                    view.commit(
+                                        |config| config.remove_pair(&remove, pair),
+                                        Some("Channel pair deleted"),
+                                    );
+                                }))
+                            }),
+                    )
+                    .children(names.iter().enumerate().map(|(index, name)| {
+                        let channel = pair * 2 + index;
+                        let id = device.id.clone();
+                        let name = name.clone();
+                        let label = name.clone();
+                        column()
+                            .child(
+                                row()
+                                    .when(!narrow, |row| {
+                                        row.child(layout.port(
+                                            wiring::Socket::Input(channel as u8),
+                                            "●".into(),
+                                            &device.id,
+                                            self,
+                                            cx,
+                                        ))
+                                    })
+                                    .child(
+                                        button(
+                                            ("channel", channel),
+                                            label,
+                                            cx,
+                                            move |view, window, cx| {
+                                                let id = id.clone();
+                                                view.text_dialog(
+                                                    "Rename Channel",
+                                                    &name,
+                                                    move |view, name| {
+                                                        view.edit_device(
+                                                            &id,
+                                                            |device| {
+                                                                if let Some(label) =
+                                                                    device.channels.get_mut(channel)
+                                                                {
+                                                                    *label = name;
+                                                                }
+                                                            },
+                                                            None,
+                                                        );
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap(),
+                                    )
+                                    .when(!narrow, |row| {
+                                        row.child(layout.port(
+                                            wiring::Socket::Send(channel as u8),
+                                            "●".into(),
+                                            &device.id,
+                                            self,
+                                            cx,
+                                        ))
+                                    }),
+                            )
+                            .when(narrow, |line| {
+                                line.child(self.output_source(device, config, channel, cx))
+                            })
+                    }))
+            });
+        let panel = || column().flex_1().bg(rgb(PANEL)).rounded_lg().p_3();
+        let diagram = div()
+            .relative()
+            .flex()
+            .gap(if narrow { px(12.) } else { px(36.) })
+            .when(narrow, |row| row.flex_col())
+            .when(!narrow, |row| row.items_start())
+            .child(
+                panel()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading("Sources"))
+                            .child(button("add-source", "Add", cx, move |view, window, cx| {
+                                view.source_picker(&source_picker, window, cx)
+                            })),
+                    )
+                    .when(device.sources.is_empty(), |panel| {
+                        panel.child(subdued("No sources"))
+                    })
+                    .children(sources),
+            )
+            .child(
+                panel()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading("Output Channels"))
+                            .when(device.channels.len() < 64, |header| {
+                                header.child(button(
+                                    "add-pair",
+                                    "Add Pair",
+                                    cx,
+                                    move |view, _, _| {
+                                        view.commit(
+                                            |config| {
+                                                if let Some(device) = config
+                                                    .devices
+                                                    .iter()
+                                                    .find(|device| device.id == add_pair)
+                                                    && device.channels.len() < 64
+                                                {
+                                                    let mut labels = device.channels.clone();
+                                                    let count = labels.len();
+                                                    labels.extend([
+                                                        default_channel_name(count),
+                                                        default_channel_name(count + 1),
+                                                    ]);
+                                                    config.set_channels(&add_pair, labels);
+                                                }
+                                            },
+                                            None,
+                                        );
+                                    },
+                                ))
+                            }),
+                    )
+                    .children(pairs),
+            )
+            .child(
+                panel()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading("Monitors"))
+                            .child(button("add-monitor", "Add", cx, move |view, window, cx| {
+                                view.monitor_picker(&monitor_picker, window, cx)
+                            })),
+                    )
+                    .when(device.monitors.is_empty(), |panel| {
+                        panel.child(subdued("No hardware monitors"))
+                    })
+                    .children(monitors),
+            );
+        column()
+            .gap_4()
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(
+                        column()
+                            .gap_0()
+                            .flex_1()
+                            .child(heading(device.name.clone()).text_xl())
+                            .child(subdued(format!(
+                                "{} output channels",
+                                device.channels.len()
+                            ))),
+                    )
+                    .child(
+                        row()
+                            .child(button(
+                                "rename-device",
+                                "Rename",
+                                cx,
+                                move |view, window, cx| view.name_dialog(Some(&rename), window, cx),
+                            ))
+                            .child(button(
+                                "delete-device",
+                                "Delete Device",
+                                cx,
+                                move |view, _, _| {
+                                    if view.commit(
+                                        |config| config.remove_device(&delete),
+                                        Some("Device deleted"),
+                                    ) {
+                                        view.narrow_editor = false;
+                                    }
+                                },
+                            )),
+                    ),
+            )
+            .child(diagram.when(!narrow, |diagram| {
+                diagram.child(layout.canvas(device, self, cx))
+            }))
+            .when(self.wire.is_some() && !narrow, |editor| {
+                editor.child(button(
+                    "delete-wire",
+                    "Delete Selected Wire",
+                    cx,
+                    |view, _, _| view.delete_selected_wire(),
+                ))
+            })
+    }
+
+    fn route_card(
+        &self,
+        device: &Device,
+        route: Route,
+        layout: &wiring::Layout,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let key = format!("{}/{}", device.id, route.id);
+        let open = self.open_options.contains(&key);
+        let meter = self.peak(&key).clamp(0., 1.).sqrt();
+        let toggle_id = (device.id.clone(), route.id.clone());
+        let delete_id = (device.id.clone(), route.id.clone());
+        let edit_id = device.id.clone();
+        let options_key = key.clone();
+        let monitor = route.monitor;
+        let options = open.then(|| self.route_options(device, &route, cx));
+        let labels = if monitor {
+            &route.outputs
+        } else {
+            &route.inputs
+        };
+        let ports = row()
+            .flex_wrap()
+            .gap_1()
+            .when(!monitor, |row| row.justify_end())
+            .children(labels.iter().enumerate().map(|(index, _)| {
+                let socket = if monitor {
+                    wiring::Socket::Monitor(route.id.clone(), index as u8)
+                } else {
+                    wiring::Socket::Source(route.id.clone(), index as u8)
+                };
+                layout.port(socket, (index + 1).to_string().into(), &device.id, self, cx)
+            }));
+        let wire_count = route.wires.len();
+        let waiting = route.dynamic && !self.status.live_routes.contains(&key);
+        card()
+            .id(gpui::SharedString::from(route.id.clone()))
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        heading(route.name.clone())
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap(),
+                    )
+                    .child(button(
+                        "toggle",
+                        if route.controls.enabled { "On" } else { "Off" },
+                        cx,
+                        move |view, _, _| {
+                            view.edit_route(
+                                &toggle_id.0,
+                                &toggle_id.1,
+                                |controls, _| controls.enabled = !controls.enabled,
+                                None,
+                            );
+                        },
+                    )),
+            )
+            .when(waiting, |card| card.child(subdued("Waiting")))
+            .child(
+                div()
+                    .h(px(5.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgb(BACKGROUND))
+                    .child(div().h_full().w(gpui::relative(meter)).bg(rgb(ACCENT))),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(button(
+                        "wires",
+                        format!(
+                            "{wire_count} {}",
+                            if wire_count == 1 { "wire" } else { "wires" }
+                        ),
+                        cx,
+                        move |view, window, _| {
+                            view.dialog = Some(Dialog::Wires(wiring::Editor::new(
+                                edit_id.clone(),
+                                route.clone(),
+                            )));
+                            window.focus(&view.focus);
+                        },
+                    ))
+                    .child(button(
+                        "options",
+                        if open { "Hide Options" } else { "Options" },
+                        cx,
+                        move |view, _, _| {
+                            if !view.open_options.remove(&options_key) {
+                                view.open_options.insert(options_key.clone());
+                            }
+                        },
+                    ))
+                    .child(button("delete", "Remove", cx, move |view, _, _| {
+                        view.edit_device(
+                            &delete_id.0,
+                            |device| {
+                                if monitor {
+                                    device.monitors.retain(|route| route.id != delete_id.1);
+                                } else {
+                                    device.sources.retain(|route| route.id != delete_id.1);
+                                }
+                            },
+                            Some(if monitor {
+                                "Monitor deleted"
+                            } else {
+                                "Source deleted"
+                            }),
+                        );
+                    })),
+            )
+            .children(options)
+            .when(!narrow, |card| card.child(ports))
+    }
+
+    fn route_options(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
+        let id = (device.id.clone(), route.id.clone());
+        let mute = id.clone();
+        let capture = id.clone();
+        let gain = id;
+        let volume = format!("{}", (route.controls.gain * 100.).round());
+        column()
+            .child(button(
+                "volume",
+                format!("Volume {volume}%"),
+                cx,
+                move |view, window, cx| {
+                    let id = gain.clone();
+                    view.text_dialog(
+                        "Volume (0–400%)",
+                        &volume,
+                        move |view, value| match value.parse::<f32>() {
+                            Ok(value) if (0.0..=400.0).contains(&value) => {
+                                view.edit_route(
+                                    &id.0,
+                                    &id.1,
+                                    |controls, _| controls.gain = value / 100.,
+                                    None,
+                                );
+                            }
+                            _ => view.notice("Enter a volume from 0 to 400", None),
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ))
+            .child(button(
+                "mute",
+                if route.controls.mute {
+                    "Unmute"
+                } else {
+                    "Mute"
+                },
+                cx,
+                move |view, _, _| {
+                    view.edit_route(
+                        &mute.0,
+                        &mute.1,
+                        |controls, _| controls.mute = !controls.mute,
+                        None,
+                    );
+                },
+            ))
+            .when_some(route.capture_mute, |options, active| {
+                options.child(button(
+                    "capture-mute",
+                    format!("Mute when capturing {}", if active { "✓" } else { "○" }),
+                    cx,
+                    move |view, _, _| {
+                        view.edit_device(
+                            &capture.0,
+                            |device| {
+                                if let Some(source) = device
+                                    .sources
+                                    .iter_mut()
+                                    .find(|source| source.id == capture.1)
+                                    && let SourceKind::Application {
+                                        mute_when_capturing,
+                                        ..
+                                    } = &mut source.kind
+                                {
+                                    *mute_when_capturing = !*mute_when_capturing;
+                                }
+                            },
+                            None,
+                        );
+                    },
+                ))
+            })
+    }
+
+    fn submit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::Text {
+            title,
+            input,
+            apply,
+        }) = self.dialog.take()
+        {
+            let value = input.read(cx).value().trim().to_owned();
+            if value.is_empty() {
+                self.notice("Enter a value", None);
+                self.dialog = Some(Dialog::Text {
+                    title,
+                    input,
+                    apply,
+                });
+            } else {
+                apply(self, value);
+                window.focus(&self.focus);
+            }
+        }
+    }
+
+    fn dialog(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (title, body) = match self.dialog.as_ref().unwrap() {
+            Dialog::Text { title, input, .. } => (
+                *title,
+                column().child(input.clone()).child(button(
+                    "save-text",
+                    "Save",
+                    cx,
+                    |view, window, cx| view.submit_text(window, cx),
+                )),
+            ),
+            Dialog::Picker {
+                title,
+                search,
+                sections,
+                deletion,
+            } => {
+                let deletion = *deletion;
+                let query = search.read(cx).value().trim().to_lowercase();
+                let mut body = column().child(search.clone());
+                let mut any = false;
+                for (index, (section, entries)) in sections.iter().enumerate() {
+                    let filtered: Vec<_> = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (name, _))| name.to_lowercase().contains(&query))
+                        .collect();
+                    if !query.is_empty() && filtered.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    let group = column()
+                        .id(("picker-section", index))
+                        .child(heading(*section))
+                        .when(filtered.is_empty(), |group| {
+                            group.child(subdued("None available"))
+                        })
+                        .children(filtered.into_iter().map(|(index, (name, edit))| {
+                            let edit = edit.clone();
+                            button(
+                                ("choice", index),
+                                name.clone(),
+                                cx,
+                                move |view, window, _| {
+                                    if view.commit(|config| edit(config), deletion) {
+                                        view.dialog = None;
+                                        window.focus(&view.focus);
+                                    }
+                                },
+                            )
+                        }));
+                    body = body.child(group);
+                }
+                (
+                    *title,
+                    body.when(!any, |body| body.child(subdued("No matches"))),
+                )
+            }
+            Dialog::Preferences(preferences) => {
+                let saved = preferences.clone();
+                (
+                    "Preferences",
+                    column()
+                        .child(button(
+                            "login",
+                            format!(
+                                "Start at login {}",
+                                if preferences.start_at_login {
+                                    "✓"
+                                } else {
+                                    "○"
+                                }
+                            ),
+                            cx,
+                            |view, _, _| {
+                                if let Some(Dialog::Preferences(item)) = &mut view.dialog {
+                                    item.start_at_login = !item.start_at_login;
+                                }
+                            },
+                        ))
+                        .child(button(
+                            "tray",
+                            format!(
+                                "Show tray icon {}",
+                                if preferences.show_tray { "✓" } else { "○" }
+                            ),
+                            cx,
+                            |view, _, _| {
+                                if let Some(Dialog::Preferences(item)) = &mut view.dialog {
+                                    item.show_tray = !item.show_tray;
+                                }
+                            },
+                        ))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(subdued(format!(
+                                    "Default channels · {}",
+                                    preferences.default_channels
+                                )))
+                                .child(
+                                    row()
+                                        .child(button("fewer", "−", cx, |view, _, _| {
+                                            if let Some(Dialog::Preferences(item)) =
+                                                &mut view.dialog
+                                            {
+                                                item.default_channels =
+                                                    item.default_channels.saturating_sub(2).max(2);
+                                            }
+                                        }))
+                                        .child(button("more", "+", cx, |view, _, _| {
+                                            if let Some(Dialog::Preferences(item)) =
+                                                &mut view.dialog
+                                            {
+                                                item.default_channels =
+                                                    (item.default_channels + 2).min(64);
+                                            }
+                                        })),
+                                ),
+                        )
+                        .child(button(
+                            "save-preferences",
+                            "Save",
+                            cx,
+                            move |view, window, cx| {
+                                view.dialog = None;
+                                view.save_preferences(saved.clone(), cx);
+                                window.focus(&view.focus);
+                            },
+                        )),
+                )
+            }
+            Dialog::Wires(editor) => ("Channel Wiring", editor.render(self, cx)),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .occlude()
+            .bg(gpui::rgba(0x070c16c8))
+            .child(
+                column()
+                    .w_full()
+                    .max_w(px(560.))
+                    .max_h(gpui::relative(0.92))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(0x405675))
+                    .bg(rgb(PANEL))
+                    .shadow_lg()
+                    .p_4()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading(title).text_xl())
+                            .child(button("close-dialog", "Close", cx, |view, window, _| {
+                                view.dialog = None;
+                                window.focus(&view.focus);
+                            })),
+                    )
+                    .child(body.id("dialog-body").min_h_0().overflow_y_scroll())
+                    .when_some(self.notice.as_ref(), |dialog, notice| {
+                        dialog.child(subdued(notice.text.clone()))
+                    }),
+            )
+    }
+}
+
+#[derive(Clone)]
+struct Route {
+    id: String,
+    name: String,
+    controls: Controls,
+    wires: Vec<Wire>,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    monitor: bool,
+    dynamic: bool,
+    capture_mute: Option<bool>,
+}
+
+fn numbered(count: usize) -> Vec<String> {
+    (1..=count.clamp(1, 64))
+        .map(|index| format!("Channel {index}"))
+        .collect()
+}
+
+impl Route {
+    fn source(source: &Source, device: &Device, config: &Config, status: &Status) -> Self {
+        let (count, labels, capture_mute) = match &source.kind {
+            SourceKind::PassThru => (device.channels.len(), Some(device.channels.clone()), None),
+            SourceKind::Device { device } => {
+                let upstream = config.devices.iter().find(|item| &item.id == device);
+                (
+                    upstream.map_or(2, |item| item.channels.len()),
+                    upstream.map(|item| item.channels.clone()),
+                    None,
+                )
+            }
+            SourceKind::Hardware { node } => (
+                status
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| &endpoint.node == node)
+                    .map_or(2, |endpoint| endpoint.channels),
+                None,
+                None,
+            ),
+            SourceKind::Application {
+                property,
+                value,
+                mute_when_capturing,
+            } => {
+                let endpoint = status.endpoints.iter().find(|endpoint| {
+                    endpoint
+                        .property
+                        .is_some_and(|item| item.key() == property.key())
+                        && endpoint.value.as_ref() == Some(value)
+                });
+                (
+                    endpoint.map_or(2, |endpoint| endpoint.channels),
+                    None,
+                    Some(*mute_when_capturing),
+                )
+            }
+        };
+        let wired = source
+            .wires
+            .iter()
+            .map(|wire| usize::from(wire.from) + 1)
+            .max()
+            .unwrap_or(0);
+        Self {
+            id: source.id.clone(),
+            name: source.name.clone(),
+            controls: source.controls.clone(),
+            wires: source.wires.clone(),
+            inputs: labels.unwrap_or_else(|| numbered(count.max(wired))),
+            outputs: device.channels.clone(),
+            monitor: false,
+            dynamic: source.controls.enabled && !matches!(source.kind, SourceKind::PassThru),
+            capture_mute,
+        }
+    }
+
+    fn monitor(monitor: &Monitor, device: &Device, status: &Status) -> Self {
+        let count = status
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.node == monitor.node)
+            .map_or(2, |endpoint| endpoint.channels);
+        let wired = monitor
+            .wires
+            .iter()
+            .map(|wire| usize::from(wire.to) + 1)
+            .max()
+            .unwrap_or(0);
+        Self {
+            id: monitor.id.clone(),
+            name: monitor.name.clone(),
+            controls: monitor.controls.clone(),
+            wires: monitor.wires.clone(),
+            inputs: device.channels.clone(),
+            outputs: numbered(count.max(wired)),
+            monitor: true,
+            dynamic: monitor.controls.enabled,
+            capture_mute: None,
+        }
+    }
+}

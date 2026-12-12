@@ -1,0 +1,382 @@
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    pub version: u32,
+    pub devices: Vec<Device>,
+    pub preferences: Preferences,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            devices: Vec::new(),
+            preferences: Preferences::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Preferences {
+    pub default_channels: u8,
+    pub start_at_login: bool,
+    pub show_tray: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            default_channels: 2,
+            start_at_login: false,
+            show_tray: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub channels: Vec<String>,
+    pub sources: Vec<Source>,
+    pub monitors: Vec<Monitor>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub kind: SourceKind,
+    pub controls: Controls,
+    pub wires: Vec<Wire>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SourceKind {
+    PassThru,
+    Hardware {
+        node: String,
+    },
+    Application {
+        property: AppProperty,
+        value: String,
+        mute_when_capturing: bool,
+    },
+    Device {
+        device: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppProperty {
+    Name,
+    Binary,
+    Flatpak,
+}
+
+impl AppProperty {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Name => "application.name",
+            Self::Binary => "application.process.binary",
+            Self::Flatpak => "application.flatpak.id",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Monitor {
+    pub id: String,
+    pub name: String,
+    pub node: String,
+    pub controls: Controls,
+    pub wires: Vec<Wire>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Controls {
+    pub enabled: bool,
+    pub gain: f32,
+    pub mute: bool,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            gain: 1.0,
+            mute: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct Wire {
+    pub from: u8,
+    pub to: u8,
+}
+
+pub fn identity(count: usize) -> Vec<Wire> {
+    (0..count.min(64))
+        .map(|channel| Wire {
+            from: channel as u8,
+            to: channel as u8,
+        })
+        .collect()
+}
+
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.version == 1, "Unsupported configuration version");
+        let valid_channels = |count: usize| (2..=64).contains(&count) && count.is_multiple_of(2);
+        ensure!(
+            valid_channels(self.preferences.default_channels.into()),
+            "Default channel count must be even and between 2 and 64"
+        );
+        let mut devices = HashMap::new();
+        for device in &self.devices {
+            validate_id(&device.id)?;
+            ensure!(
+                devices.insert(device.id.as_str(), device).is_none(),
+                "Duplicate device ID"
+            );
+            validate_label(&device.name, "Device name")?;
+            ensure!(
+                valid_channels(device.channels.len()),
+                "Device channel count must be even and between 2 and 64"
+            );
+            for label in &device.channels {
+                validate_label(label, "Channel name")?;
+            }
+        }
+        let mut complete = HashSet::new();
+        for device in &self.devices {
+            let mut routes = HashSet::new();
+            for source in &device.sources {
+                validate_id(&source.id)?;
+                validate_label(&source.name, "Source name")?;
+                ensure!(routes.insert(&source.id), "Duplicate route ID");
+                let count = match &source.kind {
+                    SourceKind::PassThru => device.channels.len(),
+                    SourceKind::Device { device } => devices
+                        .get(device.as_str())
+                        .ok_or_else(|| anyhow::anyhow!("Unknown source device {device}"))?
+                        .channels
+                        .len(),
+                    SourceKind::Hardware { node } => {
+                        ensure!(!node.is_empty(), "Hardware node is required");
+                        64
+                    }
+                    SourceKind::Application { value, .. } => {
+                        ensure!(!value.is_empty(), "Application match is required");
+                        64
+                    }
+                };
+                validate_route(
+                    &source.controls,
+                    &source.wires,
+                    count,
+                    device.channels.len(),
+                )?;
+            }
+            for monitor in &device.monitors {
+                validate_id(&monitor.id)?;
+                validate_label(&monitor.name, "Monitor name")?;
+                ensure!(routes.insert(&monitor.id), "Duplicate route ID");
+                ensure!(!monitor.node.is_empty(), "Monitor node is required");
+                validate_route(&monitor.controls, &monitor.wires, device.channels.len(), 64)?;
+            }
+            visit(device, &devices, &mut HashSet::new(), &mut complete)?;
+        }
+        Ok(())
+    }
+}
+
+fn visit<'a>(
+    device: &'a Device,
+    devices: &HashMap<&str, &'a Device>,
+    visiting: &mut HashSet<&'a str>,
+    complete: &mut HashSet<&'a str>,
+) -> Result<()> {
+    if complete.contains(device.id.as_str()) {
+        return Ok(());
+    }
+    ensure!(
+        visiting.insert(&device.id),
+        "Feedback loop involving {}",
+        device.name
+    );
+    for source in &device.sources {
+        if let SourceKind::Device { device } = &source.kind {
+            let upstream = devices
+                .get(device.as_str())
+                .ok_or_else(|| anyhow::anyhow!("Unknown source device {device}"))?;
+            visit(upstream, devices, visiting, complete)?;
+        }
+    }
+    visiting.remove(device.id.as_str());
+    complete.insert(&device.id);
+    Ok(())
+}
+
+fn validate_label(label: &str, field: &str) -> Result<()> {
+    ensure!(
+        !label.trim().is_empty() && !label.contains('\0'),
+        "{field} must be nonempty text"
+    );
+    Ok(())
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 80
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "Invalid ID {id}"
+    );
+    Ok(())
+}
+
+fn validate_route(
+    controls: &Controls,
+    wires: &[Wire],
+    inputs: usize,
+    outputs: usize,
+) -> Result<()> {
+    ensure!(
+        (0.0..=4.0).contains(&controls.gain),
+        "Gain must be between 0 and 4"
+    );
+    let mut seen = HashSet::new();
+    for wire in wires {
+        ensure!(
+            usize::from(wire.from) < inputs && usize::from(wire.to) < outputs,
+            "Wire references a missing channel"
+        );
+        ensure!(seen.insert(wire), "Duplicate wire");
+    }
+    Ok(())
+}
+
+impl Device {
+    pub fn new(name: impl Into<String>, count: usize) -> Self {
+        Self {
+            id: crate::new_id(),
+            name: name.into(),
+            enabled: true,
+            channels: (0..count).map(default_channel_name).collect(),
+            sources: vec![Source {
+                id: crate::new_id(),
+                name: "Pass-Thru".into(),
+                kind: SourceKind::PassThru,
+                controls: Controls::default(),
+                wires: identity(count),
+            }],
+            monitors: Vec::new(),
+        }
+    }
+
+    pub fn route_mut(&mut self, id: &str) -> Option<(&mut Controls, &mut Vec<Wire>)> {
+        if let Some(source) = self.sources.iter_mut().find(|source| source.id == id) {
+            return Some((&mut source.controls, &mut source.wires));
+        }
+        self.monitors
+            .iter_mut()
+            .find(|monitor| monitor.id == id)
+            .map(|monitor| (&mut monitor.controls, &mut monitor.wires))
+    }
+}
+
+pub fn default_channel_name(index: usize) -> String {
+    match index {
+        0 => "Left".into(),
+        1 => "Right".into(),
+        _ => format!("Channel {}", index + 1),
+    }
+}
+
+impl Config {
+    pub fn remove_device(&mut self, id: &str) {
+        self.devices.retain(|device| device.id != id);
+        for device in &mut self.devices {
+            device.sources.retain(
+                |source| !matches!(&source.kind, SourceKind::Device { device } if device == id),
+            );
+        }
+    }
+
+    pub fn set_channels(&mut self, id: &str, labels: Vec<String>) {
+        let count = labels.len();
+        let Some(device) = self.devices.iter_mut().find(|device| device.id == id) else {
+            return;
+        };
+        let previous = device.channels.len();
+        device.channels = labels;
+        for source in &mut device.sources {
+            let pass_thru = matches!(source.kind, SourceKind::PassThru);
+            source.wires.retain(|wire| {
+                usize::from(wire.to) < count && (!pass_thru || usize::from(wire.from) < count)
+            });
+            if pass_thru && count > previous {
+                source
+                    .wires
+                    .extend(identity(count).into_iter().skip(previous));
+            }
+        }
+        for monitor in &mut device.monitors {
+            monitor.wires.retain(|wire| usize::from(wire.from) < count);
+        }
+        for device in &mut self.devices {
+            for source in &mut device.sources {
+                if matches!(&source.kind, SourceKind::Device { device } if device == id) {
+                    source.wires.retain(|wire| usize::from(wire.from) < count);
+                }
+            }
+        }
+    }
+}
+
+impl Config {
+    pub fn remove_pair(&mut self, id: &str, pair: usize) {
+        let Some(device) = self.devices.iter_mut().find(|device| device.id == id) else {
+            return;
+        };
+        let start = pair * 2;
+        if device.channels.len() <= 2 || start + 1 >= device.channels.len() {
+            return;
+        }
+        device.channels.drain(start..start + 2);
+        let reindex = |channel: &mut u8| {
+            let index = usize::from(*channel);
+            if (start..start + 2).contains(&index) {
+                return false;
+            }
+            if index >= start + 2 {
+                *channel -= 2;
+            }
+            true
+        };
+        for source in &mut device.sources {
+            let pass = matches!(source.kind, SourceKind::PassThru);
+            source
+                .wires
+                .retain_mut(|wire| reindex(&mut wire.to) && (!pass || reindex(&mut wire.from)));
+        }
+        for monitor in &mut device.monitors {
+            monitor.wires.retain_mut(|wire| reindex(&mut wire.from));
+        }
+        for device in &mut self.devices {
+            for source in &mut device.sources {
+                if matches!(&source.kind, SourceKind::Device { device } if device == id) {
+                    source.wires.retain_mut(|wire| reindex(&mut wire.from));
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,58 @@
+# Tributary
+
+Tributary creates persistent virtual microphones and playback devices on Linux. Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. A hardware monitor sends the virtual device to headphones or speakers.
+
+The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bus interface. `tributaryd` owns the live PipeWire nodes and links. It restores them from `$XDG_CONFIG_HOME/tributary/config.json` (usually `~/.config/tributary/config.json`). PipeWire and WirePlumber own the graph clock and scheduling. Active paths use passive internal links where possible, and gain filters transfer controls through lock-free atomics and ramp gain on the audio thread.
+
+## Native build
+
+You need Rust 1.92 or later, a C compiler and Clang, pkg-config, GLib and GIO, Fontconfig, libxkbcommon with X11 support, PipeWire, and WirePlumber. The editor uses Vulkan and runs on Wayland or X11.
+
+```sh
+cargo build --locked
+target/debug/tributaryd &
+target/debug/tributary
+```
+
+On a regular install, `make` builds the release binaries and `make install` installs the binaries, launcher, desktop files, and native user service under `/usr/local`. Set `PREFIX` and `SYSTEMD_USER_DIR` if your distribution uses other paths. D-Bus starts the installed service on demand. For login-time startup on a compositor that doesn't run XDG autostart entries, enable the installed systemd user unit with `systemctl --user enable --now tributaryd.service`.
+
+Use **Preferences** to enable the status item or configure login startup on desktops that process XDG autostart. The keyboard shortcut button asks the desktop to configure toggle and mute bindings through the GlobalShortcuts portal. On Hyprland you can also bind the CLI directly.
+
+```sh
+tributaryctl list
+tributaryctl create "Call mix"
+tributaryctl status
+tributaryctl watch-peaks 12
+tributaryctl export
+```
+
+Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWire playback and capture node names are `tributary.<device-id>.sink` and `tributary.<device-id>.source`. Use `tributaryctl export` and `tributaryctl import` to edit or restore a configuration through the daemon.
+
+## Flatpak
+
+```sh
+python3 packaging/prepare-cargo-sources.py
+flatpak-builder --user --install-deps-from=flathub build-flatpak packaging/audio.fluid.Tributary.yml
+flatpak-builder --run build-flatpak packaging/audio.fluid.Tributary.yml /app/bin/tributary-launch
+```
+
+The manifest uses GNOME 51 plus Rust and LLVM SDK extensions. The source generator derives checksummed vendored dependencies from `Cargo.lock` so Cargo can build offline. A source release should package the checkout and the generated manifest source list. Stop the native daemon before launching the Flatpak against the same D-Bus session.
+
+The Flatpak requests these permissions.
+
+- Wayland and fallback X11 let GPUI display the editor. Direct rendering gives GPUI access to the GPU.
+- The PipeWire runtime socket lets the service discover audio endpoints, create virtual devices and links, and control routing. Its scope includes the user's PipeWire graph.
+- StatusNotifierWatcher displays the optional tray item. Desktop Notifications provides a fallback when there is no tray host.
+- Background and GlobalShortcuts use desktop portals through Flatpak's standard portal access.
+
+## Verification
+
+```sh
+cargo fmt --all --check
+cargo test --locked --workspace
+scripts/test-isolated.sh
+```
+
+The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. It checks stereo pass-through, wire mapping, gain and mute, application matching, live peak values, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
+
+The Flathub submission, domain verification, and GNOME, Plasma, and X11 desktop smoke tests are release tasks. Another Linux audio application already uses the Tributary name, so name and trademark clearance are pending.

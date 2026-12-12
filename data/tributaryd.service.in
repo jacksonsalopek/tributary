@@ -1,0 +1,13 @@
+[Unit]
+Description=Tributary virtual audio router
+After=pipewire.service
+Wants=pipewire.service
+
+[Service]
+Type=dbus
+BusName=audio.fluid.Tributary.Daemon
+ExecStart=@BINDIR@/tributaryd
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
