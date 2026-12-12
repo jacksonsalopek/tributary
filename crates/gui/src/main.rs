@@ -62,7 +62,7 @@ fn main() {
                 |window, cx| {
                     window.set_app_id(APP_ID);
                     window.set_window_title("Tributary");
-                    let view = cx.new(View::new);
+                    let view = cx.new(|cx| View::new(window, cx));
                     window.focus(&view.read(cx).focus);
                     view
                 },
@@ -134,7 +134,16 @@ struct View {
 }
 
 impl View {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_focus_lost(window, |view, window, _| {
+            let anchor = if view.dialog.is_some() {
+                &view.dialog_focus
+            } else {
+                &view.focus
+            };
+            window.focus(anchor);
+        })
+        .detach();
         let (sender, receiver) = async_channel::bounded(1);
         let frames = cx.background_spawn(service::watch(sender));
         cx.spawn(async move |view, cx| {
@@ -718,6 +727,15 @@ fn button(
         }))
 }
 
+fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
+    row()
+        .justify_between()
+        .child(div().min_w_0().child(notice.text.clone()))
+        .when(notice.undo.is_some(), |row| {
+            row.child(button("undo", "Undo", cx, |view, _, _| view.undo()))
+        })
+}
+
 fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
     let controls = window.window_controls();
     row()
@@ -852,9 +870,9 @@ impl gpui::Render for View {
                         cx.stop_propagation();
                     }))
             })
-            .when_some(self.notice.as_ref(), |root, notice| {
+            .when_some(self.notice.as_ref().filter(|_| !dialog_open), |root, notice| {
                 root.child(
-                    row()
+                    notice_row(notice, cx)
                         .absolute()
                         .bottom_4()
                         .right_4()
@@ -862,11 +880,7 @@ impl gpui::Render for View {
                         .rounded_lg()
                         .shadow_md()
                         .bg(rgb(CONTROL))
-                        .p_3()
-                        .child(div().child(notice.text.clone()))
-                        .when(notice.undo.is_some(), |toast| {
-                            toast.child(button("undo", "Undo", cx, |view, _, _| view.undo()))
-                        }),
+                        .p_3(),
                 )
             })
             .when(dialog_open, |root| root.child(self.dialog(cx)))
@@ -1169,11 +1183,13 @@ impl View {
                                 pair * 2 + 2
                             )))
                             .when(device.channels.len() > 2, |header| {
-                                header.child(button("remove", "Remove", cx, move |view, _, _| {
-                                    view.commit(
+                                header.child(button("remove", "Remove", cx, move |view, window, _| {
+                                    if view.commit(
                                         |config| config.remove_pair(&remove, pair),
                                         Some("Channel pair deleted"),
-                                    );
+                                    ) {
+                                        window.focus(&view.focus);
+                                    }
                                 }))
                             }),
                     )
@@ -1355,12 +1371,13 @@ impl View {
                                 "delete-device",
                                 "Delete Device",
                                 cx,
-                                move |view, _, _| {
+                                move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_device(&delete),
                                         Some("Device deleted"),
                                     ) {
                                         view.narrow_editor = false;
+                                        window.focus(&view.focus);
                                     }
                                 },
                             )),
@@ -1771,7 +1788,7 @@ impl View {
                     )
                     .child(body.id("dialog-body").min_h_0().overflow_y_scroll())
                     .when_some(self.notice.as_ref(), |dialog, notice| {
-                        dialog.child(subdued(notice.text.clone()))
+                        dialog.child(notice_row(notice, cx).flex_shrink_0())
                     }),
             )
     }
