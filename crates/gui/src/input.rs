@@ -1,5 +1,6 @@
 // Adapted from GPUI 0.2.2, examples/input.rs (Apache-2.0, see ../LICENSE-APACHE).
 
+use super::{ACCENT, BACKGROUND, BORDER, MUTED, TEXT};
 use std::ops::Range;
 
 use gpui::{
@@ -251,7 +252,7 @@ impl TextInput {
 
     pub fn new(value: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: value.to_owned().into(),
             placeholder: placeholder.to_owned().into(),
             selected_range: 0..value.len(),
@@ -462,7 +463,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(0x8995a8).into())
+            (input.placeholder.clone(), rgb(MUTED).into())
         } else {
             (content, style.color)
         };
@@ -516,7 +517,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0x69c9ff),
+                    rgb(ACCENT),
                 )),
             )
         } else {
@@ -532,7 +533,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgba(0x77dfd34d),
                 )),
                 None,
             )
@@ -586,7 +587,6 @@ impl Render for TextInput {
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
-            .tab_stop(true)
             .overflow_hidden()
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -607,8 +607,11 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .rounded_md()
-            .bg(rgb(0x161e2a))
-            .text_color(rgb(0xe5edf7))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .focus(|style| style.border_color(rgb(ACCENT)))
+            .bg(rgb(BACKGROUND))
+            .text_color(rgb(TEXT))
             .line_height(px(30.))
             .text_size(px(15.))
             .child(

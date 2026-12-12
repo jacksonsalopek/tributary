@@ -1,4 +1,6 @@
-use super::{ACCENT, Dialog, Route, View, button, column, heading, row, subdued};
+use super::{
+    ACCENT, BACKGROUND, Dialog, Route, SELECTED, View, button, column, heading, row, subdued,
+};
 use gpui::{
     Context, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, SharedString, canvas, div,
     point, prelude::*, px, rgb,
@@ -44,7 +46,7 @@ impl gpui::Render for DragSocket {
             .px_2()
             .rounded_md()
             .bg(rgb(ACCENT))
-            .text_color(rgb(0x111823))
+            .text_color(rgb(BACKGROUND))
             .child(self.0.clone())
     }
 }
@@ -85,10 +87,14 @@ impl Layout {
         )
         .relative()
         .min_w(px(23.))
+        .max_w_full()
+        .truncate()
         .text_center()
         .text_xs()
         .when(view.socket.as_ref() == Some(&socket), |port| {
-            port.bg(rgb(0x385d78))
+            port.bg(rgb(SELECTED))
+                .text_color(rgb(ACCENT))
+                .border_color(rgb(ACCENT))
         })
         .on_drag(socket.clone(), move |_: &Socket, _, _, cx| {
             cx.new(|_| DragSocket(drag_label.clone()))
@@ -101,7 +107,14 @@ impl Layout {
         .child(
             canvas(
                 move |bounds, _, _| {
-                    ports.borrow_mut().insert(location.clone(), bounds.center());
+                    let x = if location.sends() {
+                        bounds.right()
+                    } else {
+                        bounds.left()
+                    };
+                    ports
+                        .borrow_mut()
+                        .insert(location.clone(), point(x, bounds.center().y));
                 },
                 |_, _, _, _| {},
             )
@@ -285,16 +298,18 @@ impl View {
 
 pub struct Editor {
     device: String,
-    route: Route,
+    route: String,
+    monitor: bool,
     from: u8,
     to: u8,
 }
 
 impl Editor {
-    pub fn new(device: String, route: Route) -> Self {
+    pub fn new(device: String, route: String, monitor: bool) -> Self {
         Self {
             device,
             route,
+            monitor,
             from: 0,
             to: 0,
         }
@@ -307,17 +322,17 @@ impl Editor {
                 .devices
                 .iter()
                 .find(|device| device.id == self.device)?;
-            if self.route.monitor {
+            if self.monitor {
                 let monitor = device
                     .monitors
                     .iter()
-                    .find(|monitor| monitor.id == self.route.id)?;
+                    .find(|monitor| monitor.id == self.route)?;
                 Some(Route::monitor(monitor, device, &view.status))
             } else {
                 let source = device
                     .sources
                     .iter()
-                    .find(|source| source.id == self.route.id)?;
+                    .find(|source| source.id == self.route)?;
                 Some(Route::source(
                     source,
                     device,
@@ -406,7 +421,9 @@ fn channel_list(
                     }
                 })
                 .when(index == usize::from(selected), |item| {
-                    item.bg(rgb(0x385d78))
+                    item.bg(rgb(SELECTED))
+                        .text_color(rgb(ACCENT))
+                        .border_color(rgb(ACCENT))
                 })
             })),
     )

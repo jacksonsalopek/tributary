@@ -22,11 +22,16 @@ use tributary_sdk::{
 };
 
 const APP_ID: &str = "audio.fluid.Tributary";
-const BACKGROUND: u32 = 0x111823;
-const PANEL: u32 = 0x1a2433;
-const CARD: u32 = 0x243144;
-const MUTED: u32 = 0xa2b1c4;
-const ACCENT: u32 = 0x69c9ff;
+const BACKGROUND: u32 = 0x000000;
+const PANEL: u32 = 0x0b0d0e;
+const CARD: u32 = 0x151819;
+const CONTROL: u32 = 0x202425;
+const HOVER: u32 = 0x303738;
+const BORDER: u32 = 0x343a3c;
+const TEXT: u32 = 0xedf3f2;
+const MUTED: u32 = 0xa8b4b3;
+const ACCENT: u32 = 0x77dfd3;
+const SELECTED: u32 = 0x193936;
 
 fn main() {
     let registration = gio::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
@@ -126,11 +131,11 @@ struct View {
     peaks: Peaks,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
-    open_options: std::collections::HashSet<String>,
     socket: Option<wiring::Socket>,
     wire: Option<(String, Wire)>,
     narrow_editor: bool,
     focus: gpui::FocusHandle,
+    dialog_focus: gpui::FocusHandle,
 }
 
 impl View {
@@ -213,11 +218,11 @@ impl View {
             peaks: Peaks::new(),
             dialog: None,
             notice: None,
-            open_options: Default::default(),
             socket: None,
             wire: None,
             narrow_editor: false,
             focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
         }
     }
 
@@ -665,14 +670,16 @@ fn button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .tab_stop(true)
+        .tab_index(0)
         .cursor_pointer()
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(rgb(0x31425a))
-        .hover(|style| style.bg(rgb(0x405675)))
-        .focus(|style| style.bg(rgb(0x405675)))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(CONTROL))
+        .hover(|style| style.bg(rgb(HOVER)))
+        .focus(|style| style.border_color(rgb(ACCENT)))
         .child(label.into())
         .on_click(cx.listener(move |view, _, window, cx| {
             action(view, window, cx);
@@ -686,7 +693,9 @@ fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
         .h(px(36.))
         .flex_shrink_0()
         .px_2()
-        .bg(rgb(PANEL))
+        .bg(rgb(BACKGROUND))
+        .border_b_1()
+        .border_color(rgb(BORDER))
         .child(
             row()
                 .h_full()
@@ -726,7 +735,10 @@ fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
 
 impl gpui::Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = window.viewport_size().width < px(820.);
+        let width = window.viewport_size().width;
+        let narrow = width < px(820.);
+        let editor_width = if narrow { width } else { width - px(240.) };
+        let stacked = editor_width < px(840.);
         let dialog_open = self.dialog.is_some();
         let client_decorations = matches!(
             window.window_decorations(),
@@ -742,14 +754,14 @@ impl gpui::Render for View {
                 body.child(self.sidebar(narrow, cx))
             })
             .when(!narrow || self.narrow_editor, |body| {
-                body.child(self.workspace(narrow, cx))
+                body.child(self.workspace(narrow, stacked, cx))
             });
         column()
             .gap_0()
             .size_full()
             .relative()
             .bg(rgb(BACKGROUND))
-            .text_color(rgb(0xe5edf7))
+            .text_color(rgb(TEXT))
             .text_sm()
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(|view, _, _, cx| {
@@ -760,10 +772,21 @@ impl gpui::Render for View {
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "tab" => {
-                        if event.keystroke.modifiers.shift {
+                        let backwards = event.keystroke.modifiers.shift;
+                        if backwards {
                             window.focus_prev();
                         } else {
                             window.focus_next();
+                        }
+                        if view.dialog.is_some() && !view.dialog_focus.contains_focused(window, cx) {
+                            // The dialog is painted last, after all workspace tab stops.
+                            if backwards {
+                                window.focus(&view.focus);
+                                window.focus_prev();
+                            } else {
+                                window.focus(&view.dialog_focus);
+                                window.focus_next();
+                            }
                         }
                         cx.stop_propagation();
                     }
@@ -807,7 +830,7 @@ impl gpui::Render for View {
                         .max_w(gpui::relative(0.9))
                         .rounded_lg()
                         .shadow_md()
-                        .bg(rgb(0x31425a))
+                        .bg(rgb(CONTROL))
                         .p_3()
                         .child(div().child(notice.text.clone()))
                         .when(notice.undo.is_some(), |toast| {
@@ -833,7 +856,9 @@ impl View {
                     .p_2()
                     .rounded_md()
                     .when(Some(&device.id) == self.selected.as_ref(), |item| {
-                        item.bg(rgb(CARD))
+                        item.bg(rgb(SELECTED))
+                            .border_l_2()
+                            .border_color(rgb(ACCENT))
                     })
                     .child(
                         row()
@@ -842,7 +867,7 @@ impl View {
                                     .text_color(rgb(if self.peak(&device.id) > 0.002 {
                                         ACCENT
                                     } else {
-                                        0x536479
+                                        0x66716f
                                     }))
                                     .child("●"),
                             )
@@ -851,29 +876,35 @@ impl View {
                                     view.select(Some(select_id.clone()))
                                 })
                                 .flex_1()
+                                .bg(rgb(PANEL))
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap(),
                             )
-                            .child(button(
-                                "enable",
-                                if device.enabled { "On" } else { "Off" },
-                                cx,
-                                move |view, _, _| {
-                                    view.edit_device(
-                                        &toggle_id,
-                                        |device| device.enabled = !device.enabled,
-                                        None,
-                                    );
-                                },
-                            )),
+                            .child(
+                                button(
+                                    "enable",
+                                    if device.enabled { "On" } else { "Off" },
+                                    cx,
+                                    move |view, _, _| {
+                                        view.edit_device(
+                                            &toggle_id,
+                                            |device| device.enabled = !device.enabled,
+                                            None,
+                                        );
+                                    },
+                                )
+                                .when(device.enabled, |toggle| toggle.text_color(rgb(ACCENT))),
+                            ),
                     )
             });
         column()
             .h_full()
             .flex_shrink_0()
             .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(BORDER))
             .p_3()
             .when(narrow, |sidebar| sidebar.w_full())
             .when(!narrow, |sidebar| sidebar.w(px(240.)))
@@ -883,17 +914,33 @@ impl View {
                     .justify_between()
                     .child(subdued("Virtual Devices"))
                     .when(self.snapshot.is_some(), |bar| {
-                        bar.child(button("add-device", "New", cx, |view, window, cx| {
-                            view.name_dialog(None, window, cx)
-                        }))
+                        bar.child(
+                            button("add-device", "+ New", cx, |view, window, cx| {
+                                view.name_dialog(None, window, cx)
+                            })
+                            .bg(rgb(SELECTED))
+                            .text_color(rgb(ACCENT)),
+                        )
                     }),
             )
             .child(
                 column()
                     .id("device-list")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .children(devices),
+                    .children(devices)
+                    .when(narrow && self.snapshot.is_none(), |list| {
+                        list.child(subdued("Waiting for the Tributary service"))
+                    })
+                    .when(
+                        narrow
+                            && self
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| s.config.devices.is_empty()),
+                        |list| list.child(subdued("Create a device to start routing audio.")),
+                    ),
             )
             .child(button(
                 "shortcuts",
@@ -909,29 +956,44 @@ impl View {
                     cx,
                     move |view, window, _| {
                         view.dialog = Some(Dialog::Preferences(preferences.clone()));
-                        window.focus(&view.focus);
+                        window.focus(&view.dialog_focus);
                     },
                 ))
             })
     }
 
-    fn workspace(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
-        let status = if self.snapshot.is_none() {
-            "Waiting for the Tributary service"
+    fn workspace(&self, narrow: bool, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
+        let (status, color) = if self.snapshot.is_none() {
+            ("Waiting for the Tributary service", MUTED)
         } else if let Some(error) = &self.status.error {
-            error
+            (error.as_str(), MUTED)
         } else if self.status.connected {
-            "●  PipeWire connected"
+            ("PipeWire connected", ACCENT)
         } else {
-            "Connecting to PipeWire…"
+            ("Connecting to PipeWire…", MUTED)
         };
-        column().id("workspace").flex_1().h_full().p_4().gap_4().overflow_y_scroll()
-            .child(row().justify_between()
-                .when(narrow, |header| header.child(button("back", "Devices", cx, |view, _, _| {
+        let header = row()
+            .justify_between()
+            .when(narrow, |header| {
+                header.child(button("back", "Devices", cx, |view, _, _| {
                     view.narrow_editor = false;
-                }))).child(subdued(status.to_owned())))
+                }))
+            })
+            .child(
+                row()
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                    .child(subdued(status.to_owned())),
+            );
+        column().id("workspace").flex_1().h_full().p_4().gap_4().overflow_y_scroll()
+            .child(header)
             .when_some(self.selected().zip(self.snapshot.as_ref()), |editor, (device, snapshot)| {
-                editor.child(self.device_editor(device, &snapshot.config, narrow, cx))
+                editor.child(self.device_editor(device, &snapshot.config, stacked, cx))
             })
             .when(self.selected().is_none() && self.snapshot.is_some(), |editor| {
                 editor.child(heading("Create a virtual device").text_xl())
@@ -1149,11 +1211,20 @@ impl View {
                             })
                     }))
             });
-        let panel = || column().flex_1().bg(rgb(PANEL)).rounded_lg().p_3();
+        let panel = || {
+            column()
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded_lg()
+                .p_3()
+                .when(!narrow, |panel| panel.flex_1())
+                .when(narrow, |panel| panel.flex_shrink_0().w_full())
+        };
         let diagram = div()
             .relative()
             .flex()
-            .gap(if narrow { px(12.) } else { px(36.) })
+            .gap(if narrow { px(12.) } else { px(24.) })
             .when(narrow, |row| row.flex_col())
             .when(!narrow, |row| row.items_start())
             .child(
@@ -1233,7 +1304,8 @@ impl View {
                         column()
                             .gap_0()
                             .flex_1()
-                            .child(heading(device.name.clone()).text_xl())
+                            .min_w(px(145.))
+                            .child(heading(device.name.clone()).text_2xl().truncate())
                             .child(subdued(format!(
                                 "{} output channels",
                                 device.channels.len()
@@ -1284,33 +1356,34 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let key = format!("{}/{}", device.id, route.id);
-        let open = self.open_options.contains(&key);
         let meter = self.peak(&key).clamp(0., 1.).sqrt();
         let toggle_id = (device.id.clone(), route.id.clone());
         let delete_id = (device.id.clone(), route.id.clone());
-        let edit_id = device.id.clone();
-        let options_key = key.clone();
+        let edit_id = (device.id.clone(), route.id.clone());
         let monitor = route.monitor;
-        let options = open.then(|| self.route_options(device, &route, cx));
+        let controls = self.route_controls(device, &route, cx);
         let labels = if monitor {
             &route.outputs
         } else {
             &route.inputs
         };
-        let ports = row()
-            .flex_wrap()
-            .gap_1()
-            .when(!monitor, |row| row.justify_end())
-            .children(labels.iter().enumerate().map(|(index, _)| {
-                let socket = if monitor {
-                    wiring::Socket::Monitor(route.id.clone(), index as u8)
-                } else {
-                    wiring::Socket::Source(route.id.clone(), index as u8)
-                };
-                layout.port(socket, (index + 1).to_string().into(), &device.id, self, cx)
-            }));
+        let ports = || {
+            column()
+                .gap_1()
+                .when(monitor, |ports| ports.items_start())
+                .when(!monitor, |ports| ports.items_end())
+                .children(labels.iter().enumerate().map(|(index, label)| {
+                    let socket = if monitor {
+                        wiring::Socket::Monitor(route.id.clone(), index as u8)
+                    } else {
+                        wiring::Socket::Source(route.id.clone(), index as u8)
+                    };
+                    layout.port(socket, label.clone().into(), &device.id, self, cx)
+                }))
+        };
         let wire_count = route.wires.len();
-        let waiting = route.dynamic && !self.status.live_routes.contains(&key);
+        let waiting = device.enabled && route.dynamic && !self.status.live_routes.contains(&key);
+        let enabled = route.controls.enabled;
         card()
             .id(gpui::SharedString::from(route.id.clone()))
             .child(
@@ -1322,21 +1395,26 @@ impl View {
                             .text_ellipsis()
                             .whitespace_nowrap(),
                     )
-                    .child(button(
-                        "toggle",
-                        if route.controls.enabled { "On" } else { "Off" },
-                        cx,
-                        move |view, _, _| {
-                            view.edit_route(
-                                &toggle_id.0,
-                                &toggle_id.1,
-                                |controls, _| controls.enabled = !controls.enabled,
-                                None,
-                            );
-                        },
-                    )),
+                    .child(
+                        button(
+                            "toggle",
+                            if route.controls.enabled { "On" } else { "Off" },
+                            cx,
+                            move |view, _, _| {
+                                view.edit_route(
+                                    &toggle_id.0,
+                                    &toggle_id.1,
+                                    |controls, _| controls.enabled = !controls.enabled,
+                                    None,
+                                );
+                            },
+                        )
+                        .when(enabled, |toggle| toggle.text_color(rgb(ACCENT))),
+                    ),
             )
-            .when(waiting, |card| card.child(subdued("Waiting")))
+            .when(waiting, |card| {
+                card.child(subdued("Waiting for audio endpoint"))
+            })
             .child(
                 div()
                     .h(px(5.))
@@ -1345,6 +1423,7 @@ impl View {
                     .bg(rgb(BACKGROUND))
                     .child(div().h_full().w(gpui::relative(meter)).bg(rgb(ACCENT))),
             )
+            .child(controls)
             .child(
                 row()
                     .flex_wrap()
@@ -1357,20 +1436,11 @@ impl View {
                         cx,
                         move |view, window, _| {
                             view.dialog = Some(Dialog::Wires(wiring::Editor::new(
-                                edit_id.clone(),
-                                route.clone(),
+                                edit_id.0.clone(),
+                                edit_id.1.clone(),
+                                monitor,
                             )));
-                            window.focus(&view.focus);
-                        },
-                    ))
-                    .child(button(
-                        "options",
-                        if open { "Hide Options" } else { "Options" },
-                        cx,
-                        move |view, _, _| {
-                            if !view.open_options.remove(&options_key) {
-                                view.open_options.insert(options_key.clone());
-                            }
+                            window.focus(&view.dialog_focus);
                         },
                     ))
                     .child(button("delete", "Remove", cx, move |view, _, _| {
@@ -1391,17 +1461,18 @@ impl View {
                         );
                     })),
             )
-            .children(options)
-            .when(!narrow, |card| card.child(ports))
+            .when(!narrow, |card| card.child(ports()))
     }
 
-    fn route_options(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
+    fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
         let id = (device.id.clone(), route.id.clone());
         let mute = id.clone();
         let capture = id.clone();
         let gain = id;
         let volume = format!("{}", (route.controls.gain * 100.).round());
-        column()
+        let muted = route.controls.mute;
+        row()
+            .flex_wrap()
             .child(button(
                 "volume",
                 format!("Volume {volume}%"),
@@ -1427,23 +1498,28 @@ impl View {
                     );
                 },
             ))
-            .child(button(
-                "mute",
-                if route.controls.mute {
-                    "Unmute"
-                } else {
-                    "Mute"
-                },
-                cx,
-                move |view, _, _| {
-                    view.edit_route(
-                        &mute.0,
-                        &mute.1,
-                        |controls, _| controls.mute = !controls.mute,
-                        None,
-                    );
-                },
-            ))
+            .child(
+                button(
+                    "mute",
+                    if route.controls.mute {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    },
+                    cx,
+                    move |view, _, _| {
+                        view.edit_route(
+                            &mute.0,
+                            &mute.1,
+                            |controls, _| controls.mute = !controls.mute,
+                            None,
+                        );
+                    },
+                )
+                .when(muted, |button| {
+                    button.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
+                }),
+            )
             .when_some(route.capture_mute, |options, active| {
                 options.child(button(
                     "capture-mute",
@@ -1636,7 +1712,8 @@ impl View {
             .justify_center()
             .p_4()
             .occlude()
-            .bg(gpui::rgba(0x070c16c8))
+            .track_focus(&self.dialog_focus)
+            .bg(gpui::rgba(0x000000ae))
             .child(
                 column()
                     .w_full()
@@ -1644,7 +1721,7 @@ impl View {
                     .max_h(gpui::relative(0.92))
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(0x405675))
+                    .border_color(rgb(BORDER))
                     .bg(rgb(PANEL))
                     .shadow_lg()
                     .p_4()
@@ -1665,7 +1742,6 @@ impl View {
     }
 }
 
-#[derive(Clone)]
 struct Route {
     id: String,
     name: String,
