@@ -71,7 +71,7 @@ impl Meter {
                         }
                     }
                 }
-                for (slot, peak) in data.peaks.iter().zip(peaks) {
+                for (slot, peak) in data.peaks[..data.channels].iter().zip(peaks) {
                     slot.fetch_max(peak.to_bits(), Relaxed);
                 }
             })
@@ -118,10 +118,12 @@ impl Meter {
         self.channels
     }
 
-    pub fn read(&self) -> Vec<f32> {
-        self.peaks[..self.channels]
-            .iter()
-            .map(|peak| f32::from_bits(peak.swap(0, Relaxed)))
-            .collect()
+    pub fn read_into(&self, values: &mut Vec<f32>) {
+        values.clear();
+        values.extend(
+            self.peaks[..self.channels]
+                .iter()
+                .map(|peak| f32::from_bits(peak.swap(0, Relaxed))),
+        );
     }
 }

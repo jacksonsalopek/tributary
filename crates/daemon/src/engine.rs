@@ -34,7 +34,7 @@ struct Metadata {
 }
 
 impl Metadata {
-    fn new(proxy: pw::metadata::Metadata) -> Self {
+    fn new(proxy: pw::metadata::Metadata, dirty: Rc<Cell<bool>>) -> Self {
         let state = Rc::new(RefCell::new(MetadataState::default()));
         let event_state = state.clone();
         let listener = proxy
@@ -57,8 +57,9 @@ impl Metadata {
                             state.default_sink.clear();
                         }
                     }
-                    _ => {}
+                    _ => return 0,
                 }
+                dirty.set(true);
                 0
             })
             .register();
@@ -69,18 +70,20 @@ impl Metadata {
         }
     }
 
-    fn redirect(&self, apps: &HashSet<u32>, graph: &Graph) {
+    fn redirect(&self, apps: &HashSet<u32>, graph: &Graph) -> bool {
+        let mut pending = false;
         let state = self.state.borrow();
         for (&app, target) in &state.target_objects {
             if target == SILENT_SINK && !apps.contains(&app) && graph.nodes.contains_key(&app) {
                 self.proxy.set_property(app, "target.object", None, None);
+                pending = true;
             }
         }
         let Some(default) = graph.node(&state.default_sink) else {
-            return;
+            return pending;
         };
         if graph.node(SILENT_SINK).is_none() {
-            return;
+            return pending;
         }
         for &app in apps {
             let current = &graph.nodes[&app];
@@ -102,8 +105,10 @@ impl Metadata {
                     Some("Spa:String"),
                     Some(SILENT_SINK),
                 );
+                pending = true;
             }
         }
+        pending
     }
 }
 
@@ -214,45 +219,25 @@ impl Graph {
             })
     }
 
-    fn link_exists(&self, (output, input): Connection) -> bool {
-        self.links.values().any(|props| {
-            number(props, "link.output.port") == Some(output)
-                && number(props, "link.input.port") == Some(input)
-        })
-    }
-
     fn node_for_port(&self, port: u32) -> Option<u32> {
         number(self.ports.get(&port)?, "node.id")
     }
+}
 
-    fn would_cycle(&self, (output, input): Connection, desired: &HashSet<Connection>) -> bool {
-        let (Some(source), Some(destination)) =
-            (self.node_for_port(output), self.node_for_port(input))
-        else {
-            return false;
-        };
-        let mut pending = vec![destination];
-        let mut visited = HashSet::new();
-        while let Some(node) = pending.pop() {
-            if node == source {
-                return true;
-            }
-            if !visited.insert(node) {
-                continue;
-            }
-            pending.extend(self.links.values().filter_map(|props| {
-                (number(props, "link.output.node") == Some(node))
-                    .then(|| number(props, "link.input.node"))
-                    .flatten()
-            }));
-            pending.extend(desired.iter().filter_map(|&(from, to)| {
-                (self.node_for_port(from) == Some(node))
-                    .then(|| self.node_for_port(to))
-                    .flatten()
-            }));
+fn would_cycle(source: u32, destination: u32, edges: &HashMap<u32, HashSet<u32>>) -> bool {
+    let mut pending = vec![destination];
+    let mut visited = HashSet::new();
+    while let Some(node) = pending.pop() {
+        if node == source {
+            return true;
         }
-        false
+        if visited.insert(node)
+            && let Some(neighbors) = edges.get(&node)
+        {
+            pending.extend(neighbors);
+        }
     }
+    false
 }
 
 fn prop<'a>(props: &'a Properties, key: &str) -> &'a str {
@@ -345,6 +330,12 @@ fn patch(graph: &Graph, from: u32, to: u32, wires: &[Wire], desired: &mut HashSe
     }
 }
 
+struct Reconciled {
+    warning: Option<String>,
+    // PipeWire object creation and metadata writes complete asynchronously.
+    pending: bool,
+}
+
 impl Router {
     fn reconcile(
         &mut self,
@@ -352,8 +343,9 @@ impl Router {
         graph: &Graph,
         config: &Config,
         metadata: Option<&Metadata>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Reconciled> {
         use tributary_sdk::model::identity;
+        let mut pending = false;
         self.live_routes.clear();
         let mut wanted = HashMap::new();
         let mut desired = HashSet::new();
@@ -505,7 +497,7 @@ impl Router {
             }
         }
         if let Some(metadata) = metadata {
-            metadata.redirect(&muted_apps, graph);
+            pending |= metadata.redirect(&muted_apps, graph);
             if !muted_apps.is_empty() {
                 wanted.insert(
                     SILENT_SINK.into(),
@@ -589,19 +581,48 @@ impl Router {
                 }
             }
         }
+        let existing: HashSet<Connection> = graph
+            .links
+            .values()
+            .filter_map(|props| {
+                Some((
+                    number(props, "link.output.port")?,
+                    number(props, "link.input.port")?,
+                ))
+            })
+            .collect();
         self.links.retain(|key, _| {
-            desired.contains(key) && (graph.link_exists(*key) || self.pending_links.contains(key))
+            desired.contains(key) && (existing.contains(key) || self.pending_links.contains(key))
         });
         self.pending_links.clear();
-        let mut accepted: HashSet<_> = self.links.keys().copied().collect();
+        // All channels between a pair of nodes have the same feedback risk.
+        // Include edges still awaiting a registry announcement.
+        let mut edges: HashMap<u32, HashSet<u32>> = HashMap::new();
+        for props in graph.links.values() {
+            if let (Some(from), Some(to)) = (
+                number(props, "link.output.node"),
+                number(props, "link.input.node"),
+            ) {
+                edges.entry(from).or_default().insert(to);
+            }
+        }
+        for &(from, to) in self.links.keys() {
+            if let (Some(from), Some(to)) = (graph.node_for_port(from), graph.node_for_port(to)) {
+                edges.entry(from).or_default().insert(to);
+            }
+        }
         let mut warning = None;
         let mut desired: Vec<_> = desired.into_iter().collect();
         desired.sort_unstable();
         for key @ (output, input) in desired {
-            if graph.link_exists(key) || self.links.contains_key(&key) {
+            if existing.contains(&key) || self.links.contains_key(&key) {
                 continue;
             }
-            if graph.would_cycle(key, &accepted) {
+            let (Some(from), Some(to)) = (graph.node_for_port(output), graph.node_for_port(input))
+            else {
+                continue;
+            };
+            if would_cycle(from, to, &edges) {
                 warning =
                     Some("A connection was blocked because it would create audio feedback.".into());
                 continue;
@@ -611,16 +632,17 @@ impl Router {
                 &properties! {
                     "link.output.port" => output.to_string(),
                     "link.input.port" => input.to_string(),
-                    "link.output.node" => graph.node_for_port(output).unwrap().to_string(),
-                    "link.input.node" => graph.node_for_port(input).unwrap().to_string(),
+                    "link.output.node" => from.to_string(),
+                    "link.input.node" => to.to_string(),
                     "link.passive" => if active_links.contains(&key) { "false" } else { "true" },
                 },
             )?;
-            accepted.insert(key);
+            edges.entry(from).or_default().insert(to);
             self.pending_links.insert(key);
             self.links.insert(key, link);
         }
-        Ok(warning)
+        pending |= self.links.keys().any(|key| !existing.contains(key));
+        Ok(Reconciled { warning, pending })
     }
 }
 
@@ -658,6 +680,9 @@ fn session(
     let metadata_add = metadata.clone();
     let metadata_remove = metadata.clone();
     let graph = Rc::new(RefCell::new(Graph::default()));
+    let dirty = Rc::new(Cell::new(true));
+    let dirty_add = dirty.clone();
+    let dirty_remove = dirty.clone();
     let add = graph.clone();
     let remove = graph.clone();
     let _registry = registry
@@ -669,7 +694,9 @@ fn session(
                 if let Some(registry) = registry_weak.upgrade()
                     && let Ok(proxy) = registry.bind(global)
                 {
-                    metadata_add.replace(Some((global.id, Metadata::new(proxy))));
+                    metadata_add
+                        .replace(Some((global.id, Metadata::new(proxy, dirty_add.clone()))));
+                    dirty_add.set(true);
                 }
                 return;
             }
@@ -681,6 +708,7 @@ fn session(
                 ObjectType::Client => &mut graph.clients,
                 _ => return,
             };
+            dirty_add.set(true);
             map.insert(
                 global.id,
                 props
@@ -696,12 +724,17 @@ fn session(
                 .is_some_and(|(metadata_id, _)| *metadata_id == id)
             {
                 metadata_remove.replace(None);
+                dirty_remove.set(true);
             }
             let mut graph = remove.borrow_mut();
-            graph.nodes.remove(&id);
-            graph.ports.remove(&id);
-            graph.links.remove(&id);
-            graph.clients.remove(&id);
+            // Registry global IDs are unique across object types.
+            if graph.nodes.remove(&id).is_some()
+                || graph.ports.remove(&id).is_some()
+                || graph.links.remove(&id).is_some()
+                || graph.clients.remove(&id).is_some()
+            {
+                dirty_remove.set(true);
+            }
         })
         .register();
     let quit = mainloop.clone();
@@ -733,32 +766,67 @@ fn session(
     let rate = Duration::from_millis(200);
     let _timer = mainloop.loop_().add_timer({
         let core = core.clone();
+        let cached = RefCell::new(None::<Snapshot>);
         move |_| {
-            let config = snapshot.lock().unwrap().config.clone();
+            let mut cached = cached.borrow_mut();
+            {
+                let Ok(latest) = snapshot.try_lock() else {
+                    return;
+                };
+                let changed = cached
+                    .as_ref()
+                    .is_none_or(|old| old.revision != latest.revision);
+                if !changed && !dirty.get() {
+                    return;
+                }
+                if changed {
+                    *cached = Some(latest.clone());
+                }
+            }
+            dirty.set(false);
             let graph = graph.borrow();
             let result = router.borrow_mut().reconcile(
                 &core,
                 &graph,
-                &config,
+                &cached.as_ref().unwrap().config,
                 metadata.borrow().as_ref().map(|(_, metadata)| metadata),
             );
+            let warning = match result {
+                Ok(result) => {
+                    if result.pending {
+                        dirty.set(true);
+                    }
+                    result.warning
+                }
+                Err(error) => {
+                    dirty.set(true);
+                    Some(error.to_string())
+                }
+            };
             *status.lock().unwrap() = Status {
                 connected: true,
                 endpoints: graph.endpoints(),
                 live_routes: router.borrow().live_routes.clone(),
-                error: result.unwrap_or_else(|error| Some(error.to_string())),
+                error: warning,
             };
         }
     });
     let meter_rate = Duration::from_millis(40);
+    let next_peaks = RefCell::new(tributary_sdk::Peaks::new());
     let meter_timer = mainloop.loop_().add_timer(move |_| {
-        let current = meter_router
-            .borrow()
-            .meters
-            .iter()
-            .map(|(id, meter)| (id.clone(), meter.read()))
-            .collect();
-        *peaks.lock().unwrap() = current;
+        let router = meter_router.borrow();
+        let mut next = next_peaks.borrow_mut();
+        next.retain(|id, _| router.meters.contains_key(id));
+        for (id, meter) in &router.meters {
+            if let Some(values) = next.get_mut(id) {
+                meter.read_into(values);
+            } else {
+                let mut values = Vec::with_capacity(meter.channels());
+                meter.read_into(&mut values);
+                next.insert(id.clone(), values);
+            }
+        }
+        std::mem::swap(&mut *peaks.lock().unwrap(), &mut *next);
     });
     meter_timer
         .update_timer(Some(meter_rate), Some(meter_rate))
@@ -769,5 +837,23 @@ fn session(
         Ok(())
     } else {
         Err(anyhow!("PipeWire disconnected. Reconnecting…"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_check_follows_branched_and_already_cyclic_graphs() {
+        let edges = HashMap::from([
+            (1, HashSet::from([2, 3])),
+            (2, HashSet::from([4])),
+            (3, HashSet::from([1])),
+        ]);
+        assert!(would_cycle(4, 1, &edges));
+        assert!(would_cycle(4, 4, &edges));
+        assert!(!would_cycle(5, 1, &edges));
+        assert!(!would_cycle(1, 4, &edges));
     }
 }

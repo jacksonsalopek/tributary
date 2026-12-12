@@ -1,6 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    collections::HashMap,
+    sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -11,25 +11,62 @@ use zbus::{
 };
 
 #[derive(Default)]
-pub struct Subscriptions(Mutex<HashMap<OwnedUniqueName, u8>>);
+pub struct Subscriptions {
+    state: Mutex<Subscribers>,
+    changed: Condvar,
+}
 
-struct Schedule {
-    interval: Duration,
-    next: Instant,
+#[derive(Default)]
+struct Subscribers {
+    owners: HashMap<OwnedUniqueName, u8>,
+    deadlines: HashMap<u8, Instant>,
 }
 
 impl Subscriptions {
     pub fn set(&self, name: OwnedUniqueName, rate: u8) {
-        let mut subscriptions = self.0.lock().unwrap();
-        if rate == 0 {
-            subscriptions.remove(&name);
+        let mut state = self.state.lock().unwrap();
+        let old = if rate == 0 {
+            state.owners.remove(&name)
         } else {
-            subscriptions.insert(name, rate);
+            state.owners.insert(name, rate)
+        };
+        if old.unwrap_or(0) == rate {
+            return;
         }
+        if let Some(old) = old
+            && !state.owners.values().any(|&other| other == old)
+        {
+            state.deadlines.remove(&old);
+        }
+        if rate != 0 {
+            state.deadlines.entry(rate).or_insert_with(Instant::now);
+        }
+        self.changed.notify_one();
     }
 
-    fn active_rates(&self) -> HashSet<u8> {
-        self.0.lock().unwrap().values().copied().collect()
+    fn wait_for_rates(&self) -> Vec<u8> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let now = Instant::now();
+            let mut due = Vec::new();
+            for (&rate, deadline) in &mut state.deadlines {
+                if *deadline <= now {
+                    due.push(rate);
+                    let interval = Duration::from_secs_f64(1.0 / f64::from(rate));
+                    *deadline += interval;
+                    if *deadline <= now {
+                        *deadline = now + interval;
+                    }
+                }
+            }
+            if !due.is_empty() {
+                return due;
+            }
+            state = match state.deadlines.values().min() {
+                Some(&deadline) => self.changed.wait_timeout(state, deadline - now).unwrap().0,
+                None => self.changed.wait(state).unwrap(),
+            };
+        }
     }
 }
 
@@ -54,29 +91,10 @@ pub fn start(connection: Connection, subscriptions: Arc<Subscriptions>, peaks: A
         }
     });
     thread::spawn(move || {
-        let mut schedules: HashMap<u8, Schedule> = HashMap::new();
         loop {
-            let now = Instant::now();
-            let active = subscriptions.active_rates();
-            schedules.retain(|rate, _| active.contains(rate));
-            for rate in active {
-                schedules.entry(rate).or_insert_with(|| Schedule {
-                    interval: Duration::from_secs_f64(1.0 / f64::from(rate)),
-                    next: now,
-                });
-            }
-            let mut frame = None;
-            for (&rate, schedule) in &mut schedules {
-                if now < schedule.next {
-                    continue;
-                }
-                schedule.next += schedule.interval;
-                if schedule.next <= now {
-                    schedule.next = now + schedule.interval;
-                }
-                let frame = frame.get_or_insert_with(|| {
-                    serde_json::to_string(&*peaks.lock().unwrap()).expect("Finite peaks")
-                });
+            let rates = subscriptions.wait_for_rates();
+            let frame = serde_json::to_string(&*peaks.lock().unwrap()).expect("Finite peaks");
+            for rate in rates {
                 // A Flatpak can broadcast on its service interface, while the bus proxy
                 // can filter unicast signals addressed to an external client's unique name.
                 if let Err(error) = connection.emit_signal(
@@ -89,7 +107,32 @@ pub fn start(connection: Connection, subscriptions: Arc<Subscriptions>, peaks: A
                     eprintln!("Sending peaks: {error}");
                 }
             }
-            thread::sleep(Duration::from_millis(5));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_changes_preserve_other_subscribers_deadlines() {
+        let subscriptions = Subscriptions::default();
+        let first = OwnedUniqueName::try_from(":1.42").unwrap();
+        let second = OwnedUniqueName::try_from(":1.43").unwrap();
+        subscriptions.set(first.clone(), 12);
+        assert_eq!(subscriptions.wait_for_rates(), [12]);
+        let deadline = subscriptions.state.lock().unwrap().deadlines[&12];
+        subscriptions.set(second.clone(), 12);
+        subscriptions.set(first.clone(), 25);
+        {
+            let state = subscriptions.state.lock().unwrap();
+            assert_eq!(state.deadlines[&12], deadline);
+            assert_eq!(state.deadlines.len(), 2);
+        }
+        subscriptions.set(first, 0);
+        assert_eq!(subscriptions.state.lock().unwrap().deadlines.len(), 1);
+        subscriptions.set(second, 0);
+        assert!(subscriptions.state.lock().unwrap().deadlines.is_empty());
+    }
 }
