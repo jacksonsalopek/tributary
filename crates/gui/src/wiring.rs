@@ -38,11 +38,12 @@ impl Socket {
     }
 }
 
-struct DragSocket(SharedString);
+struct SocketLabel(SharedString);
 
-impl gpui::Render for DragSocket {
+impl gpui::Render for SocketLabel {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .max_w(px(320.))
             .px_2()
             .rounded_md()
             .bg(rgb(ACCENT))
@@ -70,6 +71,8 @@ impl Layout {
         let click = socket.clone();
         let id = device.to_owned();
         let drop_id = id.clone();
+        let named_port = matches!(socket, Socket::Source(..) | Socket::Monitor(..));
+        let tooltip = label.clone();
         let drag_label = label.clone();
         button(
             SharedString::from(format!("{socket:?}")),
@@ -87,8 +90,12 @@ impl Layout {
         )
         .relative()
         .min_w(px(23.))
-        .max_w_full()
-        .truncate()
+        .when(named_port, |port| {
+            port.w_full()
+                .max_w(px(154.))
+                .truncate()
+                .tooltip(move |_, cx| cx.new(|_| SocketLabel(tooltip.clone())).into())
+        })
         .text_center()
         .text_xs()
         .when(view.socket.as_ref() == Some(&socket), |port| {
@@ -97,7 +104,7 @@ impl Layout {
                 .border_color(rgb(ACCENT))
         })
         .on_drag(socket.clone(), move |_: &Socket, _, _, cx| {
-            cx.new(|_| DragSocket(drag_label.clone()))
+            cx.new(|_| SocketLabel(drag_label.clone()))
         })
         .on_drop(cx.listener(move |view, from: &Socket, _, cx| {
             view.socket = None;
