@@ -1,0 +1,50 @@
+# Linux audio routing and EQ audit
+
+December 12, 2026 · Native GPUI editor, Rust SDK and CLI, D-Bus daemon, and PipeWire graph.
+
+A broadcaster can mix application playback and a mono microphone, expose the mix as a stereo input, and listen on a hardware monitor. That workflow is implemented and has signal-level regression coverage. System-wide output equalization is the largest gap against the product target.
+
+## Product coverage
+
+| Workflow | Current outcome | Verification or remaining gap |
+| --- | --- | --- |
+| Loopback virtual devices | Stereo pass-through, persistent device definitions, custom channel wiring, nested sources and up to 64 output channels | Recorded pass-through and remapped audio. Counted 64 capture and playback ports. Rejected a device cycle. |
+| Loopback application capture | Application matching, route gain and mute, capture-time redirection of default playback | Recorded an application by match rule. Checked that its default playback target was restored after capture. |
+| Loopback microphone and monitor mix | A new known-mono hardware source feeds the first stereo pair. Source and monitor each have gain, mute and live meters. | Recorded equal left and right output from a synthetic one-port microphone. Separately recorded its headphone monitor at unity, half gain and mute. |
+| eqMac volume mixing | A captured application's level can be adjusted inside each Tributary mix. | A global application mixer still needs ownership of normal desktop playback, device handoff and restoration. |
+| eqMac equalization and presets | The engine has a ramped scalar gain filter and peak metering. | There is no frequency-selective EQ, balance control, preset binding or spectrum analysis. |
+
+The routing reference covers application sources, automatic channel mapping, capture mute and optional monitoring. The mono microphone default follows Loopback’s dual-mono behavior. [Loopback manual](https://rogueamoeba.com/support/manuals/loopback/?print=true) · [Loopback channel controls](https://rogueamoeba.com/support/knowledgebase/?showArticle=Loopback-VoiceOver)
+
+The EQ reference includes basic tone controls, a ten-band equalizer, parametric filters, application volume and automatic preset switching by output. [eqMac features](https://eqmac.app/)
+
+## Findings and worktree ownership
+
+| Worktree | Finding | Integrated change |
+| --- | --- | --- |
+| `audio` | The meter publisher woke every 5 ms without listeners. Every 200 ms the engine rebuilt the desired graph, copied configuration and enumerated endpoints even when idle. | Sleep until a subscription deadline or change. Reconcile on configuration, registry and relevant metadata changes, retaining retries for pending operations. Reuse meter buffers and index feedback checks. |
+| `state` | The GUI repeatedly fetched peaks and the entire configuration. Polling repainted unchanged state. Invalid edits closed the input dialog. | Subscribe to configuration and meter changes, compare status before repainting, restore subscriptions on service restart and keep invalid drafts focused. |
+| `editor` | Gain and mute were buried under route options. Narrow layouts overloaded the wiring columns. Named socket labels collapsed to ellipses during visual testing. | Use an OLED-black canvas, visible per-route controls, named sockets, keyboard-focus indicators and a stacked editor at smaller widths. |
+| `mapping` | Clients independently created default channel maps. A one-channel microphone fed a stereo mix only on the left. | Share source defaults through the SDK. Prefer enumerated ports, falling back to advertised channels before ports appear. Apply dual-mono wiring at source creation so saved custom routes retain their maps. |
+| `modal` | Removing a wire removed the focused button. Escape stopped working and the Undo action sat behind the dialog. | Keep focus in the wiring dialog and expose its Undo action in the dialog. |
+
+## Measurements and check coverage
+
+- On this host, a two-second sample in a settled private graph with two virtual devices, before opening the GUI, measured **223.5 → 27.0 voluntary daemon thread context switches per second**. This is an idle scheduling measurement. CPU, power and dense-graph performance need separate benchmarks.
+- At 48 kHz and a forced 256-sample quantum, the nested pass-through latency comparison measured **0 additional samples** relative to the reference path in the integrated run. Physical input-to-headphone latency still needs a hardware loopback measurement.
+- Recorded microphone monitor peaks on both channels were **1.0000, 0.5000 and 0.0000** at unity gain, half gain and mute. The private suite also checks recovery after restarting the daemon and after restarting PipeWire and WirePlumber.
+- The native UI smoke test used a private X11 display and synthetic PipeWire devices. It exercised invalid and corrected volume entry, mute, a second client's gain change, daemon reconnection, drag-to-wire, wire removal, keyboard Undo in the dialog, pointer Undo after Escape and the editor at 360 px wide. The GUI renewed its 12 Hz meter subscription after the restart.
+- The final workspace passed formatting, Clippy with warnings denied, the locked build and four Rust regression tests. Desktop entry and offline AppStream validation also passed. Run `scripts/test-isolated.sh` against the freshly built debug binaries to repeat the signal-level suite. The private test session keeps WirePlumber state and caches in its temporary directory.
+
+The running editor and compact layout are pictured in the repository. [OLED routing](../screenshots/oled-routing.png) · [Channel wiring](../screenshots/oled-wiring.png) · [Compact editor](../screenshots/oled-compact.png)
+
+## Parallel follow-up work
+
+| Priority | Owner and deliverable | Acceptance check and dependency |
+| --- | --- | --- |
+| 1 | DSP and SDK — versioned per-output three-band EQ, headroom and bypass | Measure bass, mid and treble response using test tones at 44.1 and 48 kHz. Check bypass against the original signal and update coefficients without audio-thread allocation. Agree on the preset schema with the editor owner first. |
+| 1 | Device policy — follow the chosen output and restore per-device presets | Switch between two sinks and unplug the active sink during playback. Verify fallback, route restoration and absence of feedback. This can start in parallel with the filter implementation. |
+| 2 | Editor — EQ and preset controls over the public SDK | Build against preset fixtures, then verify that editing a band changes the recorded output and that bypass survives a daemon restart. A global app mixer also needs the output-policy work above. |
+| 2 | Platform and performance QA — physical hot-plug, portals, UI stalls and dense graphs | Exercise USB and Bluetooth on GNOME and Plasma, check Flatpak permissions, and measure p95 UI edit latency on slow storage and 64-channel redraw cost with audio flowing. Configuration writes currently wait for D-Bus and disk persistence on the UI thread. |
+
+Physical hardware, GNOME and Plasma, Flatpak portals, and screen-reader semantics were outside the native synthetic acceptance run.

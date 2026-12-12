@@ -9,6 +9,8 @@ sandbox=$(mktemp -d)
 export XDG_RUNTIME_DIR="$sandbox/run"
 export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR"
 export XDG_CONFIG_HOME="$sandbox/config"
+export XDG_STATE_HOME="$sandbox/state"
+export XDG_CACHE_HOME="$sandbox/cache"
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 export GIO_USE_VFS=local
 mkdir -p "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
@@ -23,6 +25,8 @@ wireplumber.profiles = {
   }
 }
 CONFIG
+mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
+echo 'context.spa-libs = { audiotestsrc = audiotestsrc/libspa-audiotestsrc }' >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-test.conf"
 pipewire >"$sandbox/pipewire.log" 2>&1 &
 pipewire_pid=$!
 daemon_pid=
@@ -76,6 +80,7 @@ start_daemon
 wait_for_service
 pw-metadata -n settings 0 clock.force-quantum 256 >/dev/null
 TRIBUTARY_TEST_QUANTUM=256 python3 scripts/check-audio.py
+python3 scripts/check-audio.py target/debug/tributaryctl --mono-monitor
 
 restored=$(target/debug/tributaryctl create "Restore check")
 kill "$daemon_pid"

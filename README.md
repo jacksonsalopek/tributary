@@ -53,6 +53,6 @@ cargo test --locked --workspace
 scripts/test-isolated.sh
 ```
 
-The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. It checks stereo pass-through, wire mapping, gain and mute, application matching, live peak values, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
+The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. It checks stereo pass-through, dual-mono microphone capture through a stereo monitor, monitor gain and mute, wire mapping, route gain and mute, application matching, live peak values, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
 
 The Flathub submission, domain verification, and GNOME, Plasma, and X11 desktop smoke tests are release tasks. Another Linux audio application already uses the Tributary name, so name and trademark clearance are pending.

@@ -154,6 +154,87 @@ def check_capture_mute(stereo):
             playback.terminate()
             playback.wait(timeout=5)
 
+def record_stereo_peak(target, monitor=False):
+    args = ["pw-cat", "--record", "--target", target, *PCM]
+    if monitor:
+        args.extend(["--properties", "{ stream.capture.sink = true }"])
+    with subprocess.Popen([*args, "-"], stdout=subprocess.PIPE) as recorder:
+        samples = bytearray()
+        deadline = time.monotonic() + 5
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(recorder.stdout, selectors.EVENT_READ)
+                while len(samples) < 48000 * 8:
+                    assert ready.select(max(0, deadline - time.monotonic())), "Recording timed out"
+                    chunk = os.read(recorder.stdout.fileno(), 32768)
+                    assert chunk, "Recording ended early"
+                    samples.extend(chunk)
+        finally:
+            recorder.terminate()
+            recorder.wait(timeout=5)
+    # Skip stream startup and the gain ramp. Compare a quarter-second of settled audio.
+    frames = list(struct.iter_unpack("<ff", samples[36000 * 8:48000 * 8]))
+    return tuple(max(abs(frame[channel]) for frame in frames) for channel in (0, 1))
+
+
+def check_mono_monitor():
+    mic = "tributary-test-mono-mic"
+    output = "tributary-test-headphones"
+    for node, factory, media_class, count, positions in [
+        (mic, "audiotestsrc", "Source", 1, "MONO"),
+        (output, "support.null-audio-sink", "Sink", 2, "FL FR"),
+    ]:
+        subprocess.run(
+            ["pw-cli", "create-node", "adapter",
+             f"{{ factory.name={factory} node.name={node} device.id=9001 media.class=Audio/{media_class}"
+             f" audio.channels={count} audio.position=[ {positions} ] object.linger=true }}"],
+            check=True, stdout=subprocess.DEVNULL, timeout=5,
+        )
+    # WirePlumber may initially negotiate a stereo test source. Set its native mono format
+    # after the policy has configured ports, as with a hardware profile switch.
+    def mic_id(objects):
+        node = next((o["id"] for o in objects if properties(o).get("node.name") == mic), None)
+        if node and any(properties(o).get("node.id") == node for o in objects):
+            return node
+    node = await_graph("Test mic has no ports", mic_id)
+    subprocess.run(
+        ["pw-cli", "set-param", str(node), "PortConfig",
+         "{ direction = Output mode = dsp format = { mediaType = audio mediaSubtype = raw"
+         " format = F32P rate = 48000 channels = 1 position = [ MONO ] } }"],
+        check=True, stdout=subprocess.DEVNULL, timeout=5,
+    )
+    deadline = time.monotonic() + 5
+    while True:
+        widths = {e["node"]: e["channels"] for e in json.loads(call("status"))["endpoints"]}
+        if widths.get(mic) == 1 and widths.get(output) == 2:
+            break
+        assert time.monotonic() < deadline, f"Unexpected endpoint widths: {widths}"
+        time.sleep(0.1)
+
+    device = call("create", "Mono monitor test")
+    try:
+        source = call("source", device, "hardware", mic)
+        monitor = call("monitor", device, output)
+        routes = {f"{device}/{source}", f"{device}/{monitor}"}
+        deadline = time.monotonic() + 5
+        while not routes.issubset(json.loads(call("status"))["live_routes"]):
+            assert time.monotonic() < deadline, "Mic and monitor failed to connect"
+            time.sleep(0.1)
+        direct = record_stereo_peak(f"tributary.{device}.source")
+        assert min(direct) > 0.1 and abs(direct[0] - direct[1]) < 0.01, direct
+        for gain in (1.0, 0.5, 0.0):
+            if gain:
+                call("control", device, monitor, "gain", str(gain))
+            else:
+                call("control", device, monitor, "mute")
+            measured = record_stereo_peak(output, monitor=True)
+            assert all(abs(value - reference * gain) < 0.025
+                       for value, reference in zip(measured, direct)), (gain, measured, direct)
+            print(f"Mono mic via stereo monitor at {gain:.0%}: {measured[0]:.4f}, {measured[1]:.4f}")
+    finally:
+        call("delete", device)
+
+
 def check_latency(stereo, quantum):
     comparison = call("create", "Tributary latency comparison", "2")
     app_name = "Tributary latency probe"
@@ -242,7 +323,9 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
+    if sys.argv[2:] == ["--mono-monitor"]:
+        check_mono_monitor()
+    elif len(sys.argv) > 2:
         expect("Stereo pass-through", capture(sys.argv[2]), (0.25, 0.0, 0.25))
     else:
         main()
