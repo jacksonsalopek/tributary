@@ -40,6 +40,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    scroll_x: Pixels,
     is_selecting: bool,
 }
 
@@ -179,7 +180,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
             .min(self.content.len())
     }
 
@@ -260,6 +261,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_x: px(0.),
             is_selecting: false,
         }
     }
@@ -374,11 +376,11 @@ impl EntityInputHandler for TextInput {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() - self.scroll_x + last_layout.x_for_index(range.start),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() - self.scroll_x + last_layout.x_for_index(range.end),
                 bounds.bottom(),
             ),
         ))
@@ -399,7 +401,7 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != self.content {
             return None;
         }
-        let utf8_index = last_layout.index_for_x(line_point.x)?;
+        let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -409,6 +411,7 @@ struct TextElement {
 }
 
 struct PrepaintState {
+    scroll_x: Pixels,
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -509,12 +512,19 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        let visible_width = (bounds.size.width - px(2.)).max(px(0.));
+        let scroll_x = input
+            .scroll_x
+            .min(cursor_pos)
+            .max(cursor_pos - visible_width)
+            .min((line.width - visible_width).max(px(0.)));
+        let text_left = bounds.left() - scroll_x;
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(text_left + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
                     rgb(ACCENT),
@@ -525,11 +535,11 @@ impl Element for TextElement {
                 Some(fill(
                     Bounds::from_corners(
                         point(
-                            bounds.left() + line.x_for_index(selected_range.start),
+                            text_left + line.x_for_index(selected_range.start),
                             bounds.top(),
                         ),
                         point(
-                            bounds.left() + line.x_for_index(selected_range.end),
+                            text_left + line.x_for_index(selected_range.end),
                             bounds.bottom(),
                         ),
                     ),
@@ -539,6 +549,7 @@ impl Element for TextElement {
             )
         };
         PrepaintState {
+            scroll_x,
             line: Some(line),
             cursor,
             selection,
@@ -561,20 +572,22 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection)
-        }
         let line = prepaint.line.take().unwrap();
-        line.paint(bounds.origin, window.line_height(), window, cx)
-            .ok();
-
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
+        let origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if let Some(selection) = prepaint.selection.take() {
+                window.paint_quad(selection);
+            }
+            line.paint(origin, window.line_height(), window, cx).ok();
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+        });
 
         self.input.update(cx, |input, _cx| {
+            input.scroll_x = prepaint.scroll_x;
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
         });
@@ -612,13 +625,14 @@ impl Render for TextInput {
             .focus(|style| style.border_color(rgb(ACCENT)))
             .bg(rgb(BACKGROUND))
             .text_color(rgb(TEXT))
-            .line_height(px(30.))
+            .line_height(px(24.))
             .text_size(px(15.))
             .child(
                 div()
-                    .h(px(30. + 4. * 2.))
+                    .h(px(38.))
                     .w_full()
-                    .p(px(4.))
+                    .px_3()
+                    .py(px(7.))
                     .child(TextElement { input: cx.entity() }),
             )
     }

@@ -1579,15 +1579,37 @@ impl View {
     }
 
     fn dialog(&self, cx: &Context<Self>) -> impl IntoElement {
-        let (title, body) = match self.dialog.as_ref().unwrap() {
+        let dialog = self.dialog.as_ref().unwrap();
+        let primary = |button: gpui::Stateful<gpui::Div>| {
+            row().justify_end().pt_1().child(
+                button
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(34.))
+                    .px_4()
+                    .rounded_md()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(BACKGROUND))
+                    .bg(rgb(ACCENT))
+                    .hover(|style| style.bg(rgb(0x9deae1)))
+                    .focus(|style| style.border_color(rgb(TEXT))),
+            )
+        };
+        let (title, body, width) = match dialog {
             Dialog::Text { title, input, .. } => (
                 *title,
-                column().child(input.clone()).child(button(
-                    "save-text",
-                    "Save",
-                    cx,
-                    |view, window, cx| view.submit_text(window, cx),
+                column().gap_3().child(input.clone()).child(primary(
+                    controls::action("save-text", cx, |view, window, cx| {
+                        view.submit_text(window, cx)
+                    })
+                    .child(if *title == "Create Device" {
+                        "Create"
+                    } else {
+                        "Save"
+                    }),
                 )),
+                400.,
             ),
             Dialog::Picker {
                 revision,
@@ -1597,7 +1619,12 @@ impl View {
             } => {
                 let revision = *revision;
                 let query = search.read(cx).value().trim().to_lowercase();
-                let mut body = column().child(search.clone());
+                let mut list = column()
+                    .id("picker-results")
+                    .gap_3()
+                    .min_h_0()
+                    .max_h(px(360.))
+                    .overflow_y_scroll();
                 let mut any = false;
                 for (index, (section, entries)) in sections.iter().enumerate() {
                     let filtered: Vec<_> = entries
@@ -1605,51 +1632,128 @@ impl View {
                         .enumerate()
                         .filter(|(_, (name, _))| name.to_lowercase().contains(&query))
                         .collect();
-                    if !query.is_empty() && filtered.is_empty() {
+                    if filtered.is_empty() {
                         continue;
                     }
                     any = true;
-                    let group = column()
-                        .id(("picker-section", index))
-                        .child(heading(*section))
-                        .when(filtered.is_empty(), |group| {
-                            group.child(subdued("None available"))
+                    // The pass-through group contains just its namesake choice.
+                    let show_heading = entries.len() != 1 || entries[0].0 != *section;
+                    let choices = filtered.into_iter().map(|(index, (name, edit))| {
+                        let edit = edit.clone();
+                        controls::action(("choice", index), cx, move |view, window, _| {
+                            if view.snapshot.as_ref().map(|snapshot| snapshot.revision)
+                                != Some(revision)
+                            {
+                                view.notice(
+                                    "Routing changed. Reopen this list to see the current choices.",
+                                    None,
+                                );
+                                return;
+                            }
+                            if view.commit(|config| edit(config), None) {
+                                view.dialog = None;
+                                window.focus(&view.focus);
+                            }
                         })
-                        .children(filtered.into_iter().map(|(index, (name, edit))| {
-                            let edit = edit.clone();
-                            button(
-                                ("choice", index),
-                                name.clone(),
-                                cx,
-                                move |view, window, _| {
-                                    if view.snapshot.as_ref().map(|snapshot| snapshot.revision) != Some(revision) {
-                                        view.notice("Routing changed. Reopen this list to see the current choices.", None);
-                                        return;
-                                    }
-                                    if view.commit(|config| edit(config), None) {
-                                        view.dialog = None;
-                                        window.focus(&view.focus);
-                                    }
-                                },
-                            )
-                        }));
-                    body = body.child(group);
+                        .h(px(34.))
+                        .px_2()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .hover(|style| style.bg(rgb(CONTROL)))
+                        .child(div().min_w_0().truncate().child(name.clone()))
+                    });
+                    list = list.child(
+                        column()
+                            .id(("picker-section", index))
+                            .gap_0()
+                            .flex_shrink_0()
+                            .when(show_heading, |group| {
+                                group.child(
+                                    heading(*section)
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .px_2()
+                                        .pb_1(),
+                                )
+                            })
+                            .children(choices),
+                    );
                 }
                 (
                     *title,
-                    body.when(!any, |body| body.child(subdued("No matches"))),
+                    column()
+                        .min_h_0()
+                        .gap_3()
+                        .child(div().flex_shrink_0().child(search.clone()))
+                        .child(list.when(!any, |list| {
+                            list.child(
+                                subdued(if query.is_empty() {
+                                    "None available"
+                                } else {
+                                    "No matches"
+                                })
+                                .px_2()
+                                .py_2(),
+                            )
+                        })),
+                    448.,
                 )
             }
             Dialog::Preferences(preferences) => {
                 let saved = preferences.clone();
+                let setting_row = |label: &'static str| {
+                    row()
+                        .gap_3()
+                        .min_h(px(44.))
+                        .justify_between()
+                        .child(div().flex_1().child(label))
+                };
+                let divider = || div().h(px(1.)).bg(rgb(BORDER));
+                let step = |increase: bool| {
+                    let (id, label, description, next) = if increase {
+                        (
+                            "more",
+                            "+",
+                            "More channels",
+                            preferences.default_channels.saturating_add(2).min(64),
+                        )
+                    } else {
+                        (
+                            "fewer",
+                            "−",
+                            "Fewer channels",
+                            preferences.default_channels.saturating_sub(2).max(2),
+                        )
+                    };
+                    let enabled = next != preferences.default_channels;
+                    let control = if enabled {
+                        controls::action(id, cx, move |view, _, _| {
+                            if let Some(Dialog::Preferences(item)) = &mut view.dialog {
+                                item.default_channels = next;
+                            }
+                        })
+                        .hover(|style| style.bg(rgb(HOVER)))
+                        .tooltip(hint(description))
+                    } else {
+                        div().id(id).text_color(rgb(MUTED)).opacity(0.45)
+                    };
+                    control
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .child(label)
+                };
                 (
                     "Preferences",
                     column()
+                        .gap_3()
                         .child(
-                            row()
-                                .justify_between()
-                                .child(div().child("Start at login"))
-                                .child(switch(
+                            column()
+                                .gap_0()
+                                .child(setting_row("Start at login").child(switch(
                                     "login",
                                     preferences.start_at_login,
                                     "Start at login",
@@ -1660,13 +1764,9 @@ impl View {
                                             item.start_at_login = !item.start_at_login;
                                         }
                                     },
-                                )),
-                        )
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(div().child("Show tray icon"))
-                                .child(switch(
+                                )))
+                                .child(divider())
+                                .child(setting_row("Show tray icon").child(switch(
                                     "tray",
                                     preferences.show_tray,
                                     "Show tray icon",
@@ -1677,49 +1777,37 @@ impl View {
                                             item.show_tray = !item.show_tray;
                                         }
                                     },
-                                )),
-                        )
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(subdued(format!(
-                                    "Default channels · {}",
-                                    preferences.default_channels
                                 )))
+                                .child(divider())
                                 .child(
-                                    row()
-                                        .child(button("fewer", "−", cx, |view, _, _| {
-                                            if let Some(Dialog::Preferences(item)) =
-                                                &mut view.dialog
-                                            {
-                                                item.default_channels =
-                                                    item.default_channels.saturating_sub(2).max(2);
-                                            }
-                                        }))
-                                        .child(button("more", "+", cx, |view, _, _| {
-                                            if let Some(Dialog::Preferences(item)) =
-                                                &mut view.dialog
-                                            {
-                                                item.default_channels =
-                                                    (item.default_channels + 2).min(64);
-                                            }
-                                        })),
+                                    setting_row("Default channels").child(
+                                        row()
+                                            .gap_0()
+                                            .rounded_md()
+                                            .bg(rgb(CONTROL))
+                                            .child(step(false))
+                                            .child(
+                                                div().w(px(26.)).text_center().child(
+                                                    preferences.default_channels.to_string(),
+                                                ),
+                                            )
+                                            .child(step(true)),
+                                    ),
                                 ),
                         )
-                        .child(button(
-                            "save-preferences",
-                            "Save",
-                            cx,
-                            move |view, window, cx| {
+                        .child(primary(
+                            controls::action("save-preferences", cx, move |view, window, cx| {
                                 if view.save_preferences(saved.clone(), cx) {
                                     view.dialog = None;
                                     window.focus(&view.focus);
                                 }
-                            },
+                            })
+                            .child("Save"),
                         )),
+                    400.,
                 )
             }
-            Dialog::Wires(editor) => ("Channel Wiring", editor.render(self, cx)),
+            Dialog::Wires(editor) => ("Channel Wiring", editor.render(self, cx), 576.),
         };
         div()
             .absolute()
@@ -1730,27 +1818,32 @@ impl View {
             .p_4()
             .occlude()
             .track_focus(&self.dialog_focus)
-            .bg(gpui::rgba(0x000000ae))
+            .bg(gpui::rgba(0x000000b5))
             .child(
                 column()
                     .w_full()
-                    .max_w(px(560.))
-                    .max_h(gpui::relative(0.92))
+                    .max_w(px(width))
+                    .max_h(gpui::relative(0.95))
+                    .gap_0()
                     .rounded_lg()
                     .border_1()
                     .border_color(rgb(BORDER))
                     .bg(rgb(PANEL))
                     .shadow_lg()
-                    .p_4()
                     .child(
                         row()
+                            .flex_shrink_0()
                             .justify_between()
-                            .child(heading(title).text_xl())
+                            .h(px(54.))
+                            .px_4()
+                            .border_b_1()
+                            .border_color(rgb(BORDER))
+                            .child(heading(title).text_base())
                             .child(icon_button(
                                 "close-dialog",
                                 icons::CLOSE,
                                 "Close dialog",
-                                true,
+                                self.cable_drag.is_none(),
                                 cx,
                                 |view, window, _| {
                                     view.dialog = None;
@@ -1758,9 +1851,24 @@ impl View {
                                 },
                             )),
                     )
-                    .child(body.id("dialog-body").min_h_0().overflow_y_scroll())
+                    .child(
+                        body.id("dialog-body")
+                            .min_h_0()
+                            .p_4()
+                            .when(!matches!(dialog, Dialog::Picker { .. }), |body| {
+                                body.overflow_y_scroll()
+                            }),
+                    )
                     .when_some(self.notice.as_ref(), |dialog, notice| {
-                        dialog.child(notice_row(notice, cx).w_full().flex_shrink_0())
+                        dialog.child(
+                            notice_row(notice, cx)
+                                .w_full()
+                                .flex_shrink_0()
+                                .border_t_1()
+                                .border_color(rgb(BORDER))
+                                .px_4()
+                                .py_2(),
+                        )
                     }),
             )
     }
