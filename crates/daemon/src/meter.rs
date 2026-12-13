@@ -250,7 +250,7 @@ impl Tap {
         let mut levels = Vec::with_capacity(self.channels);
         loop {
             let sequence = self.readings.sequence.load(Acquire);
-            if sequence % 2 == 0 {
+            if sequence.is_multiple_of(2) {
                 self.vu_into(&mut levels);
                 let active = self.idle().is_zero();
                 peaks.clear();

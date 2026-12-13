@@ -67,18 +67,44 @@ def expect(label, values, expected):
     assert all(abs(value - guess) < 0.025 for value, guess in zip(values, expected)), label
 
 
-def check_subscription(device, command):
-    with subprocess.Popen([CLI, command, "12"], stdout=subprocess.PIPE) as stream:
+def check_subscription(device, command, rate=12):
+    with subprocess.Popen([CLI, command, str(rate)], stdout=subprocess.PIPE) as stream:
         try:
             with selectors.DefaultSelector() as ready:
                 ready.register(stream.stdout, selectors.EVENT_READ)
                 assert ready.select(timeout=5), "D-Bus meter subscription did not deliver a frame"
                 peaks = json.loads(stream.stdout.readline())
                 assert len(peaks[device]) == 2, "Peak frame did not report two channels"
-                print(f"D-Bus {command} subscription: received a stereo frame")
+                print(f"D-Bus {command} at {rate} Hz: received a stereo frame")
         finally:
             stream.terminate()
             stream.wait(timeout=5)
+
+
+def check_fast_meter(device, route):
+    with tempfile.TemporaryFile() as tone:
+        tone.write(TONE * 4)
+        tone.seek(0)
+        with subprocess.Popen(["pw-cat", "--playback", "--target", f"tributary.{device}.sink",
+                               *PCM, "-"], stdin=tone) as player:
+            try:
+                for key in (device, f"{device}/{route}"):
+                    deadline = time.monotonic() + 2
+                    sequences = set()
+                    while time.monotonic() < deadline:
+                        block = json.loads(call("levels", key))
+                        left, right = block["peaks"]
+                        vu_left, vu_right = block["vu"]
+                        if 0.24 < left < 0.26 and right == vu_right == 0 and vu_left > 0:
+                            sequences.add(block["sequence"])
+                        if len(sequences) >= 2:
+                            break
+                    assert len(sequences) >= 2, f"No fresh stereo blocks on {key}"
+            finally:
+                player.terminate()
+    missing = subprocess.run([CLI, "levels", "missing-meter"], capture_output=True, timeout=5)
+    assert missing.returncode != 0
+    print("Fast meter: separate active and silent channels on device and route, increasing block sequences")
 
 
 def check_64_channels(device):
@@ -361,6 +387,8 @@ def main():
         expect("Stereo pass-through", capture(stereo), (0.25, 0.0, 0.25))
         for command in ("watch-peaks", "watch-vu"):
             check_subscription(stereo, command)
+        check_subscription(stereo, "watch-vu", 120)
+        check_fast_meter(stereo, route)
         call("wire", stereo, route, "remove", "1", "1")
         call("wire", stereo, route, "add", "1", "2")
         expect("Remapped channel", capture(stereo), (0.0, 0.25, 0.25))

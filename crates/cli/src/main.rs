@@ -9,6 +9,7 @@ const HELP: &str = "tributaryctl <command>
 
   list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | export | import
   spectrum KEY CHANNEL
+  levels DEVICE_OR_ROUTE_KEY
   create NAME [CHANNELS]
   rename DEVICE NAME | enable DEVICE | disable DEVICE | toggle DEVICE | delete DEVICE
   channels DEVICE LABEL LABEL [LABEL LABEL…]
@@ -66,6 +67,11 @@ fn main() -> Result<()> {
             "{}",
             serde_json::to_string(&client.spectrum(key, channel)?)?
         );
+        return Ok(());
+    }
+    if let ["levels", key] = args.as_slice() {
+        let block = client.fast_meter(*key)?.read()?;
+        println!("{}", serde_json::to_string(&block)?);
         return Ok(());
     }
     if args == ["vu"] {
