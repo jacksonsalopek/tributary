@@ -79,11 +79,7 @@ pub fn action(
 }
 
 pub fn glyph(path: &'static str) -> gpui::Svg {
-    gpui::svg()
-        .path(path)
-        .text_color(rgb(TEXT))
-        .size(px(16.))
-        .flex_shrink_0()
+    gpui::svg().path(path).size(px(16.)).flex_shrink_0()
 }
 
 pub fn icon_button(

@@ -317,8 +317,8 @@ impl Device {
 
 pub fn default_channel_name(index: usize) -> String {
     match index {
-        0 => "Left".into(),
-        1 => "Right".into(),
+        0 => "L".into(),
+        1 => "R".into(),
         _ => format!("Channel {}", index + 1),
     }
 }
