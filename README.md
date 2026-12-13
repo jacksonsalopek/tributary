@@ -4,6 +4,8 @@ Tributary creates persistent virtual microphones and playback devices on Linux. 
 
 Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. In a compact window, the cable icon opens **Channel Mapping** for a source or monitor.
 
+Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag.
+
 The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bus interface. `tributaryd` owns the live PipeWire nodes and links. It restores them from `$XDG_CONFIG_HOME/tributary/config.json` (usually `~/.config/tributary/config.json`). PipeWire and WirePlumber own the graph clock and scheduling. Active paths use passive internal links where possible, and gain filters transfer controls through lock-free atomics and ramp gain on the audio thread.
 
 ## Native build

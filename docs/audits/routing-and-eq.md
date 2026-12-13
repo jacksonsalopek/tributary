@@ -49,6 +49,12 @@ The editor uses switches for enable states and icon buttons for route actions. S
 
 The integrated workspace passed formatting, Clippy with warnings denied, 15 unit tests, one SDK documentation test and the isolated PipeWire suite. In this run, nested pass-through added 256 samples at 48 kHz, exactly one 256-sample quantum (5.33 ms). The earlier run measured zero additional samples. Physical round-trip latency remains unmeasured.
 
+### Editor control refinements
+
+- The virtual device row uses a single hover background across its name and switch. Clicking the switch on an unselected device changes its enable state and keeps the current mix open.
+- Source and monitor volume sliders update audio during a drag. Native interaction checks covered a held slider against the measured signal, release, Escape, edits from another client, mute-on-capture, and keyboard adjustments from 0% through 400%.
+- In the 1240-pixel test window, each stereo source meter grew from 86 to 246 pixels. The first output label starts 20 pixels from its input jack, and the three stereo jack banks align vertically. The capture switch shares the header switch’s inset. The editor was also checked at 420 and 360 pixels wide. [Desktop controls](../screenshots/oled-routing.png) · [Compact controls](../screenshots/oled-compact.png)
+
 ## Parallel follow-up work
 
 | Priority | Owner and deliverable | Acceptance check and dependency |
