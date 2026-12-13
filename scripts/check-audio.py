@@ -161,9 +161,20 @@ def check_capture_mute(stereo):
              " device.id=9001 audio.position=[ FL FR ] object.linger=true }"],
             check=True, stdout=subprocess.DEVNULL, timeout=5,
         )
-    default = await_graph("Speakers missing", lambda objects: node(objects, speakers))
-    other = await_graph("Headphones missing", lambda objects: node(objects, headphones))
+    def stereo_sink(objects, name):
+        sink = node(objects, name)
+        if sink:
+            port_names = {properties(item).get("port.name") for item in objects
+                          if properties(item).get("node.id") == sink["id"]}
+            if {"playback_FL", "playback_FR", "monitor_FL", "monitor_FR"} <= port_names:
+                return sink
+
+    default = await_graph("Speaker stereo ports missing", lambda objects: stereo_sink(objects, speakers))
+    other = await_graph("Headphone stereo ports missing", lambda objects: stereo_sink(objects, headphones))
     subprocess.run(["wpctl", "set-default", str(default["id"])], check=True, timeout=5)
+    await_graph("WirePlumber did not select the test speakers", lambda objects: any(
+        entry.get("key") == "default.audio.sink" and entry.get("value", {}).get("name") == speakers
+        for item in objects for entry in item.get("metadata", [])))
 
     def expect_signal(label, target, signal, expected_right=0.0, monitor=True, rebuilding=False):
         # Re-enabling an entire route creates new nodes, ports and links asynchronously.
@@ -304,26 +315,36 @@ def record_stereo(target, monitor=False, during=None):
     if monitor:
         properties += " stream.capture.sink = true"
     args = ["pw-cat", "--record", "--target", target, *PCM, "--properties", properties + " }"]
-    with subprocess.Popen([*args, "-"], stdout=subprocess.PIPE) as recorder:
-        samples = bytearray()
-        deadline = time.monotonic() + 5
-        try:
+    for attempt in range(2):
+        with running([*args, "-"], stdout=subprocess.PIPE) as recorder:
+            samples = bytearray()
+            deadline = time.monotonic() + 5
             with selectors.DefaultSelector() as ready:
                 ready.register(recorder.stdout, selectors.EVENT_READ)
                 while len(samples) < 48000 * 8:
-                    assert ready.select(max(0, deadline - time.monotonic())), (
-                        f"Timed out recording {target} after {len(samples) // 8} stereo frames"
-                    )
+                    if not ready.select(max(0, deadline - time.monotonic())):
+                        break
                     chunk = os.read(recorder.stdout.fileno(), 32768)
-                    assert chunk, "Recording ended early"
+                    assert chunk, f"Recording {target} ended early"
                     samples.extend(chunk)
                     if during and len(samples) >= 12000 * 8:
                         during()
                         during = None
-        finally:
-            recorder.terminate()
-            recorder.wait(timeout=5)
-    return samples
+            if len(samples) >= 48000 * 8:
+                return samples
+            objects = graph()
+            client = next((item["id"] for item in objects if item["type"].endswith(":Client")
+                           and str(properties(item).get("application.process.id")) == str(recorder.pid)), None)
+            capture = next((item for item in objects if client is not None and properties(item).get("client.id") == client
+                            and properties(item).get("media.class") == "Stream/Input/Audio"), None)
+            attached = capture and any(properties(item).get("link.input.node") == capture["id"]
+                                       for item in objects)
+            if attempt == 0 and not samples and capture and not attached:
+                print(f"Reopening unlinked PCM probe for {target} after negotiation failed")
+                continue
+            raise AssertionError(f"Recording {target} stalled after {len(samples) // 8} stereo frames "
+                                 f"(probe state={capture['info']['state'] if capture else 'missing'}, "
+                                 f"linked={bool(attached)})")
 
 
 def record_stereo_peak(target, monitor=False):
