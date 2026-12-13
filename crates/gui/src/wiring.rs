@@ -8,7 +8,7 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::Rc,
 };
 use tributary_sdk::model::{Device, Wire};
@@ -212,6 +212,7 @@ impl Layout {
                     (
                         Socket::Source(source.id.clone(), wire.from),
                         Socket::Input(wire.to),
+                        device.enabled && source.controls.enabled,
                     )
                 })
             })
@@ -220,6 +221,7 @@ impl Layout {
                     (
                         Socket::Output(wire.from),
                         Socket::Monitor(monitor.id.clone(), wire.to),
+                        device.enabled && monitor.controls.enabled,
                     )
                 })
             }))
@@ -237,20 +239,15 @@ impl Layout {
             move |_, surface, window, _| {
                 let ports_ref = ports.borrow();
                 let mut curves = Vec::new();
-                let mut plugged = HashSet::new();
+                let mut contacts = HashMap::<_, JackContact>::new();
                 let mut selected_curve = None;
-                for (from, to) in connections {
-                    let Some((output, input)) = ports_ref.get(&from).zip(ports_ref.get(&to)) else {
-                        continue;
-                    };
-                    // Banks in the editor and wiring dialog scroll independently.
-                    if [output, input]
-                        .iter()
-                        .any(|port| !port.content_mask.bounds.contains(&port.center()))
-                    {
-                        continue;
-                    }
-                    let curve = Curve::new(output.center(), input.center());
+                for (from, to, enabled) in connections {
+                    // Banks scroll independently, and Channel Mapping shows just one route.
+                    let ports = [&from, &to].map(|socket| {
+                        ports_ref
+                            .get(socket)
+                            .filter(|port| port.content_mask.bounds.contains(&port.center()))
+                    });
                     let moving = drag.as_ref().is_some_and(|drag| {
                         drag.moving_wire()
                             && drag
@@ -259,15 +256,34 @@ impl Layout {
                                 .is_some_and(|c| c.from == from && c.to == to)
                     });
                     if !moving {
+                        let visible = ports.iter().all(Option::is_some);
+                        for port in ports.into_iter().flatten() {
+                            contacts
+                                .entry(port.center())
+                                .or_default()
+                                .include(visible, enabled);
+                        }
+                    }
+                    let [Some(output), Some(input)] = ports else {
+                        continue;
+                    };
+                    let curve = Curve::new(output.center(), input.center());
+                    if !moving {
                         if selected
                             .as_ref()
                             .is_some_and(|c| c.from == from && c.to == to)
                         {
                             selected_curve = Some(curve);
                         } else {
-                            curve.paint(window, false);
+                            curve.paint(
+                                window,
+                                if enabled {
+                                    CableStroke::Enabled
+                                } else {
+                                    CableStroke::Disabled
+                                },
+                            );
                         }
-                        plugged.extend([curve.from, curve.to]);
                     }
                     curves.push((from, to, curve));
                 }
@@ -282,11 +298,11 @@ impl Layout {
                     None
                 };
                 if let Some(index) = hovered {
-                    curves[index].2.paint(window, true);
+                    curves[index].2.paint(window, CableStroke::Highlighted);
                     window.set_cursor_style(CursorStyle::OpenHand, &surface);
                 }
                 if let Some(curve) = selected_curve {
-                    curve.paint(window, true);
+                    curve.paint(window, CableStroke::Highlighted);
                     for center in [curve.from, curve.to] {
                         window.paint_quad(
                             fill(
@@ -301,11 +317,19 @@ impl Layout {
                 }
                 // Seat each cable in the jack. A connected jack has a solid contact,
                 // while an available one retains its hollow center.
-                for center in plugged {
+                for (center, contact) in contacts {
+                    if !contact.visible {
+                        continue;
+                    }
                     let cap = Bounds::centered_at(center, size(px(8.), px(8.)));
                     window.paint_quad(fill(cap, rgb(palette().background)).corner_radii(px(4.)));
                     let pin = Bounds::centered_at(center, size(px(4.), px(4.)));
-                    window.paint_quad(fill(pin, rgb(palette().accent)).corner_radii(px(2.)));
+                    let color: gpui::Hsla = if contact.enabled {
+                        rgb(palette().accent).into()
+                    } else {
+                        gpui::Hsla::from(rgb(palette().muted)).opacity(0.68)
+                    };
+                    window.paint_quad(fill(pin, color).corner_radii(px(2.)));
                 }
                 if let (Some(drag), Some(preview)) = (&drag, &preview_curve)
                     && let Some(port) = ports_ref.get(&drag.anchor)
@@ -488,8 +512,9 @@ impl Layout {
                     |_, _, _| {},
                     move |_, _, window, _| {
                         if let Some((curve, mask)) = preview.take() {
-                            window
-                                .with_content_mask(Some(mask), |window| curve.paint(window, true));
+                            window.with_content_mask(Some(mask), |window| {
+                                curve.paint(window, CableStroke::Highlighted)
+                            });
                         }
                     },
                 )
@@ -651,6 +676,25 @@ struct Curve {
     to: Point<Pixels>,
 }
 
+#[derive(Default)]
+struct JackContact {
+    visible: bool,
+    enabled: bool,
+}
+
+impl JackContact {
+    fn include(&mut self, cable_visible: bool, route_enabled: bool) {
+        self.visible |= cable_visible;
+        self.enabled |= route_enabled;
+    }
+}
+
+enum CableStroke {
+    Enabled,
+    Disabled,
+    Highlighted,
+}
+
 fn cable_at(curves: &[(Socket, Socket, Curve)], pointer: Point<Pixels>) -> Option<usize> {
     curves
         .iter()
@@ -683,13 +727,19 @@ impl Curve {
         }
     }
 
-    fn paint(&self, window: &mut gpui::Window, active: bool) {
-        let mut builder = PathBuilder::stroke(px(if active { 2.8 } else { 1.8 }));
+    fn paint(&self, window: &mut gpui::Window, stroke: CableStroke) {
+        let palette = palette();
+        let (width, color, opacity) = match stroke {
+            CableStroke::Enabled => (1.8, palette.accent, 0.68),
+            CableStroke::Disabled => (1.8, palette.muted, 0.48),
+            CableStroke::Highlighted => (2.8, palette.accent, 1.),
+        };
+        let mut builder = PathBuilder::stroke(px(width));
         builder.move_to(self.from);
         builder.cubic_bezier_to(self.to, self.a, self.b);
         if let Ok(path) = builder.build() {
-            let color: gpui::Hsla = rgb(palette().accent).into();
-            window.paint_path(path, color.opacity(if active { 1. } else { 0.68 }));
+            let color: gpui::Hsla = rgb(color).into();
+            window.paint_path(path, color.opacity(opacity));
         }
     }
 
@@ -842,6 +892,26 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_contact_follows_enabled_routes_regardless_of_draw_order() {
+        for cables in [
+            [(true, false), (false, true)],
+            [(false, true), (true, false)],
+        ] {
+            let mut contact = JackContact::default();
+            for (visible, enabled) in cables {
+                contact.include(visible, enabled);
+            }
+            assert!(contact.visible && contact.enabled);
+        }
+        let mut disabled = JackContact::default();
+        disabled.include(true, false);
+        assert!(disabled.visible && !disabled.enabled);
+        let mut hidden = JackContact::default();
+        hidden.include(false, true);
+        assert!(!hidden.visible);
+    }
 
     #[test]
     fn selecting_a_replacement_port_preserves_the_opposite_endpoint() {
