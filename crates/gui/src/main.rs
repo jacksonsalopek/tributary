@@ -736,7 +736,7 @@ fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
         })
 }
 
-fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
+fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoElement {
     let controls = window.window_controls();
     row()
         .h(px(36.))
@@ -781,6 +781,7 @@ fn titlebar(window: &Window, cx: &Context<View>) -> impl IntoElement {
             "close-window",
             icons::CLOSE,
             "Close window",
+            show_hint,
             cx,
             |_, window, _| window.remove_window(),
         ))
@@ -864,7 +865,7 @@ impl gpui::Render for View {
                     _ => {}
                 }
             }))
-            .when(client_decorations, |root| root.child(titlebar(window, cx)))
+            .when(client_decorations, |root| root.child(titlebar(window, self.show_workspace_hints(), cx)))
             .child(div().flex_1().min_h_0().child(workspace))
             .when(resize_grip && !dialog_open, |root| {
                 root.child(div().absolute().bottom_0().right_0().size(px(13.))
@@ -893,6 +894,11 @@ impl gpui::Render for View {
 }
 
 impl View {
+    fn show_workspace_hints(&self) -> bool {
+        // GPUI can keep an already-visible tooltip over an occluding element.
+        self.dialog.is_none()
+    }
+
     fn sidebar(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let devices = self
             .snapshot
@@ -940,6 +946,7 @@ impl View {
                                     if device.enabled { "Disable" } else { "Enable" },
                                     device.name
                                 ),
+                                self.show_workspace_hints(),
                                 cx,
                                 move |view, _, _| {
                                     view.edit_device(
@@ -971,6 +978,7 @@ impl View {
                                 "add-device",
                                 icons::ADD,
                                 "Create device",
+                                self.show_workspace_hints(),
                                 cx,
                                 |view, window, cx| view.name_dialog(None, window, cx),
                             )
@@ -1005,6 +1013,7 @@ impl View {
                         "shortcuts",
                         icons::KEYBOARD,
                         "Global shortcuts",
+                        self.show_workspace_hints(),
                         cx,
                         |view, _, cx| view.shortcuts(cx),
                     ))
@@ -1014,6 +1023,7 @@ impl View {
                             "preferences",
                             icons::SETTINGS,
                             "Preferences",
+                            self.show_workspace_hints(),
                             cx,
                             move |view, window, _| {
                                 view.dialog = Some(Dialog::Preferences(preferences.clone()));
@@ -1041,6 +1051,7 @@ impl View {
                     "back",
                     icons::BACK,
                     "Back to devices",
+                    self.show_workspace_hints(),
                     cx,
                     |view, _, _| {
                         view.narrow_editor = false;
@@ -1206,7 +1217,7 @@ impl View {
                                 pair * 2 + 2
                             )))
                             .when(device.channels.len() > 2, |header| {
-                                header.child(icon_button("remove", icons::TRASH, "Remove channel pair", cx, move |view, window, _| {
+                                header.child(icon_button("remove", icons::TRASH, "Remove channel pair", self.show_workspace_hints(), cx, move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_pair(&remove, pair),
                                         Some("Channel pair deleted"),
@@ -1306,6 +1317,7 @@ impl View {
                                 "add-source",
                                 icons::ADD,
                                 "Add source",
+                                self.show_workspace_hints(),
                                 cx,
                                 move |view, window, cx| {
                                     view.source_picker(&source_picker, window, cx)
@@ -1328,6 +1340,7 @@ impl View {
                                         "add-pair",
                                         icons::ADD,
                                         "Add output channel pair",
+                                        self.show_workspace_hints(),
                                         cx,
                                         move |view, _, _| {
                                             view.commit(
@@ -1362,6 +1375,7 @@ impl View {
                                 "add-monitor",
                                 icons::ADD,
                                 "Add monitor",
+                                self.show_workspace_hints(),
                                 cx,
                                 move |view, window, cx| {
                                     view.monitor_picker(&monitor_picker, window, cx)
@@ -1396,6 +1410,7 @@ impl View {
                                 "rename-device",
                                 icons::EDIT,
                                 "Rename device",
+                                self.show_workspace_hints(),
                                 cx,
                                 move |view, window, cx| view.name_dialog(Some(&rename), window, cx),
                             ))
@@ -1403,6 +1418,7 @@ impl View {
                                 "delete-device",
                                 icons::TRASH,
                                 "Delete device",
+                                self.show_workspace_hints(),
                                 cx,
                                 move |view, window, _| {
                                     if view.commit(
@@ -1486,6 +1502,7 @@ impl View {
                             if enabled { "Disable" } else { "Enable" },
                             route.name
                         ),
+                        self.show_workspace_hints(),
                         cx,
                         move |view, _, _| {
                             view.edit_route(
@@ -1523,6 +1540,7 @@ impl View {
                                 "connections"
                             }
                         ),
+                        self.show_workspace_hints(),
                         cx,
                         move |view, window, _| {
                             view.dialog = Some(Dialog::Wires(wiring::Editor::new(
@@ -1537,6 +1555,7 @@ impl View {
                         "delete",
                         icons::TRASH,
                         format!("Remove {}", route.name),
+                        self.show_workspace_hints(),
                         cx,
                         move |view, _, _| {
                             view.edit_device(
@@ -1570,6 +1589,7 @@ impl View {
                             } else {
                                 "Mute playback during capture"
                             },
+                            self.show_workspace_hints(),
                             cx,
                             move |view, _, _| {
                                 view.edit_device(
@@ -1638,13 +1658,17 @@ impl View {
                 .hover(|s| s.bg(rgb(HOVER)))
                 .child(glyph(icons::GAIN))
                 .child(gain_label)
-                .tooltip(hint(format!("Adjust {} volume", route.name))),
+                .when(
+                    self.show_workspace_hints() && !cx.has_active_drag(),
+                    |gain| gain.tooltip(hint(format!("Adjust {} volume", route.name))),
+                ),
             )
             .child(
                 icon_button(
                     "mute",
                     if muted { icons::MUTED } else { icons::SPEAKER },
                     format!("{} {}", if muted { "Unmute" } else { "Mute" }, route.name),
+                    self.show_workspace_hints(),
                     cx,
                     move |view, _, _| {
                         view.edit_route(
@@ -1755,6 +1779,7 @@ impl View {
                                     "login",
                                     preferences.start_at_login,
                                     "Start at login",
+                                    true,
                                     cx,
                                     |view, _, _| {
                                         if let Some(Dialog::Preferences(item)) = &mut view.dialog {
@@ -1771,6 +1796,7 @@ impl View {
                                     "tray",
                                     preferences.show_tray,
                                     "Show tray icon",
+                                    true,
                                     cx,
                                     |view, _, _| {
                                         if let Some(Dialog::Preferences(item)) = &mut view.dialog {
@@ -1850,6 +1876,7 @@ impl View {
                                 "close-dialog",
                                 icons::CLOSE,
                                 "Close dialog",
+                                true,
                                 cx,
                                 |view, window, _| {
                                     view.dialog = None;

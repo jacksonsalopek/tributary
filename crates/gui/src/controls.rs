@@ -90,6 +90,7 @@ pub fn icon_button(
     id: impl Into<ElementId>,
     icon: &'static str,
     description: impl Into<SharedString>,
+    show_hint: bool,
     cx: &Context<View>,
     callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
 ) -> Stateful<Div> {
@@ -103,13 +104,16 @@ pub fn icon_button(
         .text_color(rgb(MUTED))
         .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
         .child(glyph(icon))
-        .tooltip(hint(description))
+        .when(show_hint && !cx.has_active_drag(), |control| {
+            control.tooltip(hint(description))
+        })
 }
 
 pub fn switch(
     id: impl Into<ElementId>,
     enabled: bool,
     description: impl Into<SharedString>,
+    show_hint: bool,
     cx: &Context<View>,
     callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
 ) -> Stateful<Div> {
@@ -139,5 +143,7 @@ pub fn switch(
         .justify_center()
         .hover(|style| style.bg(rgb(HOVER)))
         .child(track)
-        .tooltip(hint(description))
+        .when(show_hint && !cx.has_active_drag(), |control| {
+            control.tooltip(hint(description))
+        })
 }
