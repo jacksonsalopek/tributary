@@ -144,6 +144,7 @@ struct View {
     meter_layer: Entity<MeterLayer>,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
+    selected_cable: Option<wiring::CableSelection>,
     cable_drag: Option<wiring::CableDrag>,
     volume_drag: Option<volume::Drag>,
     sidebar: sidebar::Sidebar,
@@ -210,6 +211,7 @@ impl View {
             meter_layer,
             dialog: None,
             notice: None,
+            selected_cable: None,
             cable_drag: None,
             volume_drag: None,
             sidebar: sidebar::Sidebar::new(cx),
@@ -883,9 +885,7 @@ impl gpui::Render for View {
         let editor_width = if narrow { width } else { width - sidebar_width };
         let stacked = editor_width < px(840.);
         let dialog_open = self.dialog.is_some();
-        if stacked && !dialog_open {
-            self.cable_drag = None;
-        }
+        self.clear_stale_cables(stacked);
         let client_decorations = matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
@@ -966,6 +966,16 @@ impl gpui::Render for View {
                         cx.notify();
                         cx.stop_propagation();
                     }
+                    "delete" | "backspace" if view.show_cable_actions() => {
+                        view.disconnect_selected_cable();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "escape" if view.selected_cable.take().is_some() => {
+                        window.focus(if view.dialog.is_some() { &view.dialog_focus } else { &view.focus });
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                     "escape" if view.dialog.is_some() => {
                         view.dialog = None;
                         window.focus(&view.focus);
@@ -1005,6 +1015,9 @@ impl gpui::Render for View {
                         .px_3()
                         .py_2()).with_priority(1),
                 )
+            })
+            .when(!dialog_open && self.show_cable_actions(), |root| {
+                root.child(gpui::deferred(wiring::selection_toolbar(cx)).with_priority(1))
             })
             .when(dialog_open, |root| root.child(self.dialog(window, cx)))
             .when(self.cable_drag.as_ref().is_some_and(wiring::CableDrag::moving_wire), |root| {
@@ -2121,6 +2134,9 @@ impl View {
                         )
                     }),
             )
+            .when(self.show_cable_actions(), |overlay| {
+                overlay.child(gpui::deferred(wiring::selection_toolbar(cx)).with_priority(1))
+            })
     }
 }
 

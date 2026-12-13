@@ -1,3 +1,5 @@
+mod actions;
+
 use super::{Route, View, column, heading, palette, row, subdued};
 use gpui::{
     Bounds, Context, CursorStyle, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent,
@@ -15,11 +17,69 @@ pub use tributary_sdk::routing::PatchPort as Socket;
 use tributary_sdk::routing::PortDirection;
 
 #[derive(Clone)]
-pub struct CableDrag {
+struct CableScope {
     device: String,
     revision: u64,
+    // Some(route) identifies a Channel Mapping dialog; None is the patchbay.
+    dialog_route: Option<String>,
+}
+
+impl CableScope {
+    fn current(&self, view: &View) -> bool {
+        view.selected.as_ref() == Some(&self.device)
+            && view
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.revision == self.revision)
+            && match (&view.dialog, &self.dialog_route) {
+                (None, None) => true,
+                (Some(crate::Dialog::Wires(editor)), Some(route)) => {
+                    editor.device == self.device && editor.route == *route
+                }
+                _ => false,
+            }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Cable {
+    from: Socket,
+    to: Socket,
+}
+
+impl Cable {
+    fn anchor_for(&self, target: &Socket) -> &Socket {
+        if target.direction() == self.from.direction() {
+            &self.to
+        } else {
+            &self.from
+        }
+    }
+
+    fn contains(&self, socket: &Socket) -> bool {
+        socket == &self.from || socket == &self.to
+    }
+
+    fn connection(&self) -> Option<(String, Wire)> {
+        self.from.connection(&self.to)
+    }
+
+    fn reconnected(&self, target: &Socket) -> Option<(String, Wire)> {
+        self.anchor_for(target).connection(target)
+    }
+}
+
+#[derive(Clone)]
+pub struct CableSelection {
+    scope: CableScope,
+    cable: Cable,
+}
+
+#[derive(Clone)]
+pub struct CableDrag {
+    scope: CableScope,
     anchor: Socket,
-    previous: Option<(String, Wire)>,
+    previous: Option<Cable>,
     pressed_at: Point<Pixels>,
     moved: bool,
 }
@@ -33,7 +93,7 @@ impl CableDrag {
 #[derive(Default)]
 pub struct Layout {
     ports: Rc<RefCell<HashMap<Socket, Hitbox>>>,
-    modal: bool,
+    dialog_route: Option<String>,
 }
 
 impl Layout {
@@ -48,12 +108,20 @@ impl Layout {
         let ports = self.ports.clone();
         let label = SharedString::from(format!("{} · {label}", socket.direction()));
         let drag = view.cable_drag.as_ref().filter(|drag| {
-            drag.moved && drag.device == device && self.modal == view.dialog.is_some()
+            drag.moved
+                && drag.scope.device == device
+                && self.dialog_route.is_some() == view.dialog.is_some()
         });
+        let selected = view
+            .selected_cable
+            .as_ref()
+            .filter(|s| s.scope.device == device && s.scope.dialog_route == self.dialog_route);
         let compatible = drag.is_some_and(|drag| drag.anchor.connection(&socket).is_some());
+        let target = selected.is_some_and(|s| s.cable.reconnected(&socket).is_some());
         let color = match drag {
             Some(drag) if compatible || drag.anchor == socket => palette().accent,
             Some(_) => palette().border,
+            None if selected.is_some_and(|s| s.cable.contains(&socket)) => palette().accent,
             None => palette().jack,
         };
         div()
@@ -64,18 +132,27 @@ impl Layout {
             .items_center()
             .justify_center()
             .rounded_full()
-            .cursor(if drag.is_some() && !compatible {
-                CursorStyle::OperationNotAllowed
-            } else {
-                CursorStyle::Crosshair
-            })
+            .cursor(
+                if drag.is_some() && !compatible || drag.is_none() && selected.is_some() && !target
+                {
+                    CursorStyle::OperationNotAllowed
+                } else if selected.is_some() && drag.is_none() {
+                    CursorStyle::PointingHand
+                } else {
+                    CursorStyle::Crosshair
+                },
+            )
             .hover(|s| s.bg(rgb(palette().selected)))
             .when(
-                self.modal == view.dialog.is_some() && view.cable_drag.is_none(),
+                self.dialog_route.is_some() == view.dialog.is_some() && view.cable_drag.is_none(),
                 |port| {
                     port.tooltip(super::controls::tooltip(
                         label,
-                        Some("Drag between ports to connect. Drag a cable to move or disconnect."),
+                        Some(if selected.is_some() {
+                            "Click a compatible port to move the cable."
+                        } else {
+                            "Drag between ports to connect. Click a cable to edit it."
+                        }),
                     ))
                 },
             )
@@ -111,12 +188,20 @@ impl Layout {
         cx: &Context<View>,
     ) -> impl IntoElement + use<> {
         let ports = self.ports.clone();
-        let modal = self.modal;
+        let dialog_route = self.dialog_route.clone();
+        let modal = dialog_route.is_some();
         let interactive = modal == view.dialog.is_some();
         let drag = view
             .cable_drag
             .clone()
-            .filter(|drag| drag.device == device.id && interactive);
+            .filter(|drag| drag.scope.device == device.id && interactive);
+        let selected = view
+            .selected_cable
+            .as_ref()
+            .filter(|s| {
+                interactive && s.scope.device == device.id && s.scope.dialog_route == dialog_route
+            })
+            .map(|s| s.cable.clone());
         let entity = cx.weak_entity();
         let device_id = device.id.clone();
         let connections: Vec<_> = device
@@ -153,6 +238,7 @@ impl Layout {
                 let ports_ref = ports.borrow();
                 let mut curves = Vec::new();
                 let mut plugged = HashSet::new();
+                let mut selected_curve = None;
                 for (from, to) in connections {
                     let Some((output, input)) = ports_ref.get(&from).zip(ports_ref.get(&to)) else {
                         continue;
@@ -166,10 +252,21 @@ impl Layout {
                     }
                     let curve = Curve::new(output.center(), input.center());
                     let moving = drag.as_ref().is_some_and(|drag| {
-                        drag.moving_wire() && from.connection(&to) == drag.previous
+                        drag.moving_wire()
+                            && drag
+                                .previous
+                                .as_ref()
+                                .is_some_and(|c| c.from == from && c.to == to)
                     });
                     if !moving {
-                        curve.paint(window, false);
+                        if selected
+                            .as_ref()
+                            .is_some_and(|c| c.from == from && c.to == to)
+                        {
+                            selected_curve = Some(curve);
+                        } else {
+                            curve.paint(window, false);
+                        }
                         plugged.extend([curve.from, curve.to]);
                     }
                     curves.push((from, to, curve));
@@ -187,6 +284,20 @@ impl Layout {
                 if let Some(index) = hovered {
                     curves[index].2.paint(window, true);
                     window.set_cursor_style(CursorStyle::OpenHand, &surface);
+                }
+                if let Some(curve) = selected_curve {
+                    curve.paint(window, true);
+                    for center in [curve.from, curve.to] {
+                        window.paint_quad(
+                            fill(
+                                Bounds::centered_at(center, size(px(18.), px(18.))),
+                                gpui::transparent_black(),
+                            )
+                            .corner_radii(px(9.))
+                            .border_widths(px(1.5))
+                            .border_color(rgb(palette().accent)),
+                        );
+                    }
                 }
                 // Seat each cable in the jack. A connected jack has a solid contact,
                 // while an available one retains its hollow center.
@@ -223,37 +334,63 @@ impl Layout {
                 let start_ports = ports.clone();
                 let start_entity = entity.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                    if !phase.bubble()
-                        || e.button != MouseButton::Left
-                        || !surface.is_hovered(window)
-                    {
+                    if !phase.bubble() || e.button != MouseButton::Left {
                         return;
                     }
                     let ports = start_ports.borrow();
-                    let hit = ports.iter().find(|(_, port)| port.is_hovered(window));
-                    let (anchor, previous) = if let Some((socket, _)) = hit {
-                        (socket.clone(), None)
-                    } else {
-                        let Some(index) = cable_at(&curves, e.position) else {
-                            return;
-                        };
-                        let (from, to, curve) = &curves[index];
-                        let anchor = if (curve.from - e.position).magnitude()
-                            < (curve.to - e.position).magnitude()
-                        {
-                            to
-                        } else {
-                            from
-                        };
-                        (anchor.clone(), from.connection(to))
-                    };
+                    let hit_port = ports
+                        .iter()
+                        .find(|(_, port)| port.is_hovered(window))
+                        .map(|(socket, _)| socket);
+                    let hit_cable = surface
+                        .is_hovered(window)
+                        .then(|| cable_at(&curves, e.position))
+                        .flatten();
                     let _ = start_entity.update(cx, |view, cx| {
                         let Some(snapshot) = &view.snapshot else {
                             return;
                         };
-                        view.cable_drag = Some(CableDrag {
+                        let scope = CableScope {
                             device: device_id.clone(),
                             revision: snapshot.revision,
+                            dialog_route: dialog_route.clone(),
+                        };
+                        if !scope.current(view) {
+                            return;
+                        }
+                        let (anchor, previous) = if let Some(socket) = hit_port {
+                            match &view.selected_cable {
+                                Some(s) if s.cable.contains(socket) => {
+                                    (s.cable.anchor_for(socket).clone(), Some(s.cable.clone()))
+                                }
+                                _ => (socket.clone(), None),
+                            }
+                        } else if let Some(index) = hit_cable {
+                            let (from, to, curve) = &curves[index];
+                            let anchor = if (curve.from - e.position).magnitude()
+                                < (curve.to - e.position).magnitude()
+                            {
+                                to
+                            } else {
+                                from
+                            };
+                            let cable = Cable {
+                                from: from.clone(),
+                                to: to.clone(),
+                            };
+                            view.selected_cable = Some(CableSelection {
+                                scope: scope.clone(),
+                                cable: cable.clone(),
+                            });
+                            (anchor.clone(), Some(cable))
+                        } else {
+                            if view.selected_cable.take().is_some() {
+                                cx.notify();
+                            }
+                            return;
+                        };
+                        view.cable_drag = Some(CableDrag {
+                            scope,
                             anchor,
                             previous,
                             pressed_at: e.position,
@@ -264,6 +401,7 @@ impl Layout {
                         } else {
                             &view.focus
                         });
+                        cx.notify();
                         cx.stop_propagation();
                     });
                 });
@@ -308,14 +446,25 @@ impl Layout {
                         let Some(drag) = view.cable_drag.take() else {
                             return;
                         };
-                        if drag.moved
-                            && let Some((target, _)) = ports
-                                .borrow()
-                                .iter()
-                                .find(|(_, port)| port.is_hovered(window))
-                            && let Some(connection) = drag.anchor.connection(target)
+                        let ports = ports.borrow();
+                        if let Some((target, _)) =
+                            ports.iter().find(|(_, port)| port.is_hovered(window))
                         {
-                            view.finish_cable(drag, Some(connection));
+                            if drag.moved {
+                                if let Some(connection) = drag.anchor.connection(target) {
+                                    view.finish_cable(drag, Some(connection));
+                                }
+                            } else if drag.previous.is_none()
+                                && target == &drag.anchor
+                                && let Some(selected) = view.selected_cable.clone()
+                                && let Some(connection) = selected.cable.reconnected(target)
+                            {
+                                view.change_cable(
+                                    selected.scope,
+                                    Some(selected.cable),
+                                    Some(connection),
+                                );
+                            }
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -389,15 +538,66 @@ pub fn disconnect_target(cx: &Context<View>) -> impl IntoElement {
         )
 }
 
+pub fn selection_toolbar(cx: &Context<View>) -> impl IntoElement {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_4()
+        .flex()
+        .justify_center()
+        .child(actions::selection_actions(cx))
+}
+
 impl View {
+    pub(super) fn clear_stale_cables(&mut self, stacked: bool) {
+        let hidden = stacked && self.dialog.is_none();
+        if hidden
+            || self
+                .selected_cable
+                .as_ref()
+                .is_some_and(|s| !s.scope.current(self))
+        {
+            self.selected_cable = None;
+        }
+        if hidden
+            || self
+                .cable_drag
+                .as_ref()
+                .is_some_and(|d| !d.scope.current(self))
+        {
+            self.cable_drag = None;
+        }
+    }
+
+    pub(super) fn show_cable_actions(&self) -> bool {
+        self.selected_cable.is_some() && self.cable_drag.is_none()
+    }
+
+    pub(super) fn disconnect_selected_cable(&mut self) {
+        if let Some(selected) = self.selected_cable.clone() {
+            self.change_cable(selected.scope, Some(selected.cable), None);
+        }
+    }
+
     fn finish_cable(&mut self, drag: CableDrag, replacement: Option<(String, Wire)>) {
-        let Some(snapshot) = &self.snapshot else {
-            return;
-        };
-        if snapshot.revision != drag.revision || drag.previous == replacement {
+        self.change_cable(drag.scope, drag.previous, replacement);
+    }
+
+    fn change_cable(
+        &mut self,
+        scope: CableScope,
+        previous: Option<Cable>,
+        replacement: Option<(String, Wire)>,
+    ) {
+        if !scope.current(self) {
             return;
         }
-        let Some(device) = snapshot.config.device(&drag.device) else {
+        let previous = previous.as_ref().and_then(Cable::connection);
+        if previous == replacement {
+            return;
+        }
+        let Some(device) = self.selected() else {
             return;
         };
         if let Some((id, wire)) = &replacement {
@@ -417,15 +617,15 @@ impl View {
                 return;
             }
         }
-        let notice = match (&drag.previous, &replacement) {
+        let notice = match (&previous, &replacement) {
             (Some(_), None) => Some("Cable disconnected"),
             (Some(_), Some(_)) => Some("Cable moved"),
             _ => None,
         };
-        self.edit_device(
-            &drag.device,
+        if self.edit_device(
+            &scope.device,
             |device| {
-                if let Some((id, wire)) = &drag.previous
+                if let Some((id, wire)) = &previous
                     && let Some((_, wires)) = device.route_mut(id)
                 {
                     wires.retain(|old| old != wire);
@@ -437,7 +637,9 @@ impl View {
                 }
             },
             notice,
-        );
+        ) {
+            self.selected_cable = None;
+        }
     }
 }
 
@@ -455,7 +657,7 @@ fn cable_at(curves: &[(Socket, Socket, Curve)], pointer: Point<Pixels>) -> Optio
         .enumerate()
         .filter_map(|(index, (_, _, curve))| {
             // Both Bézier control points lie inside the endpoint rectangle.
-            let radius = px(6.);
+            let radius = px(9.);
             if pointer.x < curve.from.x.min(curve.to.x) - radius
                 || pointer.x > curve.from.x.max(curve.to.x) + radius
                 || pointer.y < curve.from.y.min(curve.to.y) - radius
@@ -464,7 +666,7 @@ fn cable_at(curves: &[(Socket, Socket, Curve)], pointer: Point<Pixels>) -> Optio
                 return None;
             }
             let distance = curve.distance_squared(pointer);
-            (distance < 36.).then_some((index, distance))
+            (distance <= f32::from(radius).powi(2)).then_some((index, distance))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(index, _)| index)
@@ -554,7 +756,7 @@ impl Editor {
             return column().child(subdued("Route unavailable"));
         };
         let layout = Layout {
-            modal: true,
+            dialog_route: Some(self.route.clone()),
             ..Default::default()
         };
         let route_key = tributary_sdk::metering::route_key(&device.id, &route.id);
@@ -634,5 +836,61 @@ impl Editor {
                 .child(group(false))
                 .child(layout.canvas(device, view, cx)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_a_replacement_port_preserves_the_opposite_endpoint() {
+        let cable = Cable {
+            from: Socket::Source("mic".into(), 3),
+            to: Socket::Input(0),
+        };
+        assert_eq!(
+            cable.reconnected(&Socket::Input(1)),
+            Some(("mic".into(), Wire { from: 3, to: 1 }))
+        );
+        assert_eq!(
+            cable.reconnected(&Socket::Source("keys".into(), 2)),
+            Some(("keys".into(), Wire { from: 2, to: 0 }))
+        );
+        assert_eq!(
+            cable.reconnected(&Socket::Monitor("speakers".into(), 0)),
+            None
+        );
+
+        let cable = Cable {
+            from: Socket::Output(1),
+            to: Socket::Monitor("speakers".into(), 3),
+        };
+        assert_eq!(
+            cable.reconnected(&Socket::Output(0)),
+            Some(("speakers".into(), Wire { from: 0, to: 3 }))
+        );
+        assert_eq!(
+            cable.reconnected(&Socket::Monitor("headphones".into(), 0)),
+            Some(("headphones".into(), Wire { from: 1, to: 0 }))
+        );
+        assert_eq!(cable.reconnected(&Socket::Input(0)), None);
+    }
+
+    #[test]
+    fn nearby_parallel_cables_pick_the_nearest_line_with_a_forgiving_hit_area() {
+        let cable = |channel, y| {
+            (
+                Socket::Source("mic".into(), channel),
+                Socket::Input(channel),
+                Curve::new(point(px(0.), px(y)), point(px(100.), px(y))),
+            )
+        };
+        let curves = [cable(0, 20.), cable(1, 32.)];
+        let hit = |y| cable_at(&curves, point(px(50.), px(y)));
+        assert_eq!(hit(12.), Some(0));
+        assert_eq!(hit(25.), Some(0));
+        assert_eq!(hit(27.), Some(1));
+        assert_eq!(hit(44.), None);
     }
 }
