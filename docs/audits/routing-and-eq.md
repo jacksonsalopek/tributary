@@ -57,6 +57,8 @@ Application capture tests recorded a peak of 0.2500 in the virtual input and 0.0
 
 With S/PDIF as both the system output and the monitor, the editor was exercised through all four combinations of **Mute direct playback** and the monitor switch. The test used a 0.18 left / 0.09 right peak signal. With direct playback muted and the monitor off, S/PDIF measured silence while the virtual output delivered 0.18 / 0.09. Enabling the monitor delivered that same signal to S/PDIF. With both paths audible, their aligned copies summed to 0.36 / 0.18 in this fixture. Disabling the monitor returned the physical output to a single copy. No application was recording the virtual device during these checks. [Running editor with local playback muted](../screenshots/direct-playback-muted.png)
 
+Removing Tributary’s temporary mute sink while WirePlumber was still moving the stream sent the media player a pause command. The daemon now waits for target restoration and link removal. A test media player stayed in playback through repeated toggles and received a pause when its simulated hardware output was unplugged. With two browser streams on the same S/PDIF output, continuous PCM captured across the switch had audio in each 50 ms measurement window.
+
 ## December 13 follow-up
 
 | Area | Change | Acceptance check |
