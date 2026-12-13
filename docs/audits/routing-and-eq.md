@@ -38,6 +38,21 @@ The EQ reference includes basic tone controls, a ten-band equalizer, parametric 
 
 The editor uses switches for enable states and icon buttons for route actions. Stereo jacks display **L** and **R** in both views, including when opening older devices. The labels follow the port order reported by PipeWire. Custom names stay editable. A filled jack marks a connection, and hovering a cable highlights the wire a drag will move. Interactive checks covered connect, move, disconnect, Undo, and cancelled or duplicate drops on a private PipeWire graph. [OLED routing](../screenshots/oled-routing.png) · [Channel wiring](../screenshots/oled-wiring.png) · [Compact editor](../screenshots/oled-compact.png)
 
+## Meter latency and capture verification
+
+The same five-second modulated source and 359.979 Hz Hyprland display were used for each presentation test. Frame times come from compositor presentation feedback for the visible source meter.
+
+| Measurement | Original editor | Updated, 256 frames at 48 kHz | Updated, 1,024 frames at 48 kHz |
+| --- | ---: | ---: | ---: |
+| Presented meter frames/s | 12.2 | 360.0 | 334.8 |
+| 95th-percentile frame interval | 86.12 ms | 2.78 ms | 5.56 ms |
+
+Both updated runs recorded zero meter paints during two seconds of settled silence. At 256 frames the editor received 600 VU publications in five seconds. At 1,024 frames the audio block spans 21.33 ms, so the editor interpolates between measurements on the display clock. [Running editor](../screenshots/active-channel-meters.png) · [Animation sampled at 24 FPS](../screenshots/meter-motion.gif)
+
+Over two seconds on a 256-frame graph, a persistent SDK fast-meter reader measured 376 distinct audio blocks. Its local D-Bus round trip measured 0.36 ms at p95 alone and 0.37 ms with concurrent spectrum requests. Each 1,024-sample FFT request took about 21 ms at the median. These measurements exclude physical input and output latency.
+
+Application capture tests recorded a peak of 0.2500 in the virtual input and 0.0000 on the direct speaker route while capture mute was active. The selected output returned to 0.2500 after the last consumer disconnected. The suite covers explicit output targets, nested devices, monitor-only capture and simultaneous recorders. Locked playback can remain audible and surfaces a route warning. The running editor also passed gain-reset checks for Pass-Thru, hardware sources and monitors.
+
 ## December 13 follow-up
 
 | Area | Change | Acceptance check |
