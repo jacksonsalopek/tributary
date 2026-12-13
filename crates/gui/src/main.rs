@@ -687,8 +687,37 @@ fn channel_row() -> gpui::Div {
     row().flex_shrink_0().h(px(32.)).gap_1()
 }
 
+const CHANNEL_FONT_SIZE: gpui::Pixels = px(13.);
+
+fn channel_labels(
+    names: &[String],
+    first_channel: usize,
+    window: &Window,
+) -> (Vec<String>, gpui::Pixels) {
+    let labels: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| channel_label(first_channel + index, name))
+        .collect();
+    let mut style = window.text_style();
+    style.font_weight = gpui::FontWeight::MEDIUM;
+    let width = labels
+        .iter()
+        .map(|label| {
+            let line = label.lines().next().unwrap_or_default();
+            window
+                .text_system()
+                .layout_line(line, CHANNEL_FONT_SIZE, &[style.to_run(line.len())], None)
+                .width
+        })
+        .fold(px(0.), gpui::Pixels::max);
+    // The editable name needs its two borders and horizontal padding.
+    (labels, (width.ceil() + px(6.)).clamp(px(24.), px(180.)))
+}
+
 fn channel_readout(
-    label: impl IntoElement,
+    label: impl IntoElement + gpui::Styled,
+    label_width: gpui::Pixels,
     levels: &[f32],
     channel: usize,
     mirrored: bool,
@@ -715,15 +744,21 @@ fn channel_readout(
         },
     )
     .h(px(7.))
-    .w(px(86.))
-    .min_w(px(12.))
-    .max_w(gpui::relative(0.54));
+    .flex_1()
+    .min_w_0();
     row()
         .flex_1()
         .min_w_0()
         .gap_2()
+        .text_size(CHANNEL_FONT_SIZE)
+        .font_weight(gpui::FontWeight::MEDIUM)
         .when(mirrored, |r| r.flex_row_reverse())
-        .child(label)
+        .child(
+            label
+                .w(label_width)
+                .max_w(gpui::relative(0.5))
+                .flex_shrink_0(),
+        )
         .child(track)
 }
 
@@ -862,7 +897,7 @@ impl gpui::Render for View {
                 body.child(self.sidebar(narrow, !client_decorations, cx))
             })
             .when(!narrow || self.narrow_editor, |body| {
-                body.child(self.workspace(narrow, stacked, cx))
+                body.child(self.workspace(narrow, stacked, window, cx))
             });
         column()
             .gap_0()
@@ -936,7 +971,7 @@ impl gpui::Render for View {
                         .py_2(),
                 )
             })
-            .when(dialog_open, |root| root.child(self.dialog(cx)))
+            .when(dialog_open, |root| root.child(self.dialog(window, cx)))
             .when(self.cable_drag.as_ref().is_some_and(wiring::CableDrag::moving_wire), |root| {
                 root.child(wiring::disconnect_target(cx))
             })
@@ -1155,7 +1190,13 @@ impl View {
             )
     }
 
-    fn workspace(&self, narrow: bool, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn workspace(
+        &self,
+        narrow: bool,
+        stacked: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let selected = self.selected().zip(self.snapshot.as_ref());
         column()
             .id("workspace")
@@ -1167,7 +1208,7 @@ impl View {
                 editor
                     .child(self.device_header(device, narrow, cx))
                     .child(div().p(if narrow { px(14.) } else { px(22.) }).child(
-                        self.device_editor(device, &snapshot.config, stacked, cx)
+                        self.device_editor(device, &snapshot.config, stacked, window, cx)
                     ))
             })
             .when(selected.is_none(), |editor| {
@@ -1262,6 +1303,7 @@ impl View {
         device: &Device,
         config: &Config,
         narrow: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let add_pair = device.id.clone();
@@ -1274,6 +1316,7 @@ impl View {
                 Route::source(source, device, config, &self.status),
                 &layout,
                 narrow,
+                window,
                 cx,
             )
         });
@@ -1283,6 +1326,7 @@ impl View {
                 Route::monitor(monitor, device, &self.status),
                 &layout,
                 narrow,
+                window,
                 cx,
             )
         });
@@ -1292,6 +1336,7 @@ impl View {
             .enumerate()
             .map(|(pair, names)| {
                 let remove = device.id.clone();
+                let (labels, label_width) = channel_labels(names, pair * 2, window);
                 patch_node()
                     .id(("pair", pair))
                     .flex_shrink_0()
@@ -1307,11 +1352,10 @@ impl View {
                                     }
                                 }))),
                     )
-                    .children(names.iter().enumerate().map(|(index, name)| {
+                    .children(names.iter().zip(labels).enumerate().map(|(index, (name, label))| {
                         let channel = pair * 2 + index;
                         let id = device.id.clone();
                         let name = name.clone();
-                        let label = channel_label(channel, &name);
                         let rename = controls::action(("channel", channel), cx, move |view, window, cx| {
                             let id = id.clone();
                             let original_name = name.clone();
@@ -1336,8 +1380,8 @@ impl View {
                         });
                         let rename = rename
                             .h(px(28.))
-                            .flex().items_center().justify_end()
-                            .px_1()
+                            .flex().items_center()
+                            .px(px(2.))
                             .rounded_md()
                             .hover(|style| style.bg(rgb(palette().hover)))
                             .child(div().min_w_0().truncate().child(label.clone()))
@@ -1346,11 +1390,12 @@ impl View {
                             });
                         channel_row()
                             .px_1()
+                            .when(narrow, |row| row.px_3())
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Input(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
-                            .child(channel_readout(rename.flex_1().min_w_0().overflow_hidden(), metering::channels(&self.levels, &device.id), channel, false))
+                            .child(channel_readout(rename.min_w_0().overflow_hidden(), label_width, metering::channels(&self.levels, &device.id), channel, false))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Output(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
@@ -1467,6 +1512,7 @@ impl View {
         route: Route,
         layout: &wiring::Layout,
         narrow: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let key = metering::route_key(&device.id, &route.id);
@@ -1481,32 +1527,29 @@ impl View {
         } else {
             &route.inputs
         };
+        let (labels, label_width) = channel_labels(labels, 0, window);
         let ports = || {
             channel_bank("route-channels", labels.len())
                 .gap_0()
-                .px_1()
                 .bg(rgb(palette().panel))
-                .children(labels.iter().enumerate().map(|(index, label)| {
+                .children(labels.into_iter().enumerate().map(|(index, label)| {
                     let socket = if monitor {
                         wiring::Socket::Monitor(route.id.clone(), index as u8)
                     } else {
                         wiring::Socket::Source(route.id.clone(), index as u8)
                     };
-                    let label = channel_label(index, label);
                     let jack = layout.port(socket, label.clone().into(), &device.id, self, cx);
                     let name = div()
-                        .flex_1()
                         .min_w_0()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette().text))
                         .truncate()
-                        .when(!monitor, |label| label.text_right())
                         .child(label);
                     channel_row()
-                        .px_1()
+                        .px_3()
+                        .when(!narrow && !monitor, |r| r.pr_1())
+                        .when(!narrow && monitor, |r| r.pl_1())
                         .when(monitor, |r| r.flex_row_reverse())
-                        .child(channel_readout(name, levels, index, monitor))
+                        .child(channel_readout(name, label_width, levels, index, monitor))
                         .when(!narrow, |r| r.child(jack))
                 }))
         };
@@ -1617,7 +1660,11 @@ impl View {
             .when_some(route.capture_mute, |card, active| {
                 card.child(
                     row()
+                        .px_3()
+                        .py_1()
                         .justify_between()
+                        .border_t_1()
+                        .border_color(rgb(palette().control))
                         .child(subdued("Mute when capturing"))
                         .child(switch(
                             "capture-mute",
@@ -1741,7 +1788,7 @@ impl View {
         window.focus(&input.focus_handle(cx));
     }
 
-    fn dialog(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn dialog(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let dialog = self.dialog.as_ref().unwrap();
         let primary = |button: gpui::Stateful<gpui::Div>| {
             row().justify_end().pt_1().child(
@@ -1971,7 +2018,7 @@ impl View {
                 )
             }
             Dialog::Shortcuts(setup) => ("Global Shortcuts", setup.render(self, cx), 480.),
-            Dialog::Wires(editor) => ("Channel Mapping", editor.render(self, cx), 576.),
+            Dialog::Wires(editor) => ("Channel Mapping", editor.render(self, window, cx), 576.),
         };
         div()
             .absolute()
