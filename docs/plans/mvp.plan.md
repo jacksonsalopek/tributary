@@ -42,7 +42,7 @@ The daemon owns every virtual device and keeps it working whether or not a clien
 - Every new device is a stereo pass-thru device: a duplex node that appears as both an output and an input in other apps' device pickers.
 - Device inputs can be any mix of application streams, hardware inputs, pass-thru and other Tributary devices.
 - Application sources are matched by rule (`application.name`, binary name, Flatpak app ID), never by PipeWire node ID, so they reattach when an app restarts.
-- Per-source on/off, gain and mute. "Mute when capturing" for application sources, on by default: the app is unlinked from the default output only while something consumes the virtual device.
+- Per-source on/off, gain and mute. “Mute direct playback” defaults on for application sources and silences normal playback while the source is wired to an enabled virtual device. A monitor lets the user hear the mix.
 - Channel routing matrix between sources, output channels and monitors. New sources and monitors auto-map one-to-one.
 - Monitors send a device's channels to a hardware output, each with on/off, gain and mute.
 - Feedback-loop detection: refuse or warn on any route that feeds a device back into itself.
@@ -79,7 +79,7 @@ The GUI copies Loopback's model: one window, a device list, and a three-column e
 
 - (+) opens a picker with three sections: Applications, Audio Devices, Pass-Thru.
 - Applications include apps that aren't running, taken from installed .desktop entries. Their rows appear dimmed as "waiting" and attach when the app starts.
-- Row controls: on/off toggle, small peak meter, and an expandable options area with volume, mute and (apps only) "Mute when capturing".
+- Row controls: on/off toggle, small peak meter, and an expandable options area with volume, mute and (apps only) “Mute direct playback”.
 
 **Output Channels column**
 

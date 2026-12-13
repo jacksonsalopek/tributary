@@ -1634,14 +1634,14 @@ impl View {
                         .justify_between()
                         .border_t_1()
                         .border_color(rgb(palette().control))
-                        .child(subdued("Mute when capturing"))
+                        .child(subdued("Mute direct playback"))
                         .child(switch(
                             "capture-mute",
                             active,
                             if active {
-                                "Keep playback audible during capture"
+                                "Restore the app’s normal playback output"
                             } else {
-                                "Mute playback during capture"
+                                "Hear this app only through enabled monitors while its source is connected"
                             },
                             self.show_workspace_hints(),
                             cx,
