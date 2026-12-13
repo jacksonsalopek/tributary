@@ -30,22 +30,6 @@ impl CableDrag {
     }
 }
 
-struct PortTip(SharedString);
-
-impl gpui::Render for PortTip {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-        column()
-            .rounded_md()
-            .bg(rgb(palette().control))
-            .p_2()
-            .gap_0()
-            .child(self.0.clone())
-            .child(subdued(
-                "Drag between ports to connect. Drag a cable to move or disconnect.",
-            ))
-    }
-}
-
 #[derive(Default)]
 pub struct Layout {
     ports: Rc<RefCell<HashMap<Socket, Hitbox>>>,
@@ -88,7 +72,12 @@ impl Layout {
             .hover(|s| s.bg(rgb(palette().selected)))
             .when(
                 self.modal == view.dialog.is_some() && view.cable_drag.is_none(),
-                |port| port.tooltip(move |_, cx| cx.new(|_| PortTip(label.clone())).into()),
+                |port| {
+                    port.tooltip(super::controls::tooltip(
+                        label,
+                        Some("Drag between ports to connect. Drag a cable to move or disconnect."),
+                    ))
+                },
             )
             .relative()
             .child(

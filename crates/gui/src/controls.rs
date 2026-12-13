@@ -39,12 +39,17 @@ pub mod icons {
     pub const WIRING: &str = "wiring.svg";
 }
 
-struct Tip(SharedString);
+struct Tip {
+    title: SharedString,
+    detail: Option<&'static str>,
+}
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .max_w(px(320.))
+            .flex()
+            .flex_col()
+            .max_w(px(300.))
             .px_2()
             .py_1()
             .bg(rgb(palette().card))
@@ -53,15 +58,31 @@ impl gpui::Render for Tip {
             .border_color(rgb(palette().border))
             .text_color(rgb(palette().text))
             .text_xs()
-            .child(self.0.clone())
+            .child(self.title.clone())
+            .when_some(self.detail, |tip, detail| {
+                tip.child(div().text_color(rgb(palette().muted)).child(detail))
+            })
     }
 }
 
 pub fn hint(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+    tooltip(text, None)
+}
+
+pub fn tooltip(
+    title: impl Into<SharedString>,
+    detail: Option<&'static str>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let title = title.into();
+    move |_, cx| {
+        cx.new(|_| Tip {
+            title: title.clone(),
+            detail,
+        })
+        .into()
+    }
 }
 
 pub fn action(
