@@ -680,6 +680,8 @@ fn subdued(label: impl Into<gpui::SharedString>) -> gpui::Div {
     div().text_color(rgb(palette().muted)).child(label.into())
 }
 
+const INACTIVE_ROUTE_OPACITY: f32 = 0.70;
+
 fn patch_node() -> gpui::Div {
     column()
         .gap_0()
@@ -734,12 +736,24 @@ fn device_active(levels: &VuLevels, device: &str) -> bool {
 }
 
 impl View {
-    fn meter_track(&self, key: &str, channel: usize, modal: bool) -> impl IntoElement + use<> {
-        let amplitude = metering::channels(&self.levels, key)
-            .get(channel)
-            .copied()
-            .unwrap_or_default();
-        let live = self.dialog.is_some() == modal;
+    fn meter_track(
+        &self,
+        key: &str,
+        channel: usize,
+        enabled: bool,
+        live: bool,
+    ) -> impl IntoElement + use<> {
+        // Paint inactive tracks within their card so they inherit its opacity.
+        // The live meter layer paints above the editor and may still have an old sample.
+        let amplitude = if enabled {
+            metering::channels(&self.levels, key)
+                .get(channel)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            0.
+        };
+        let live = live && enabled;
         self.meter_tracks.anchor(key, channel, amplitude, live)
     }
 }
@@ -1425,6 +1439,7 @@ impl View {
                 // Allow for the rename button’s border and padding and keep short names clickable.
                 let label_width = (label_width + px(6.)).max(px(24.));
                 patch_node()
+                    .when(!device.enabled, |card| card.opacity(INACTIVE_ROUTE_OPACITY))
                     .id(("pair", pair))
                     .flex_shrink_0()
                     .child(
@@ -1482,7 +1497,7 @@ impl View {
                                 wiring::Socket::Input(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
-                            .child(channel_readout(rename.min_w_0().overflow_hidden(), label_width, self.meter_track(&device.id, channel, false), false))
+                            .child(channel_readout(rename.min_w_0().overflow_hidden(), label_width, self.meter_track(&device.id, channel, device.enabled, self.dialog.is_none()), false))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Output(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
@@ -1603,6 +1618,7 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let key = metering::route_key(&device.id, &route.id);
+        let enabled = route.enabled(device);
         let monitor = route.monitor.is_some();
         let controls = self.route_controls(device, &route, cx);
         let labels = if monitor {
@@ -1636,7 +1652,7 @@ impl View {
                         .child(channel_readout(
                             name,
                             label_width,
-                            self.meter_track(&key, index, false),
+                            self.meter_track(&key, index, enabled, self.dialog.is_none()),
                             monitor,
                         ))
                         .when(!narrow, |r| r.child(jack))
@@ -1644,6 +1660,7 @@ impl View {
         };
         let capture = (device.id.clone(), route.id.clone());
         patch_node()
+            .when(!enabled, |card| card.opacity(INACTIVE_ROUTE_OPACITY))
             .id(gpui::SharedString::from(route.id.clone()))
             .child(self.route_header(device, &route, cx))
             .when(route.source_waiting, |card| {
@@ -1725,13 +1742,13 @@ impl View {
                     .flex_1()
                     .min_w_0()
                     .child(if let Some(app) = &route.app {
-                        app.icon(enabled).into_any_element()
+                        app.icon(route.enabled(device)).into_any_element()
                     } else {
                         glyph(route.icon)
                             .size(px(20.))
                             .text_color(rgb(match route.monitor {
                                 Some(state) => state.color(),
-                                None if enabled => palette().accent,
+                                None if route.enabled(device) => palette().accent,
                                 None => palette().muted,
                             }))
                             .into_any_element()
@@ -2113,6 +2130,10 @@ struct Route {
 }
 
 impl Route {
+    fn enabled(&self, device: &Device) -> bool {
+        device.enabled && self.controls.enabled
+    }
+
     fn source(source: &Source, device: &Device, config: &Config, status: &Status) -> Self {
         let wired = source
             .wires

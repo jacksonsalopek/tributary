@@ -761,19 +761,15 @@ impl Editor {
         };
         let route_key = tributary_sdk::metering::route_key(&device.id, &route.id);
         let group = |left: bool| {
-            let key = if left == self.monitor {
-                &device.id
+            let (key, title, enabled) = if left == self.monitor {
+                (&device.id, &device.name, device.enabled)
             } else {
-                &route_key
+                (&route_key, &route.name, route.enabled(device))
             };
             let names = if left { &route.inputs } else { &route.outputs };
             let (labels, label_width) = super::channel_labels(names, 0, window);
-            let title = if left == self.monitor {
-                device.name.clone()
-            } else {
-                route.name.clone()
-            };
             column()
+                .when(!enabled, |bank| bank.opacity(super::INACTIVE_ROUTE_OPACITY))
                 .flex_1()
                 .gap_0()
                 .bg(rgb(palette().card))
@@ -789,7 +785,7 @@ impl Editor {
                         .border_b_1()
                         .border_color(rgb(palette().border))
                         .when(view.cable_drag.is_none(), |title_row| {
-                            title_row.tooltip(super::hint(title))
+                            title_row.tooltip(super::hint(title.clone()))
                         }),
                 )
                 .child(
@@ -820,7 +816,7 @@ impl Editor {
                                         .when(left && !self.monitor, |name| name.text_right())
                                         .child(label),
                                     label_width,
-                                    view.meter_track(key, usize::from(index), true),
+                                    view.meter_track(key, usize::from(index), enabled, true),
                                     !left && self.monitor,
                                 ))
                                 .child(jack)

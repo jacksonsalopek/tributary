@@ -78,7 +78,7 @@ impl RenderOnce for ApplicationIcon {
             .child(match artwork {
                 Some(image) => img(image)
                     .size_full()
-                    .when(!self.enabled, |i| i.opacity(0.5))
+                    .grayscale(!self.enabled)
                     .into_any_element(),
                 None => glyph(icons::APP)
                     .size_full()
