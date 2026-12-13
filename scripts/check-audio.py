@@ -386,6 +386,17 @@ def check_channel_levels(output):
                 time.sleep(.06)
             raise AssertionError(f"{label}: expected {expected}, got {actual}")
 
+        def expect_monitor_connected(expected):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status = json.loads(call("status"))
+                present = any(e["kind"] == "output" and e["node"] == output for e in status["endpoints"])
+                connected = f"{device}/{monitor}" in status["live_routes"]
+                if present and connected == expected:
+                    return
+                time.sleep(.06)
+            raise AssertionError(f"Monitor connection: expected {expected}, status={status}")
+
         # Two opposite-polarity channels share a frequency. When summed onto a
         # single monitor jack their waveform cancels partially, producing 0.18.
         cycle = [math.sin(i * math.tau / 48) for i in range(48)]
@@ -413,6 +424,13 @@ def check_channel_levels(output):
                     expect_levels("VU on muted monitor", (.09,.18), (.18,.09), (0.,0.))
                 finally:
                     player.terminate()
+        expect_monitor_connected(True)
+        call("wire", device, monitor, "remove", "1", "1")
+        call("wire", device, monitor, "remove", "2", "1")
+        expect_monitor_connected(False)
+        call("wire", device, monitor, "add", "1", "1")
+        expect_monitor_connected(True)
+        print("Monitor status followed its physical links through silence, unpatch and rewire")
     finally:
         call("delete", device)
 
