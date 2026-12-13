@@ -5,6 +5,7 @@ mod meter_motion;
 mod portal;
 mod service;
 mod shortcuts;
+mod sidebar;
 mod theme;
 mod volume;
 mod wiring;
@@ -136,6 +137,7 @@ struct View {
     notice: Option<Notice>,
     cable_drag: Option<wiring::CableDrag>,
     volume_drag: Option<volume::Drag>,
+    sidebar: sidebar::Sidebar,
     narrow_editor: bool,
     shortcut_setup_pending: bool,
     focus: gpui::FocusHandle,
@@ -155,7 +157,8 @@ impl View {
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             view.shortcut_window_activation(window.is_window_active(), cx);
-            if !window.is_window_active() && view.cancel_volume() {
+            if !window.is_window_active() && (view.sidebar.cancel_resize() || view.cancel_volume())
+            {
                 cx.notify();
             }
         })
@@ -200,6 +203,7 @@ impl View {
             notice: None,
             cable_drag: None,
             volume_drag: None,
+            sidebar: sidebar::Sidebar::new(cx),
             narrow_editor: false,
             shortcut_setup_pending: false,
             focus: cx.focus_handle(),
@@ -913,8 +917,12 @@ impl gpui::Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.meter_tracks.begin_layout();
         let width = window.viewport_size().width;
-        let narrow = width < px(820.);
-        let editor_width = if narrow { width } else { width - px(240.) };
+        let narrow = sidebar::compact(width);
+        if narrow {
+            self.sidebar.cancel_resize();
+        }
+        let sidebar_width = self.sidebar.visible_width(width);
+        let editor_width = if narrow { width } else { width - sidebar_width };
         let stacked = editor_width < px(840.);
         let dialog_open = self.dialog.is_some();
         if stacked && !dialog_open {
@@ -927,14 +935,23 @@ impl gpui::Render for View {
         let resize_grip = matches!(window.window_decorations(), gpui::Decorations::Client { tiling } if !tiling.is_tiled())
             && !window.is_maximized();
         let workspace = row()
+            .relative()
             .size_full()
             .gap_0()
             .items_start()
-            .when(!narrow || !self.narrow_editor, |body| {
-                body.child(self.sidebar(narrow, !client_decorations, cx))
-            })
+            .when(
+                if narrow {
+                    !self.narrow_editor
+                } else {
+                    !self.sidebar.collapsed
+                },
+                |body| body.child(self.sidebar(narrow, sidebar_width, !client_decorations, cx)),
+            )
             .when(!narrow || self.narrow_editor, |body| {
                 body.child(self.workspace(narrow, stacked, window, cx))
+            })
+            .when(!narrow && !self.sidebar.collapsed && !dialog_open, |body| {
+                body.child(self.sidebar_divider(sidebar_width, cx))
             });
         column()
             .gap_0()
@@ -944,6 +961,9 @@ impl gpui::Render for View {
             .text_color(rgb(palette().text))
             .text_sm()
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(Self::move_sidebar))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
             .on_mouse_move(cx.listener(Self::move_volume))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_volume))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_volume))
@@ -971,7 +991,12 @@ impl gpui::Render for View {
                         }
                         cx.stop_propagation();
                     }
-                    "escape" if view.cancel_volume() => {
+                    "b" if event.keystroke.modifiers.control && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.platform && view.dialog.is_none() && view.volume_drag.is_none() => {
+                        view.toggle_sidebar(window);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "escape" if view.sidebar.cancel_resize() || view.cancel_volume() => {
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -993,6 +1018,7 @@ impl gpui::Render for View {
             }))
             .when(client_decorations, |root| root.child(titlebar(window, self.show_workspace_hints(), cx)))
             .child(div().flex_1().min_h_0().child(workspace))
+            .when(self.sidebar.resizing(), |root| root.child(div().absolute().inset_0().cursor(gpui::CursorStyle::ResizeLeftRight)))
             .when(resize_grip && !dialog_open, |root| {
                 root.child(div().absolute().bottom_0().right_0().size(px(13.))
                     .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
@@ -1028,7 +1054,10 @@ impl gpui::Render for View {
 impl View {
     fn show_workspace_hints(&self) -> bool {
         // GPUI can keep an already-visible tooltip over an occluding element.
-        self.dialog.is_none() && self.cable_drag.is_none() && self.volume_drag.is_none()
+        self.dialog.is_none()
+            && self.cable_drag.is_none()
+            && self.volume_drag.is_none()
+            && !self.sidebar.resizing()
     }
 
     fn connection_status(&self) -> gpui::Div {
@@ -1053,7 +1082,13 @@ impl View {
             .child(subdued(status.to_owned()).text_xs())
     }
 
-    fn sidebar(&self, narrow: bool, show_brand: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn sidebar(
+        &self,
+        narrow: bool,
+        width: gpui::Pixels,
+        show_brand: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let devices = self
             .snapshot
             .iter()
@@ -1136,7 +1171,7 @@ impl View {
             .border_r_1()
             .border_color(rgb(palette().border))
             .when(narrow, |sidebar| sidebar.w_full())
-            .when(!narrow, |sidebar| sidebar.w(px(240.)))
+            .when(!narrow, |sidebar| sidebar.w(width))
             .when(show_brand, |sidebar| {
                 sidebar.child(
                     row()
@@ -1149,7 +1184,8 @@ impl View {
                                 .size(px(25.))
                                 .text_color(rgb(palette().accent_text)),
                         )
-                        .child(heading("Tributary").text_lg()),
+                        .child(heading("Tributary").flex_1().text_lg())
+                        .child(self.sidebar_toggle(true, narrow, cx)),
                 )
             })
             .child(
@@ -1162,9 +1198,13 @@ impl View {
                     .justify_between()
                     .child(
                         subdued("Virtual Devices")
+                            .flex_1()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM),
                     )
+                    .when(!show_brand, |bar| {
+                        bar.child(self.sidebar_toggle(true, narrow, cx))
+                    })
                     .when(self.snapshot.is_some(), |bar| {
                         bar.child(icon_button(
                             "add-device",
@@ -1244,6 +1284,7 @@ impl View {
         let selected = self.selected().zip(self.snapshot.as_ref());
         column()
             .id("workspace")
+            .min_w_0()
             .flex_1()
             .h_full()
             .gap_0()
@@ -1257,8 +1298,8 @@ impl View {
             })
             .when(selected.is_none(), |editor| {
                 editor
-                    .when(narrow, |editor| editor.child(row().justify_between().px_3().py_2()
-                        .child(self.back_to_devices(cx)).child(self.connection_status())))
+                    .when(narrow || self.sidebar.collapsed, |editor| editor.child(row().justify_between().px_3().py_2()
+                        .child(self.sidebar_toggle(false, narrow, cx)).child(self.connection_status())))
                     .when(self.snapshot.is_some(), |editor| editor.child(
                         column().p_5().gap_2().items_start()
                             .child(heading("Create a virtual device").text_xl())
@@ -1266,17 +1307,6 @@ impl View {
                             .child(button("create-device", "Create device", cx, |view, window, cx| view.name_dialog(None, window, cx)).mt_2())
                     ))
             })
-    }
-
-    fn back_to_devices(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
-        icon_button(
-            "back",
-            icons::BACK,
-            "Back to devices",
-            self.show_workspace_hints(),
-            cx,
-            |view, _, _| view.narrow_editor = false,
-        )
     }
 
     fn device_header(&self, device: &Device, narrow: bool, cx: &Context<Self>) -> gpui::Div {
@@ -1292,7 +1322,9 @@ impl View {
             .child(
                 row()
                     .gap_2()
-                    .when(narrow, |header| header.child(self.back_to_devices(cx)))
+                    .when(narrow || self.sidebar.collapsed, |header| {
+                        header.child(self.sidebar_toggle(false, narrow, cx))
+                    })
                     .child(
                         heading(device.name.clone())
                             .flex_1()
@@ -1332,7 +1364,9 @@ impl View {
             .child(
                 row()
                     .gap_3()
-                    .when(narrow, |meta| meta.pl(px(38.)).flex_wrap())
+                    .when(narrow || self.sidebar.collapsed, |meta| {
+                        meta.pl(px(38.)).flex_wrap()
+                    })
                     .child(
                         subdued(format!("{} output channels", device.channels.len()))
                             .text_xs()
