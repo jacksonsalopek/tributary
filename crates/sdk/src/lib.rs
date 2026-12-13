@@ -92,6 +92,7 @@ pub trait Router {
     fn vu_changed(&self, rate: u8, frame: &str) -> zbus::Result<()>;
     fn configure_shortcuts(&self) -> zbus::Result<()>;
     fn shortcut_settings(&self) -> zbus::Result<String>;
+    fn assign_shortcuts(&self) -> zbus::Result<()>;
     fn set_shortcut(&self, action: &str, chord: &str) -> zbus::Result<()>;
     fn subscribe_peaks(&self, rate: u8) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -146,6 +147,11 @@ impl Client {
         Ok(serde_json::from_str(
             &RouterProxy::new(&self.connection)?.shortcut_settings()?,
         )?)
+    }
+
+    /// Fill unassigned actions with available shortcuts after an explicit user request.
+    pub fn assign_shortcuts(&self) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.assign_shortcuts()?)
     }
 
     /// Assign a desktop shortcut, or pass an empty chord to remove the assignment.

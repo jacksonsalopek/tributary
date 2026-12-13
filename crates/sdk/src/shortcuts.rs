@@ -80,6 +80,43 @@ impl ShortcutChord {
     }
 }
 
+/// Candidate keys for an explicit automatic assignment. The desktop backend checks each
+/// combination against the live compositor before registering it.
+pub fn suggested_chords() -> impl Iterator<Item = ShortcutChord> {
+    [false, true].into_iter().flat_map(|with_ctrl| {
+        (1..=12)
+            .map(|n| format!("F{n}"))
+            .chain(('a'..='z').map(|key| key.to_string()))
+            .chain(('0'..='9').map(|key| key.to_string()))
+            .map(move |key| ShortcutChord {
+                ctrl: with_ctrl,
+                alt: true,
+                shift: false,
+                super_key: true,
+                key,
+            })
+    })
+}
+
+impl ShortcutChord {
+    /// XDG shortcuts use the XKB modifier names and the case-sensitive keysym.
+    pub fn portal_trigger(&self) -> String {
+        let mut keys = Vec::with_capacity(5);
+        for (set, modifier) in [
+            (self.ctrl, "CTRL"),
+            (self.alt, "ALT"),
+            (self.shift, "SHIFT"),
+            (self.super_key, "LOGO"),
+        ] {
+            if set {
+                keys.push(modifier);
+            }
+        }
+        keys.push(&self.key);
+        keys.join("+")
+    }
+}
+
 impl FromStr for ShortcutChord {
     type Err = anyhow::Error;
 
@@ -229,6 +266,18 @@ mod tests {
         ] {
             assert!(key.parse::<ShortcutChord>().is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn automatic_candidates_are_unique_and_have_portal_triggers() {
+        let chords: Vec<_> = suggested_chords().collect();
+        let mut allocated = std::collections::BTreeSet::new();
+        for chord in &chords {
+            assert!(allocated.insert(chord.to_string()));
+            assert_eq!(&chord.to_string().parse::<ShortcutChord>().unwrap(), chord);
+        }
+        assert_eq!(chords[0].portal_trigger(), "ALT+LOGO+F1");
+        assert_eq!(chords[12].portal_trigger(), "ALT+LOGO+a");
     }
 
     #[test]
