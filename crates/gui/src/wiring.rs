@@ -530,14 +530,11 @@ impl Editor {
         };
         let route_key = tributary_sdk::metering::route_key(&device.id, &route.id);
         let group = |left: bool| {
-            let levels = tributary_sdk::metering::channels(
-                &view.levels,
-                if left == self.monitor {
-                    &device.id
-                } else {
-                    &route_key
-                },
-            );
+            let key = if left == self.monitor {
+                &device.id
+            } else {
+                &route_key
+            };
             let names = if left { &route.inputs } else { &route.outputs };
             let (labels, label_width) = super::channel_labels(names, 0, window);
             let title = if left == self.monitor {
@@ -592,8 +589,7 @@ impl Editor {
                                         .when(left && !self.monitor, |name| name.text_right())
                                         .child(label),
                                     label_width,
-                                    levels,
-                                    usize::from(index),
+                                    view.meter_track(key, usize::from(index), true),
                                     !left && self.monitor,
                                 ))
                                 .child(jack)

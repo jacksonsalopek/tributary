@@ -1,5 +1,7 @@
 mod controls;
 mod input;
+mod meter_layer;
+mod meter_motion;
 mod portal;
 mod service;
 mod shortcuts;
@@ -15,6 +17,7 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 use input::TextInput;
+use meter_layer::{MeterLayer, MeterTracks, WindowRoot};
 use std::{
     rc::Rc,
     time::{Duration, Instant},
@@ -63,7 +66,11 @@ fn main() {
                     window.set_window_title("Tributary");
                     let view = cx.new(|cx| View::new(window, cx));
                     window.focus(&view.read(cx).focus);
-                    view
+                    let meters = view.read(cx).meter_layer.clone();
+                    cx.new(|_| WindowRoot {
+                        editor: view,
+                        meters,
+                    })
                 },
             )
             .expect("open Tributary window");
@@ -123,6 +130,8 @@ struct View {
     selected: Option<String>,
     status: Status,
     levels: VuLevels,
+    meter_tracks: MeterTracks,
+    meter_layer: Entity<MeterLayer>,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     cable_drag: Option<wiring::CableDrag>,
@@ -158,7 +167,7 @@ impl View {
             while let Ok(update) = receiver.recv().await {
                 if view
                     .update(cx, |this, cx| {
-                        let changed = this.apply_update(update);
+                        let changed = this.apply_update(update, cx);
                         let expired = this
                             .notice
                             .as_ref()
@@ -177,12 +186,16 @@ impl View {
             }
         })
         .detach();
+        let meter_tracks = MeterTracks::default();
+        let meter_layer = cx.new(|_| MeterLayer(meter_tracks.clone()));
         Self {
             client: None,
             snapshot: None,
             selected: None,
             status: Status::default(),
             levels: VuLevels::new(),
+            meter_tracks,
+            meter_layer,
             dialog: None,
             notice: None,
             cable_drag: None,
@@ -194,7 +207,7 @@ impl View {
         }
     }
 
-    fn apply_update(&mut self, update: service::Update) -> bool {
+    fn apply_update(&mut self, update: service::Update, cx: &mut Context<Self>) -> bool {
         match update {
             service::Update::Configuration(snapshot) => {
                 // A signal can have been read before a more recent local write.
@@ -232,9 +245,17 @@ impl View {
                 changed
             }
             service::Update::Levels(levels) => {
-                let changed = self.levels != levels;
+                if self.meter_tracks.update_levels(&levels) {
+                    self.meter_layer.update(cx, |_, cx| cx.notify());
+                }
+                let activity_changed = self.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.config.devices.iter().any(|device| {
+                        device_active(&self.levels, &device.id)
+                            != device_active(&levels, &device.id)
+                    })
+                });
                 self.levels = levels;
-                changed
+                activity_changed || self.cable_drag.is_some()
             }
             service::Update::Disconnected => {
                 let changed = self.snapshot.take().is_some()
@@ -735,37 +756,29 @@ fn channel_labels(
     (labels, width.ceil().min(px(180.)))
 }
 
+fn device_active(levels: &VuLevels, device: &str) -> bool {
+    metering::channels(levels, device)
+        .iter()
+        .any(|level| *level > 0.002)
+}
+
+impl View {
+    fn meter_track(&self, key: &str, channel: usize, modal: bool) -> impl IntoElement + use<> {
+        let amplitude = metering::channels(&self.levels, key)
+            .get(channel)
+            .copied()
+            .unwrap_or_default();
+        let live = self.dialog.is_some() == modal && self.cable_drag.is_none();
+        self.meter_tracks.anchor(key, channel, amplitude, live)
+    }
+}
+
 fn channel_readout(
     label: impl IntoElement + gpui::Styled,
     label_width: gpui::Pixels,
-    levels: &[f32],
-    channel: usize,
+    track: impl IntoElement,
     mirrored: bool,
 ) -> gpui::Div {
-    let vu = metering::volume_units(levels.get(channel).copied().unwrap_or_default());
-    // -42 to +18 VU corresponds to -60 to 0 dBFS. The hairline marks nominal level (0 VU).
-    let fraction = ((vu + 42.) / 60.).clamp(0., 1.);
-    let track = gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            window.paint_quad(gpui::fill(bounds, rgb(palette().control)).corner_radii(px(2.)));
-            if fraction > 0. {
-                let bar = Bounds::new(
-                    bounds.origin,
-                    size(bounds.size.width * fraction, bounds.size.height),
-                );
-                window.paint_quad(gpui::fill(bar, rgb(palette().accent)).corner_radii(px(2.)));
-            }
-            let nominal = gpui::point(bounds.left() + bounds.size.width * 0.7, bounds.top());
-            window.paint_quad(gpui::fill(
-                Bounds::new(nominal, size(px(1.), bounds.size.height)),
-                rgb(palette().muted),
-            ));
-        },
-    )
-    .h(px(7.))
-    .flex_1()
-    .min_w_0();
     row()
         .flex_1()
         .min_w_0()
@@ -895,6 +908,7 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
 
 impl gpui::Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.meter_tracks.begin_layout();
         let width = window.viewport_size().width;
         let narrow = width < px(820.);
         let editor_width = if narrow { width } else { width - px(240.) };
@@ -986,7 +1000,7 @@ impl gpui::Render for View {
             })
             .when_some(self.notice.as_ref().filter(|_| !dialog_open), |root, notice| {
                 root.child(
-                    notice_row(notice, cx)
+                    gpui::deferred(notice_row(notice, cx)
                         .absolute()
                         .bottom_4()
                         .right_4()
@@ -998,7 +1012,7 @@ impl gpui::Render for View {
                         .border_color(rgb(palette().border))
                         .bg(rgb(palette().card))
                         .px_3()
-                        .py_2(),
+                        .py_2()),
                 )
             })
             .when(dialog_open, |root| root.child(self.dialog(window, cx)))
@@ -1045,10 +1059,7 @@ impl View {
                 let selected = Some(&device.id) == self.selected.as_ref();
                 let select_id = device.id.clone();
                 let toggle_id = device.id.clone();
-                let level = metering::channels(&self.levels, &device.id)
-                    .iter()
-                    .copied()
-                    .fold(0., f32::max);
+                let active = device_active(&self.levels, &device.id);
                 row()
                     .id(gpui::SharedString::from(device.id.clone()))
                     .h(px(44.))
@@ -1073,7 +1084,7 @@ impl View {
                         .items_center()
                         .gap(px(11.))
                         .px_3()
-                        .child(glyph("device.svg").text_color(rgb(if level > 0.002 {
+                        .child(glyph("device.svg").text_color(rgb(if active {
                             palette().accent
                         } else {
                             palette().muted
@@ -1427,7 +1438,7 @@ impl View {
                                 wiring::Socket::Input(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
-                            .child(channel_readout(rename.min_w_0().overflow_hidden(), label_width, metering::channels(&self.levels, &device.id), channel, false))
+                            .child(channel_readout(rename.min_w_0().overflow_hidden(), label_width, self.meter_track(&device.id, channel, false), false))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Output(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
@@ -1548,7 +1559,6 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let key = metering::route_key(&device.id, &route.id);
-        let levels = metering::channels(&self.levels, &key);
         let monitor = route.monitor;
         let controls = self.route_controls(device, &route, cx);
         let labels = if monitor {
@@ -1579,7 +1589,12 @@ impl View {
                         .when(!narrow && !monitor, |r| r.pr_1())
                         .when(!narrow && monitor, |r| r.pl_1())
                         .when(monitor, |r| r.flex_row_reverse())
-                        .child(channel_readout(name, label_width, levels, index, monitor))
+                        .child(channel_readout(
+                            name,
+                            label_width,
+                            self.meter_track(&key, index, false),
+                            monitor,
+                        ))
                         .when(!narrow, |r| r.child(jack))
                 }))
         };
