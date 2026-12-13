@@ -204,14 +204,18 @@ impl Graph {
                     "Stream/Output/Audio" => (EndpointKind::Application, "out"),
                     _ => return None,
                 };
+                let app_name = if kind == EndpointKind::Application {
+                    self.application(props, AppProperty::Name)
+                } else {
+                    prop(props, "application.name")
+                };
                 let name = [
-                    "application.name",
-                    "node.description",
-                    "node.nick",
-                    "node.name",
+                    app_name,
+                    prop(props, "node.description"),
+                    prop(props, "node.nick"),
+                    node,
                 ]
                 .into_iter()
-                .map(|key| prop(props, key))
                 .find(|value| !value.is_empty())?;
                 let (property, value) =
                     [AppProperty::Flatpak, AppProperty::Binary, AppProperty::Name]
@@ -1130,6 +1134,38 @@ mod tests {
         assert!(would_cycle(4, 4, &edges));
         assert!(!would_cycle(5, 1, &edges));
         assert!(!would_cycle(1, 4, &edges));
+    }
+
+    #[test]
+    fn stream_and_client_metadata_identify_application_artwork() {
+        let mut graph = Graph::default();
+        graph.nodes.insert(
+            10,
+            Properties::from([
+                ("media.class".into(), "Stream/Output/Audio".into()),
+                ("node.name".into(), "output-stream".into()),
+                ("client.id".into(), "7".into()),
+                ("application.icon-name".into(), "player".into()),
+            ]),
+        );
+        graph.clients.insert(
+            7,
+            Properties::from([
+                ("application.name".into(), "Player".into()),
+                ("application.process.binary".into(), "player-bin".into()),
+                ("application.id".into(), "org.example.Player".into()),
+                ("application.icon-name".into(), "generic".into()),
+            ]),
+        );
+        let endpoint = &graph.endpoints()[0];
+        assert_eq!(endpoint.name, "Player");
+        assert_eq!(endpoint.property, Some(AppProperty::Binary));
+        assert_eq!(endpoint.value.as_deref(), Some("player-bin"));
+        assert_eq!(
+            endpoint.application_id.as_deref(),
+            Some("org.example.Player")
+        );
+        assert_eq!(endpoint.icon_name.as_deref(), Some("player"));
     }
 
     #[test]

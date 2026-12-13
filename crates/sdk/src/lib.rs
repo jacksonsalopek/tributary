@@ -62,19 +62,22 @@ impl Status {
 
     /// An application may expose several playback streams. Use the widest
     /// matching stream to describe the channel bank for the application.
+    /// Saved name rules can also match a stream reporting a binary or Flatpak identifier.
     pub fn application_endpoint(
         &self,
         property: model::AppProperty,
         value: &str,
     ) -> Option<&Endpoint> {
+        let exact = |entry: &Endpoint| {
+            entry.property == Some(property) && entry.value.as_deref() == Some(value)
+        };
         self.endpoints
             .iter()
+            .filter(|entry| entry.kind == EndpointKind::Application)
             .filter(|entry| {
-                entry.kind == EndpointKind::Application
-                    && entry.property == Some(property)
-                    && entry.value.as_deref() == Some(value)
+                exact(entry) || (property == model::AppProperty::Name && entry.name == value)
             })
-            .max_by_key(|entry| entry.channels)
+            .max_by_key(|entry| (exact(entry), entry.channels))
     }
 }
 

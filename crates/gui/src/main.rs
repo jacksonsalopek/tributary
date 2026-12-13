@@ -2240,6 +2240,7 @@ impl Route {
             .map(|wire| usize::from(wire.from) + 1)
             .max()
             .unwrap_or(0);
+        let mut app = app_icons::Identity::source(&source.kind, &source.name);
         let (inputs, capture_mute) = match &source.kind {
             SourceKind::PassThru => (device.channels.clone(), None),
             SourceKind::Device { device } => {
@@ -2262,28 +2263,15 @@ impl Route {
                 mute_when_capturing,
             } => {
                 let endpoint = status.application_endpoint(*property, value);
+                if let (Some(app), Some(endpoint)) = (&mut app, endpoint) {
+                    app.with_endpoint(endpoint);
+                }
                 (endpoint_labels(endpoint, wired), Some(*mute_when_capturing))
             }
         };
         Self {
             id: source.id.clone(),
-            app: app_icons::Identity::source(&source.kind, &source.name).map(|mut app| {
-                if let SourceKind::Application {
-                    property, value, ..
-                } = &source.kind
-                    && let Some(endpoint) =
-                        status.application_endpoint(*property, value).or_else(|| {
-                            status.endpoints.iter().find(|entry| {
-                                entry.kind == EndpointKind::Application
-                                    && *property == AppProperty::Name
-                                    && entry.name == *value
-                            })
-                        })
-                {
-                    app.with_endpoint(endpoint);
-                }
-                app
-            }),
+            app,
             icon: match &source.kind {
                 SourceKind::PassThru => icons::PASS_THRU,
                 SourceKind::Hardware { .. } => icons::INPUT,
