@@ -683,6 +683,10 @@ fn channel_bank(id: &'static str, count: usize) -> gpui::Stateful<gpui::Div> {
         .when(count > 8, |bank| bank.max_h(px(256.)).overflow_y_scroll())
 }
 
+fn channel_row() -> gpui::Div {
+    row().flex_shrink_0().h(px(32.)).gap_1()
+}
+
 fn channel_readout(
     label: impl IntoElement,
     levels: &[f32],
@@ -711,13 +715,13 @@ fn channel_readout(
         },
     )
     .h(px(7.))
-    .flex_1()
+    .w(px(86.))
     .min_w(px(12.))
-    .max_w(px(86.));
+    .max_w(gpui::relative(0.54));
     row()
         .flex_1()
         .min_w_0()
-        .gap_1()
+        .gap_2()
         .when(mirrored, |r| r.flex_row_reverse())
         .child(label)
         .child(track)
@@ -1328,20 +1332,17 @@ impl View {
                             );
                         });
                         let rename = rename
-                            .h(px(32.))
-                            .flex().items_center()
-                            .px_2()
+                            .h(px(28.))
+                            .flex().items_center().justify_end()
+                            .px_1()
                             .rounded_md()
                             .hover(|style| style.bg(rgb(palette().hover)))
                             .child(div().min_w_0().truncate().child(label.clone()))
                             .when(self.show_workspace_hints(), |name| {
                                 name.tooltip(hint(format!("Rename {label}")))
                             });
-                        row()
-                            .h(px(32.))
+                        channel_row()
                             .px_1()
-                            .gap_1()
-                            .when(index > 0, |r| r.border_t_1().border_color(rgb(palette().control)))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Input(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
@@ -1497,12 +1498,10 @@ impl View {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette().text))
                         .truncate()
+                        .when(!monitor, |label| label.text_right())
                         .child(label);
-                    row()
-                        .flex_shrink_0()
-                        .h(px(32.))
+                    channel_row()
                         .px_1()
-                        .gap_1()
                         .when(monitor, |r| r.flex_row_reverse())
                         .child(channel_readout(name, levels, index, monitor))
                         .when(!narrow, |r| r.child(jack))

@@ -34,9 +34,20 @@ The EQ reference includes basic tone controls, a ten-band equalizer, parametric 
 - At 48 kHz and a forced 256-sample quantum, the nested pass-through latency comparison measured **0 additional samples** relative to the reference path in the integrated run. Physical input-to-headphone latency still needs a hardware loopback measurement.
 - Recorded microphone monitor peaks on both channels were **1.0000, 0.5000 and 0.0000** at unity gain, half gain and mute. The private suite also checks recovery after restarting the daemon and after restarting PipeWire and WirePlumber.
 - The native UI smoke test used a private X11 display and synthetic PipeWire devices. It exercised invalid and corrected volume entry, mute, a second client's gain change, daemon reconnection, drag-to-wire, wire removal, keyboard Undo in the dialog, pointer Undo after Escape and the editor at 360 px wide. The GUI renewed its 12 Hz meter subscription after the restart.
-- The final workspace passed formatting, Clippy with warnings denied, the locked build and five Rust regression tests. Desktop entry and offline AppStream validation also passed. Run `scripts/test-isolated.sh` against the freshly built debug binaries to repeat the signal-level suite. The private test session keeps WirePlumber state and caches in its temporary directory.
+- The December 12 workspace passed formatting, Clippy with warnings denied, the locked build and five Rust regression tests. Desktop entry and offline AppStream validation also passed. Run `scripts/test-isolated.sh` against the freshly built debug binaries to repeat the signal-level suite. The private test session keeps WirePlumber state and caches in its temporary directory.
 
 The editor uses switches for enable states and icon buttons for route actions. Stereo jacks display **L** and **R** in both views, including when opening older devices. The labels follow the port order reported by PipeWire. Custom names stay editable. A filled jack marks a connection, and hovering a cable highlights the wire a drag will move. Interactive checks covered connect, move, disconnect, Undo, and cancelled or duplicate drops on a private PipeWire graph. [OLED routing](../screenshots/oled-routing.png) · [Channel wiring](../screenshots/oled-wiring.png) · [Compact editor](../screenshots/oled-compact.png)
+
+## December 13 follow-up
+
+| Area | Change | Acceptance check |
+| --- | --- | --- |
+| Global Shortcuts | The installed daemon registers its app identity with the desktop portal. The editor offers executable commands on Hyprland and a chooser on desktops that provide one. | Reproduced the missing app ID error. Dispatched a registered shortcut on Hyprland and used a copied command to toggle a test device. [Global Shortcuts](../screenshots/global-shortcuts.png) |
+| Channel meters and patching | Sources, virtual outputs and monitors show separate horizontal VU meters for every channel. A shared row layout aligns meter, label and jack across the editor and Channel Mapping. | Sent different signals to L and R, swapped them, summed opposite polarities, then tested gain and mute. The two straight stereo cables landed at the same pixel height across all three columns. Desktop and compact drag wiring passed. [Loopback source and output layout](https://rogueamoeba.com/support/manuals/loopback/images/channelmapping-01.png) · [Loopback monitor layout](https://rogueamoeba.com/support/manuals/loopback/images/monitors-01.png) |
+| Audio terminology and SDK | Input and Output come from each port’s signal direction. The editor and CLI share endpoint lookup, channel names, route defaults and shortcut actions. The SDK exposes peak and VU streams. | Unit tests exercise valid and invalid port pairs, offline and reordered channels, and VU calibration. A compiled example routes a separate stereo cue mix. |
+| Desktop colors | Omarchy, the native Hyprland accent and the Settings portal supply editor colors. | Switched between light and dark palettes in a running editor. Verified the host accent and read-only Omarchy theme access in a GNOME 51 Flatpak sandbox. [Desktop theme example](../screenshots/system-theme.png) |
+
+The integrated workspace passed formatting, Clippy with warnings denied, 15 unit tests, one SDK documentation test and the isolated PipeWire suite. In this run, nested pass-through added 256 samples at 48 kHz, exactly one 256-sample quantum (5.33 ms). The earlier run measured zero additional samples. Physical round-trip latency remains unmeasured.
 
 ## Parallel follow-up work
 
@@ -47,4 +58,4 @@ The editor uses switches for enable states and icon buttons for route actions. S
 | 2 | Editor — EQ and preset controls over the public SDK | Build against preset fixtures, then verify that editing a band changes the recorded output and that bypass survives a daemon restart. A global app mixer also needs the output-policy work above. |
 | 2 | Platform and performance QA — physical hot-plug, portals, UI stalls and dense graphs | Exercise USB and Bluetooth on GNOME and Plasma, check Flatpak permissions, and measure p95 UI edit latency on slow storage and 64-channel redraw cost with audio flowing. Configuration writes currently wait for D-Bus and disk persistence on the UI thread. |
 
-Physical hardware, GNOME and Plasma, Flatpak portals, and screen-reader semantics were outside the native synthetic acceptance run.
+Physical hardware, full GNOME and Plasma desktop sessions, and screen-reader semantics still need release testing.

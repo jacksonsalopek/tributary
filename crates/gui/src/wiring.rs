@@ -581,10 +581,7 @@ impl Editor {
                             };
                             let jack =
                                 layout.port(socket, label.clone().into(), &device.id, view, cx);
-                            row()
-                                .flex_shrink_0()
-                                .h(px(34.))
-                                .gap_1()
+                            super::channel_row()
                                 .when(left, |r| r.pl_3().pr_1())
                                 .when(!left, |r| r.flex_row_reverse().pl_1().pr_3())
                                 .child(super::channel_readout(
@@ -593,6 +590,7 @@ impl Editor {
                                         .min_w_0()
                                         .truncate()
                                         .text_color(rgb(palette().muted))
+                                        .when(left, |label| label.text_right())
                                         .child(label),
                                     levels,
                                     usize::from(index),

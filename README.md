@@ -36,11 +36,21 @@ hl.bind("SUPER + F9", hl.dsp.exec_cmd([[COMMAND]]))
 tributaryctl list
 tributaryctl create "Call mix"
 tributaryctl status
-tributaryctl watch-peaks 12
+tributaryctl watch-vu 12
 tributaryctl export
 ```
 
 Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWire playback and capture node names are `tributary.<device-id>.sink` and `tributary.<device-id>.source`. Use `tributaryctl export` and `tributaryctl import` to edit or restore a configuration through the daemon.
+
+## Channel meters and the SDK
+
+Each source, virtual output and monitor has a horizontal VU meter for every channel. The line on each meter marks 0 VU, calibrated to a sine wave peaking at −18 dBFS. A steady tone reaches 99% of its settled reading in 300 ms. When a cable moves, the source meter continues to show its own channel and the destination meter follows its new mix. [Routing example](docs/screenshots/oled-routing.png)
+
+Use `tributaryctl vu` for one reading, `tributaryctl watch-vu 12` for a 12 Hz stream, or `tributaryctl watch-peaks 12` to measure peaks. Rust clients can use `Client::vu_levels` or subscribe with `Client::watch_meters` and `MeterKind::Vu` or `MeterKind::Peak`. The SDK also provides channel labels, endpoint lookup, route constructors and port connection checks. Its four-channel cue example sends channels 3–4 to headphones. [SDK routing example](crates/sdk/src/routing.rs)
+
+## Desktop colors
+
+Tributary reads Omarchy’s active `omarchy/current/theme/colors.toml` from the XDG state or config directory. On native Hyprland, the active window border supplies a missing accent. Other desktops can provide their preferred light or dark appearance and accent through the Settings portal. The default is OLED black. Native color changes are checked every four seconds. [Hyprland window](docs/screenshots/editor-hyprland.png) · [Omarchy palette](docs/screenshots/system-theme.png)
 
 ## Flatpak
 
@@ -57,7 +67,8 @@ The Flatpak requests these permissions.
 - Wayland and fallback X11 let GPUI display the editor. Direct rendering gives GPUI access to the GPU.
 - The PipeWire runtime socket lets the service discover audio endpoints, create virtual devices and links, and control routing. Its scope includes the user's PipeWire graph.
 - StatusNotifierWatcher displays the optional tray item. Desktop Notifications provides a fallback when there is no tray host.
-- Background and GlobalShortcuts use desktop portals through Flatpak's standard portal access.
+- Background, GlobalShortcuts and appearance settings use desktop portals.
+- Read-only access to the active Omarchy theme under `~/.config/omarchy/current` or `~/.local/state/omarchy/current` supplies the palette. If a custom theme symlink points outside these directories, reopen the Flatpak after switching its target. The Flatpak gets other desktop colors through the Settings portal.
 
 ## Verification
 
@@ -67,6 +78,6 @@ cargo test --locked --workspace
 scripts/test-isolated.sh
 ```
 
-The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. It checks stereo pass-through, dual-mono microphone capture through a stereo monitor, monitor gain and mute, wire mapping, route gain and mute, application matching, live peak values, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
+The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. It checks stereo pass-through, dual-mono microphone capture through a stereo monitor, monitor gain and mute, wire mapping, route gain and mute, application matching, live peak and per-channel VU values, swapped stereo channels, signals that cancel at a monitor, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
 
 The Flathub submission, domain verification, and GNOME, Plasma, and X11 desktop smoke tests are release tasks. Another Linux audio application already uses the Tributary name, so name and trademark clearance are pending.
