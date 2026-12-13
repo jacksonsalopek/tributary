@@ -145,16 +145,26 @@ impl Client {
     }
 
     pub fn watch_peaks(&self, rate: u8) -> Result<PeakSubscription<'_>> {
+        self.watch_meters(metering::MeterKind::Peak, rate)
+    }
+
+    /// Streams device and patch-jack channel vectors in the selected measurement.
+    pub fn watch_meters(
+        &self,
+        kind: metering::MeterKind,
+        rate: u8,
+    ) -> Result<MeterSubscription<'_>> {
         anyhow::ensure!(
             (1..=25).contains(&rate),
-            "Peak subscription rate must be 1 to 25 Hz"
+            "Meter subscription rate must be 1 to 25 Hz"
         );
         let proxy = RouterProxy::new(&self.connection)?;
-        let signals = proxy.receive_peaks_changed()?;
-        proxy.subscribe_peaks(rate)?;
-        Ok(PeakSubscription {
+        let signals = proxy.inner().receive_signal(kind.signal_name())?;
+        subscribe(&proxy, kind, rate)?;
+        Ok(MeterSubscription {
             proxy,
             signals,
+            kind,
             rate,
         })
     }
@@ -182,20 +192,31 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-pub struct PeakSubscription<'a> {
+pub type PeakSubscription<'a> = MeterSubscription<'a>;
+
+pub struct MeterSubscription<'a> {
     proxy: RouterProxy<'a>,
-    signals: PeaksChangedIterator,
+    signals: zbus::blocking::proxy::SignalIterator<'static>,
+    kind: metering::MeterKind,
     rate: u8,
 }
 
-impl Iterator for PeakSubscription<'_> {
+fn subscribe(proxy: &RouterProxy<'_>, kind: metering::MeterKind, rate: u8) -> zbus::Result<()> {
+    match kind {
+        metering::MeterKind::Peak => proxy.subscribe_peaks(rate),
+        metering::MeterKind::Vu => proxy.subscribe_vu(rate),
+    }
+}
+
+impl Iterator for MeterSubscription<'_> {
     type Item = Result<Peaks>;
 
     fn next(&mut self) -> Option<Self::Item> {
         for signal in self.signals.by_ref() {
-            match signal.args() {
-                Ok(args) if *args.rate() == self.rate => {
-                    return Some(serde_json::from_str(args.frame()).map_err(Into::into));
+            let body = signal.body();
+            match body.deserialize::<(u8, &str)>() {
+                Ok((rate, frame)) if rate == self.rate => {
+                    return Some(serde_json::from_str(frame).map_err(Into::into));
                 }
                 Err(error) => return Some(Err(error.into())),
                 _ => {}
@@ -205,8 +226,8 @@ impl Iterator for PeakSubscription<'_> {
     }
 }
 
-impl Drop for PeakSubscription<'_> {
+impl Drop for MeterSubscription<'_> {
     fn drop(&mut self) {
-        let _ = self.proxy.subscribe_peaks(0);
+        let _ = subscribe(&self.proxy, self.kind, 0);
     }
 }

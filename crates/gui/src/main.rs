@@ -676,6 +676,13 @@ fn patch_node() -> gpui::Div {
         .bg(rgb(palette().card))
 }
 
+fn channel_bank(id: &'static str, count: usize) -> gpui::Stateful<gpui::Div> {
+    column()
+        .id(id)
+        .min_h_0()
+        .when(count > 8, |bank| bank.max_h(px(256.)).overflow_y_scroll())
+}
+
 fn channel_readout(
     label: impl IntoElement,
     levels: &[f32],
@@ -1280,6 +1287,7 @@ impl View {
                 let remove = device.id.clone();
                 patch_node()
                     .id(("pair", pair))
+                    .flex_shrink_0()
                     .child(
                         row().h(px(42.)).px_3().justify_between().border_b_1().border_color(rgb(palette().control))
                             .child(heading(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)).text_sm())
@@ -1423,7 +1431,11 @@ impl View {
                             ))
                         }),
                     )
-                    .children(pairs),
+                    .child(
+                        channel_bank("output-banks", device.channels.len())
+                            .gap(px(10.))
+                            .children(pairs),
+                    ),
             )
             .child(
                 panel()
@@ -1466,8 +1478,11 @@ impl View {
             &route.inputs
         };
         let ports = || {
-            column().gap_0().px_1().bg(rgb(palette().panel)).children(
-                labels.iter().enumerate().map(|(index, label)| {
+            channel_bank("route-channels", labels.len())
+                .gap_0()
+                .px_1()
+                .bg(rgb(palette().panel))
+                .children(labels.iter().enumerate().map(|(index, label)| {
                     let socket = if monitor {
                         wiring::Socket::Monitor(route.id.clone(), index as u8)
                     } else {
@@ -1484,14 +1499,14 @@ impl View {
                         .truncate()
                         .child(label);
                     row()
+                        .flex_shrink_0()
                         .h(px(32.))
                         .px_1()
                         .gap_1()
                         .when(monitor, |r| r.flex_row_reverse())
                         .child(channel_readout(name, levels, index, monitor))
                         .when(!narrow, |r| r.child(jack))
-                }),
-            )
+                }))
         };
         let capture = (device.id.clone(), route.id.clone());
         let wire_count = route.wires.len();

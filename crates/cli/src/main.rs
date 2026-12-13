@@ -7,7 +7,7 @@ use tributary_sdk::{
 
 const HELP: &str = "tributaryctl <command>
 
-  list | status | peaks | vu | watch-peaks HZ | shortcuts | export | import
+  list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | export | import
   create NAME [CHANNELS]
   rename DEVICE NAME | enable DEVICE | disable DEVICE | toggle DEVICE | delete DEVICE
   channels DEVICE LABEL LABEL [LABEL LABEL…]
@@ -41,9 +41,15 @@ fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&client.status()?)?);
         return Ok(());
     }
-    if let ["watch-peaks", rate] = args.as_slice() {
+    if let [command @ ("watch-peaks" | "watch-vu"), rate] = args.as_slice() {
+        use tributary_sdk::metering::MeterKind;
+        let kind = if *command == "watch-peaks" {
+            MeterKind::Peak
+        } else {
+            MeterKind::Vu
+        };
         let mut stdout = io::stdout().lock();
-        for frame in client.watch_peaks(rate.parse()?)? {
+        for frame in client.watch_meters(kind, rate.parse()?)? {
             use io::Write;
             serde_json::to_writer(&mut stdout, &frame?)?;
             writeln!(stdout)?;
