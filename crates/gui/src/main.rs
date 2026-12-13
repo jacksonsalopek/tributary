@@ -726,7 +726,17 @@ fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
                 .child(notice.text.clone()),
         )
         .when(notice.undo.is_some(), |row| {
-            row.child(button("undo", "Undo", cx, |view, _, _| view.undo()).flex_shrink_0())
+            row.child(
+                controls::action("undo", cx, |view, _, _| view.undo())
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(ACCENT))
+                    .hover(|style| style.bg(rgb(SELECTED)))
+                    .child("Undo"),
+            )
         })
 }
 
@@ -868,12 +878,15 @@ impl gpui::Render for View {
                         .absolute()
                         .bottom_4()
                         .right_4()
-                        .w(px(360.))
+                        .w(px(300.))
                         .max_w(gpui::relative(0.9))
                         .rounded_lg()
                         .shadow_md()
-                        .bg(rgb(CONTROL))
-                        .p_3(),
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(CARD))
+                        .px_3()
+                        .py_2(),
                 )
             })
             .when(dialog_open, |root| root.child(self.dialog(cx)))
