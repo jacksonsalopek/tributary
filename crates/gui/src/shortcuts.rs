@@ -3,7 +3,7 @@ use gpui::{ClipboardItem, Context, Div, Window, div, prelude::*};
 use tributary_sdk::{Client, shortcuts::actions};
 
 pub struct Setup {
-    hyprland: bool,
+    hyprland_example: Option<(&'static str, &'static str)>,
     launcher: String,
     feedback: Option<&'static str>,
     copied: Option<String>,
@@ -26,8 +26,21 @@ impl Setup {
                 .map(|path| gio::glib::shell_quote(path).to_string_lossy().into_owned())
                 .unwrap_or_else(|| "tributaryctl".into())
         };
+        let hyprland_example = hyprland.then(|| {
+            if gio::glib::user_config_dir()
+                .join("hypr/hyprland.lua")
+                .is_file()
+            {
+                (
+                    "hyprland.lua",
+                    "hl.bind(\"SUPER + F9\", hl.dsp.exec_cmd([[COMMAND]]))",
+                )
+            } else {
+                ("hyprland.conf", "bind = SUPER, F9, exec, COMMAND")
+            }
+        });
         Self {
-            hyprland,
+            hyprland_example,
             launcher,
             feedback: None,
             copied: None,
@@ -41,20 +54,15 @@ impl Setup {
         if snapshot.config.devices.is_empty() {
             return column().child(subdued("Create a virtual device to assign a shortcut."));
         }
-        let description = if self.hyprland {
-            "In hyprland.conf, replace COMMAND with a copied action and choose an unused key."
+        let mut body = column().gap_3();
+        if let Some((file, example)) = self.hyprland_example {
+            body = body
+                .child(subdued(format!(
+                    "In {file}, replace COMMAND with a copied action and choose an unused key."
+                )))
+                .child(div().font_family("monospace").text_sm().child(example));
         } else {
-            "Open your desktop’s shortcut settings, or copy a command for a custom keyboard shortcut."
-        };
-        let mut body = column().gap_3().child(subdued(description));
-        if self.hyprland {
-            body = body.child(
-                div()
-                    .font_family("monospace")
-                    .text_sm()
-                    .child("bind = SUPER, F9, exec, COMMAND"),
-            );
-        } else {
+            body = body.child(subdued("Open your desktop’s shortcut settings, or copy a command for a custom keyboard shortcut."));
             if view.shortcut_setup_pending {
                 body = body.child(subdued("Waiting for desktop settings…"));
             } else {
