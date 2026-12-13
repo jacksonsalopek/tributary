@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tributary_sdk::{Client, Snapshot, model::Config, new_id};
+use tributary_sdk::{
+    Client, Snapshot, new_id,
+    shortcuts::{ShortcutAction, actions},
+};
 use zbus::{
     Connection, Proxy,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
@@ -17,22 +20,69 @@ const GLOBAL: &str = "org.freedesktop.portal.GlobalShortcuts";
 
 #[derive(Default)]
 pub struct Shortcuts {
-    path: Mutex<Option<OwnedObjectPath>>,
+    session: Mutex<Option<Session>>,
     configure_lock: async_lock::Mutex<()>,
+}
+
+struct Session {
+    path: OwnedObjectPath,
+    bindings: Vec<(String, String)>,
 }
 
 impl Shortcuts {
     pub async fn configure(&self, conn: &Connection, snapshot: Snapshot) -> Result<()> {
         let _lock = self.configure_lock.lock().await;
-        let shortcuts = definitions(&snapshot.config);
-        if shortcuts.is_empty() {
+        let bindings: Vec<_> = actions(&snapshot.config)
+            .map(|(action, description)| (action.id(), description))
+            .collect();
+        if bindings.is_empty() {
             bail!("Create a device before assigning shortcuts");
         }
-        let portal = Proxy::new(conn, DESKTOP, DESKTOP_PATH, GLOBAL).await?;
-        let previous = self.path.lock().unwrap().take();
-        if let Some(previous) = previous {
-            close(conn, &previous).await;
+        // Unpackaged services do not inherit an application ID from a launcher.
+        // The registry call must precede any request to the desktop portal on this peer.
+        // Older portals and already identified/sandboxed peers can create sessions directly.
+        if !std::path::Path::new("/.flatpak-info").exists() {
+            let _ = conn
+                .call_method(
+                    Some(DESKTOP),
+                    DESKTOP_PATH,
+                    Some("org.freedesktop.host.portal.Registry"),
+                    "Register",
+                    &("audio.fluid.Tributary", HashMap::<&str, Value<'_>>::new()),
+                )
+                .await;
         }
+        let portal = Proxy::new(conn, DESKTOP, DESKTOP_PATH, GLOBAL).await?;
+        let previous = self
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|session| session.bindings == bindings)
+            .map(|session| session.path.clone());
+        if let Some(path) = previous
+            && portal.get_property::<u32>("version").await.unwrap_or(1) >= 2
+        {
+            let opened: zbus::Result<()> = portal
+                .call(
+                    "ConfigureShortcuts",
+                    &(&path, "", HashMap::<&str, Value<'_>>::new()),
+                )
+                .await;
+            if opened.is_ok() {
+                return Ok(());
+            }
+            // A restarted portal no longer knows the old session. Rebind below.
+        }
+        let shortcuts: Vec<_> = bindings
+            .iter()
+            .map(|(id, description)| {
+                (
+                    id.as_str(),
+                    HashMap::from([("description", Value::from(description.as_str()))]),
+                )
+            })
+            .collect();
         let session_token = format!("session_{}", new_id());
         let mut result = request(conn, &portal, "CreateSession", |options| {
             options.insert("session_handle_token", Value::from(session_token.as_str()));
@@ -53,7 +103,13 @@ impl Shortcuts {
             close(conn, &session).await;
             return Err(error);
         }
-        self.path.lock().unwrap().replace(session);
+        let previous = self.session.lock().unwrap().replace(Session {
+            path: session,
+            bindings,
+        });
+        if let Some(previous) = previous {
+            close(conn, &previous.path).await;
+        }
         Ok(())
     }
 }
@@ -92,6 +148,9 @@ where
             let (code, values) = response
                 .body()
                 .deserialize::<(u32, HashMap<String, OwnedValue>)>()?;
+            if code == 1 {
+                bail!("Shortcut setup canceled");
+            }
             if code != 0 {
                 bail!("The desktop declined the shortcut request");
             }
@@ -120,78 +179,34 @@ async fn close(conn: &Connection, path: &OwnedObjectPath) {
     }
 }
 
-fn definitions(config: &Config) -> Vec<(String, HashMap<&'static str, Value<'static>>)> {
-    let mut items = Vec::new();
-    for device in &config.devices {
-        items.push((
-            format!("device-{}", device.id),
-            HashMap::from([("description", Value::new(format!("Toggle {}", device.name)))]),
-        ));
-        for source in &device.sources {
-            items.push((
-                format!("source-{}/{}", device.id, source.id),
-                HashMap::from([(
-                    "description",
-                    Value::new(format!(
-                        "Toggle mute for {} in {}",
-                        source.name, device.name
-                    )),
-                )]),
-            ));
-        }
-    }
-    items
-}
-
 fn activate(client: &Client, id: &str) -> Result<()> {
     let mut snapshot = client.snapshot()?;
-    if let Some(device) = id.strip_prefix("device-") {
-        let Some(device) = snapshot
-            .config
-            .devices
-            .iter_mut()
-            .find(|item| item.id == device)
-        else {
-            return Ok(());
-        };
-        device.enabled = !device.enabled;
-    } else if let Some((device, source)) =
-        id.strip_prefix("source-").and_then(|id| id.split_once('/'))
-    {
-        let Some(device) = snapshot
-            .config
-            .devices
-            .iter_mut()
-            .find(|item| item.id == device)
-        else {
-            return Ok(());
-        };
-        let Some(source) = device.sources.iter_mut().find(|item| item.id == source) else {
-            return Ok(());
-        };
-        source.controls.mute = !source.controls.mute;
-    } else {
-        return Ok(());
+    if ShortcutAction::from_id(id).is_some_and(|action| action.activate(&mut snapshot.config)) {
+        client.replace(snapshot.revision, &snapshot.config)?;
     }
-    client.replace(snapshot.revision, &snapshot.config)?;
     Ok(())
 }
 
 pub fn listen(bus: zbus::blocking::Connection, shortcuts: Arc<Shortcuts>) {
     std::thread::spawn(move || {
         let run = || -> Result<()> {
-            let portal = zbus::blocking::Proxy::new(&bus, DESKTOP, DESKTOP_PATH, GLOBAL)?;
+            let portal: zbus::blocking::Proxy<'_> = zbus::blocking::proxy::Builder::new(&bus)
+                .destination(DESKTOP)?
+                .path(DESKTOP_PATH)?
+                .interface(GLOBAL)?
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()?;
             let client = Client::connect()?;
             for signal in portal.receive_signal("Activated")? {
                 let body = signal.body();
                 let (path, id, _, _) =
                     body.deserialize::<(ObjectPath<'_>, &str, u64, HashMap<String, OwnedValue>)>()?;
                 let is_ours = shortcuts
-                    .path
+                    .session
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|session| session.as_str() == path.as_str());
+                    .is_some_and(|session| session.path.as_str() == path.as_str());
                 if is_ours && let Err(error) = activate(&client, id) {
                     eprintln!("Shortcut {id}: {error}");
                 }

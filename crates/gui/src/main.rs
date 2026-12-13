@@ -2,6 +2,7 @@ mod controls;
 mod input;
 mod portal;
 mod service;
+mod shortcuts;
 mod wiring;
 
 use controls::{glyph, hint, icon_button, icons, switch};
@@ -112,6 +113,7 @@ enum Dialog {
     },
     Preferences(Preferences),
     Wires(wiring::Editor),
+    Shortcuts(shortcuts::Setup),
 }
 
 struct Notice {
@@ -130,6 +132,7 @@ struct View {
     notice: Option<Notice>,
     cable_drag: Option<wiring::CableDrag>,
     narrow_editor: bool,
+    shortcut_setup_pending: bool,
     focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
 }
@@ -181,6 +184,7 @@ impl View {
             notice: None,
             cable_drag: None,
             narrow_editor: false,
+            shortcut_setup_pending: false,
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
         }
@@ -424,27 +428,6 @@ impl View {
         self.selected = id;
         self.narrow_editor = true;
         self.cable_drag = None;
-    }
-
-    fn shortcuts(&mut self, cx: &mut Context<Self>) {
-        let task = cx.background_spawn(async {
-            Client::connect()
-                .and_then(|client| client.configure_shortcuts())
-                .map_err(|error| error.to_string())
-        });
-        cx.spawn(async move |view, cx| {
-            let result = task.await;
-            let _ = view.update(cx, |view, cx| {
-                view.notice(
-                    result
-                        .err()
-                        .unwrap_or_else(|| "Global shortcuts configured".into()),
-                    None,
-                );
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn save_preferences(&mut self, preferences: Preferences, cx: &mut Context<Self>) -> bool {
@@ -1133,10 +1116,10 @@ impl View {
                     .child(icon_button(
                         "shortcuts",
                         icons::KEYBOARD,
-                        "Global shortcuts",
+                        "Global Shortcuts",
                         self.show_workspace_hints(),
                         cx,
-                        |view, _, cx| view.shortcuts(cx),
+                        |view, window, _| view.open_shortcuts(window),
                     ))
                     .when_some(self.snapshot.as_ref(), |bar, snapshot| {
                         let preferences = snapshot.config.preferences.clone();
@@ -1977,6 +1960,7 @@ impl View {
                     400.,
                 )
             }
+            Dialog::Shortcuts(setup) => ("Global Shortcuts", setup.render(self, cx), 480.),
             Dialog::Wires(editor) => ("Channel Wiring", editor.render(self, cx), 576.),
         };
         div()

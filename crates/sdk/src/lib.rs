@@ -1,4 +1,5 @@
 pub mod model;
+pub mod shortcuts;
 
 use anyhow::Result;
 use model::Config;
