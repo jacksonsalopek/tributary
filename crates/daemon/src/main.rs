@@ -84,7 +84,14 @@ impl Router {
     }
 
     fn audio_status(&self) -> fdo::Result<String> {
-        serde_json::to_string(&*self.status.lock().unwrap()).map_err(failed)
+        let mut status = self.status.lock().unwrap().clone();
+        for (key, tap) in &self.peaks.lock().unwrap().taps {
+            let span = tap.block_span_ns();
+            if span > 0 {
+                status.meter_block_ns.insert(key.clone(), span);
+            }
+        }
+        serde_json::to_string(&status).map_err(failed)
     }
 
     fn peaks(&self) -> fdo::Result<String> {

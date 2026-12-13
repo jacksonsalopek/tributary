@@ -901,6 +901,7 @@ fn session(
                 endpoints: graph.endpoints(),
                 live_routes: router.borrow().live_routes.clone(),
                 error: warning,
+                meter_block_ns: Default::default(),
             };
         }
     });
