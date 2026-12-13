@@ -1,14 +1,16 @@
 //! Present all visible meters on one display-frame callback. The editor lays out
 //! their anchors only when it changes. Its cached scene and hitboxes can then
 //! be reused while the meter layer paints intermediate frames.
+mod gradient;
+
 use crate::{
     View,
     meter_motion::{Motion, fraction},
     theme::palette,
 };
 use gpui::{
-    AnyView, Bounds, ContentMask, Context, Entity, Pixels, Render, StyleRefinement, Window, canvas,
-    div, fill, point, prelude::*, px, rgb, size,
+    AnyView, App, Bounds, ContentMask, Context, Entity, Pixels, Render, StyleRefinement, Window,
+    canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use std::{
     cell::RefCell,
@@ -76,9 +78,9 @@ impl MeterTracks {
         let target = fraction(amplitude);
         canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
                 if !live {
-                    paint_meter(bounds, target, window);
+                    paint_meter(bounds, target, window, cx);
                     return;
                 }
                 let mask = window.content_mask();
@@ -108,7 +110,7 @@ impl Render for MeterLayer {
         let tracks = self.0.clone();
         canvas(
             |_, _, _| {},
-            move |_, _, window, _| {
+            move |_, _, window, cx| {
                 let now = Instant::now();
                 let mut animating = false;
                 tracks.0.borrow_mut().retain(|_, track| {
@@ -116,7 +118,7 @@ impl Render for MeterLayer {
                         return false;
                     };
                     window.with_content_mask(Some(mask.clone()), |window| {
-                        paint_meter(*bounds, track.motion.sample(now), window);
+                        paint_meter(*bounds, track.motion.sample(now), window, cx);
                     });
                     animating |= track.motion.animating(now);
                     true
@@ -132,7 +134,7 @@ impl Render for MeterLayer {
     }
 }
 
-fn paint_meter(bounds: Bounds<Pixels>, fraction: f32, window: &mut Window) {
+fn paint_meter(bounds: Bounds<Pixels>, fraction: f32, window: &mut Window, cx: &mut App) {
     let theme = palette();
     window.paint_quad(fill(bounds, rgb(theme.control)).corner_radii(px(2.)));
     if fraction > 0. {
@@ -140,7 +142,12 @@ fn paint_meter(bounds: Bounds<Pixels>, fraction: f32, window: &mut Window) {
             bounds.origin,
             size(bounds.size.width * fraction, bounds.size.height),
         );
-        window.paint_quad(fill(bar, rgb(theme.accent)).corner_radii(px(2.)));
+        let painted = theme.meter_gradient.is_some_and(|gradient| {
+            gradient::paint(gradient, bounds, bar, theme.control, window, cx).is_ok()
+        });
+        if !painted {
+            window.paint_quad(fill(bar, rgb(theme.accent)).corner_radii(px(2.)));
+        }
     }
     let nominal = point(bounds.left() + bounds.size.width * 0.7, bounds.top());
     window.paint_quad(fill(
