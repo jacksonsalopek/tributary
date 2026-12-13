@@ -4,7 +4,7 @@ use std::rc::Rc;
 use tributary_sdk::{
     Client,
     model::Config,
-    shortcuts::{ShortcutAction, ShortcutBackend, ShortcutChord, ShortcutSettings},
+    shortcuts::{ShortcutAction, ShortcutBackend, ShortcutChord, ShortcutSettings, actions},
 };
 
 #[derive(Default)]
@@ -19,22 +19,29 @@ pub struct Setup {
 
 enum Request {
     Read,
+    Automatic,
     Assign { action: String, chord: String },
     Choose,
 }
 
 impl Request {
-    fn run(&self) -> anyhow::Result<ShortcutSettings> {
+    fn run(&self) -> anyhow::Result<(ShortcutSettings, anyhow::Result<()>)> {
         let client = Client::connect()?;
-        match self {
-            Self::Read => {}
-            Self::Assign { action, chord } => client.set_shortcut(action, chord)?,
-            Self::Choose => client.configure_shortcuts()?,
-        }
-        client.shortcut_settings()
+        let outcome = match self {
+            Self::Read => Ok(()),
+            Self::Automatic => client.assign_shortcuts(),
+            Self::Assign { action, chord } => client.set_shortcut(action, chord),
+            Self::Choose => client.configure_shortcuts(),
+        };
+        // An automatic assignment can fill some slots before running out of free keys.
+        Ok((client.shortcut_settings()?, outcome))
     }
 
     fn error_message(&self, error: &anyhow::Error) -> &'static str {
+        eprintln!("Global Shortcuts: {error:#}");
+        if matches!(self, Self::Automatic) {
+            return "Some actions still need a shortcut. Choose a combination beside each one.";
+        }
         let error = format!("{error:#}").to_ascii_lowercase();
         if error.contains("canceled") || error.contains("cancelled") {
             "Shortcut setup canceled."
@@ -48,7 +55,9 @@ impl Request {
         } else {
             match self {
                 Self::Read => "Couldn’t load global shortcuts from the audio service.",
-                Self::Assign { .. } => "Couldn’t save the shortcut. Please try again.",
+                Self::Automatic | Self::Assign { .. } => {
+                    "Couldn’t save the shortcut. Please try again."
+                }
                 Self::Choose => "Your desktop couldn’t open its shortcut chooser.",
             }
         }
@@ -101,7 +110,9 @@ impl Setup {
         };
         match settings.backend {
             ShortcutBackend::Unavailable => {
-                return body.child(subdued("This desktop doesn’t provide global shortcuts."));
+                return body.child(subdued(
+                    "Global shortcuts aren’t available in this session.",
+                ));
             }
             ShortcutBackend::Portal => {
                 body = body.child(subdued(
@@ -120,7 +131,36 @@ impl Setup {
                     )))
                 };
             }
-            ShortcutBackend::Hyprland => {}
+            ShortcutBackend::Hyprland => {
+                let missing = actions(&snapshot.config)
+                    .any(|(action, _)| !settings.bindings.contains_key(&action.id()));
+                if missing {
+                    body = body.child(
+                        row()
+                            .gap_3()
+                            .child(
+                                subdued("Assign available keys to unassigned actions.")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm(),
+                            )
+                            .child(if view.shortcut_setup_pending {
+                                subdued("Assigning…").into_any_element()
+                            } else {
+                                button(
+                                    "automatic-shortcuts",
+                                    "Assign automatically",
+                                    cx,
+                                    |view, _, cx| {
+                                        view.request_shortcuts(Request::Automatic, cx);
+                                    },
+                                )
+                                .flex_shrink_0()
+                                .into_any_element()
+                            }),
+                    );
+                }
+            }
         }
         body.children(snapshot.config.devices.iter().map(|device| {
             let group = column()
@@ -185,6 +225,9 @@ impl Setup {
                 .flex_shrink_0()
                 .max_w(gpui::relative(0.58))
                 .truncate()
+                .when_some(assigned.filter(|_| !recording), |button, binding| {
+                    button.tooltip(controls::hint(format!("Change {binding}")))
+                })
                 .when(recording, |button| {
                     button.border_color(rgb(palette().accent))
                 }),
@@ -251,12 +294,7 @@ impl View {
         if let Some(Dialog::Shortcuts(setup)) = &mut self.dialog {
             if !active && setup.recording.take().is_some() {
                 cx.notify();
-            } else if active
-                && setup
-                    .settings
-                    .as_ref()
-                    .is_some_and(|s| s.backend == ShortcutBackend::Portal)
-            {
+            } else if active && setup.settings.is_some() {
                 self.request_shortcuts(Request::Read, cx);
             }
         }
@@ -340,26 +378,32 @@ impl View {
             _ => None,
         };
         let task = cx.background_spawn(async move {
-            request.run().map_err(|error| {
-                eprintln!("Global Shortcuts: {error:#}");
-                request.error_message(&error).to_owned()
-            })
+            match request.run() {
+                Ok((settings, outcome)) => (
+                    Some(settings),
+                    outcome
+                        .err()
+                        .map(|error| request.error_message(&error).to_owned()),
+                ),
+                Err(error) => (None, Some(Request::Read.error_message(&error).to_owned())),
+            }
         });
         cx.spawn(async move |view, cx| {
-            let result = task.await;
+            let (settings, feedback) = task.await;
             let _ = view.update(cx, |view, cx| {
                 view.shortcut_setup_pending = false;
                 if let Some(Dialog::Shortcuts(setup)) = &mut view.dialog {
-                    match result {
-                        Ok(settings) => setup.settings = Some(settings),
-                        Err(error) if Rc::ptr_eq(&instance, &setup.instance) => {
-                            setup.feedback = Some(error);
-                            setup.feedback_action = action_id;
-                            if let Some(snapshot) = &view.snapshot {
-                                setup.configuration_changed(&snapshot.config);
-                            }
+                    if let Some(settings) = settings {
+                        setup.settings = Some(settings);
+                    }
+                    if Rc::ptr_eq(&instance, &setup.instance) {
+                        setup.feedback = feedback;
+                        setup.feedback_action = action_id;
+                        if let Some(snapshot) = &view.snapshot {
+                            setup.configuration_changed(&snapshot.config);
                         }
-                        Err(_) => view.request_shortcuts(Request::Read, cx),
+                    } else if setup.settings.is_none() {
+                        view.request_shortcuts(Request::Read, cx);
                     }
                     cx.notify();
                 }
