@@ -245,7 +245,10 @@ impl View {
                 changed
             }
             service::Update::Levels(levels, interval) => {
-                if self.meter_tracks.update_levels(&levels, interval) {
+                if self
+                    .meter_tracks
+                    .update_levels(&levels, interval, &self.status)
+                {
                     self.meter_layer.update(cx, |_, cx| cx.notify());
                 }
                 let activity_changed = self.snapshot.as_ref().is_some_and(|snapshot| {

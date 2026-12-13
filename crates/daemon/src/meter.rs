@@ -221,13 +221,17 @@ impl Tap {
         Ok(blocking::unblock(move || tributary_sdk::spectrum::analyze(&samples, RATE, gain)).await)
     }
 
+    pub fn block_span_ns(&self) -> u64 {
+        self.readings.block_span_ns.load(Relaxed)
+    }
+
     fn idle(&self) -> Duration {
         let r = &self.readings;
         let age = r
             .clock
             .elapsed()
             .saturating_sub(Duration::from_nanos(r.block_end_ns.load(Relaxed)));
-        let span = Duration::from_nanos(r.block_span_ns.load(Relaxed));
+        let span = Duration::from_nanos(self.block_span_ns());
         // Hold through the expected next callback, including ordinary scheduling jitter.
         if age > span * 2 {
             age.saturating_sub(span)

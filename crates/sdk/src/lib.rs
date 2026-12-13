@@ -21,6 +21,10 @@ pub struct Status {
     pub error: Option<String>,
     #[serde(default)]
     pub live_routes: std::collections::BTreeSet<String>,
+    /// Duration of the last completed audio block per metered device or route.
+    /// Older daemons and taps awaiting their first block omit this information.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub meter_block_ns: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

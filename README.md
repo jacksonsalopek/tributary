@@ -42,7 +42,7 @@ Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWir
 
 Each source, virtual output and monitor has a horizontal VU meter for every channel. The line on each meter marks 0 VU, calibrated to a sine wave peaking at −18 dBFS. A steady tone reaches 99% of its settled reading in 300 ms. When a cable moves, the source meter continues to show its own channel and the destination meter follows its new mix. [Routing example](docs/screenshots/oled-routing.png)
 
-PipeWire updates the channel meters on each audio block. The editor requests fresh VU readings at 120 Hz (25 Hz with an older daemon) and interpolates between them on the display frame clock. Once the bars settle, their layer stops requesting frames.
+PipeWire updates the channel meters on each audio block. The editor requests fresh VU readings at 120 Hz (25 Hz with an older daemon) and interpolates between them on the display frame clock. For larger PipeWire buffers, the editor uses the measured duration of each tap’s audio block, up to 40 ms. Once the bars settle, their layer stops requesting frames.
 
 For the latest block on one device or route, open a reusable `Client::fast_meter(key)` and call `read()`. It returns the block sequence, per-channel peak amplitudes and calibrated VU values in one typed D-Bus call. The CLI equivalent is `tributaryctl levels KEY`, where a key is a device ID or `device-id/route-id`.
 

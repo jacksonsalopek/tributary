@@ -16,7 +16,17 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use tributary_sdk::metering::{VuLevels, channels};
+use tributary_sdk::{
+    Status,
+    metering::{VuLevels, channels},
+};
+
+fn presentation_interval(publication: Duration, block_ns: Option<&u64>) -> Duration {
+    // Publications can repeat a block while a coarse PipeWire graph is running.
+    // An exceptionally large block should still settle promptly after audio stops.
+    let block = Duration::from_nanos(block_ns.copied().unwrap_or_default());
+    publication.max(block.min(Duration::from_millis(40)))
+}
 
 #[derive(Default, Clone)]
 pub(super) struct MeterTracks(Rc<RefCell<BTreeMap<(String, usize), Track>>>);
@@ -33,7 +43,12 @@ impl MeterTracks {
         }
     }
 
-    pub(super) fn update_levels(&self, levels: &VuLevels, interval: Duration) -> bool {
+    pub(super) fn update_levels(
+        &self,
+        levels: &VuLevels,
+        publication: Duration,
+        status: &Status,
+    ) -> bool {
         let now = Instant::now();
         let mut changed = false;
         for ((key, channel), track) in self.0.borrow_mut().iter_mut() {
@@ -41,6 +56,7 @@ impl MeterTracks {
                 .get(*channel)
                 .copied()
                 .unwrap_or_default();
+            let interval = presentation_interval(publication, status.meter_block_ns.get(key));
             changed |= track
                 .motion
                 .change_target(now, fraction(amplitude), interval);
@@ -147,5 +163,29 @@ impl Render for WindowRoot {
                 AnyView::from(self.editor.clone()).cached(StyleRefinement::default().size_full()),
             )
             .child(self.meters.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_follows_fresh_audio_with_a_bounded_settling_time() {
+        let poll = Duration::from_secs_f64(1. / 120.);
+        let block = |frames: f64| Duration::from_secs_f64(frames / 48000.);
+        for frames in [256., 512., 1024.] {
+            let quantum = block(frames);
+            assert_eq!(
+                presentation_interval(poll, Some(&(quantum.as_nanos() as u64))),
+                poll.max(quantum)
+            );
+        }
+        assert_eq!(presentation_interval(poll, None), poll);
+        assert_eq!(presentation_interval(poll, Some(&0)), poll);
+        assert_eq!(
+            presentation_interval(poll, Some(&u64::MAX)),
+            Duration::from_millis(40)
+        );
     }
 }
