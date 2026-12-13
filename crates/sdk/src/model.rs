@@ -65,6 +65,8 @@ pub enum SourceKind {
     Application {
         property: AppProperty,
         value: String,
+        /// Suppress normal app playback while this enabled source feeds an enabled device.
+        /// Monitoring and recording are independent of this setting.
         mute_when_capturing: bool,
     },
     Device {

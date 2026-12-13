@@ -259,34 +259,6 @@ impl Graph {
         })
     }
 
-    fn captured_nodes(&self) -> HashSet<u32> {
-        // Follow actual connections upstream from recorders and monitor outputs.
-        // Tributary's own meter taps must never activate capture mute by themselves.
-        let mut upstream: HashMap<u32, Vec<u32>> = HashMap::new();
-        let mut consumers = Vec::new();
-        for (source, target) in self.linked_nodes() {
-            let Some(props) = self.nodes.get(&target) else {
-                continue;
-            };
-            if prop(props, "node.name").starts_with("tributary.") {
-                upstream.entry(target).or_default().push(source);
-            } else if prop(props, "media.class") == "Stream/Input/Audio"
-                || self.external_sink(target)
-            {
-                consumers.push(source);
-            }
-        }
-        let mut captured = HashSet::new();
-        while let Some(node) = consumers.pop() {
-            if captured.insert(node)
-                && let Some(inputs) = upstream.remove(&node)
-            {
-                consumers.extend(inputs);
-            }
-        }
-        captured
-    }
-
     fn node_for_port(&self, port: u32) -> Option<u32> {
         number(self.ports.get(&port)?, "node.id")
     }
@@ -386,17 +358,34 @@ fn route_gain(controls: &Controls) -> f32 {
     if controls.mute { 0.0 } else { controls.gain }
 }
 
-fn patch(graph: &Graph, from: u32, to: u32, wires: &[Wire], desired: &mut HashSet<Connection>) {
+fn patch<'a>(
+    graph: &Graph,
+    from: u32,
+    to: u32,
+    wires: &'a [Wire],
+) -> impl Iterator<Item = Connection> + use<'a> {
     let outputs = graph.ports(from, "out");
     let inputs = graph.ports(to, "in");
-    for wire in wires {
-        if let (Some(&output), Some(&input)) = (
-            outputs.get(usize::from(wire.from)),
-            inputs.get(usize::from(wire.to)),
-        ) {
-            desired.insert((output, input));
-        }
+    wires.iter().filter_map(move |wire| {
+        Some((
+            *outputs.get(usize::from(wire.from))?,
+            *inputs.get(usize::from(wire.to))?,
+        ))
+    })
+}
+
+/// Request all mapped links and report whether PipeWire has connected any of them.
+fn patch_source(
+    links: impl Iterator<Item = Connection>,
+    desired: &mut HashSet<Connection>,
+    existing: &HashSet<Connection>,
+) -> bool {
+    let mut connected = false;
+    for link in links {
+        desired.insert(link);
+        connected |= existing.contains(&link);
     }
+    connected
 }
 
 struct MeterPlan {
@@ -440,7 +429,7 @@ fn attach_meters(
         };
         meter.vu_gain = plan.vu_gain;
         for from in plan.sources {
-            patch(graph, from, meter.stream.node_id(), &plan.wires, desired);
+            desired.extend(patch(graph, from, meter.stream.node_id(), &plan.wires));
         }
     }
     Ok(())
@@ -470,7 +459,16 @@ impl Router {
         let mut jack_plans = HashMap::new();
         let mut active_links = HashSet::new();
         let mut muted_apps = HashSet::new();
-        let captured = graph.captured_nodes();
+        let existing: HashSet<Connection> = graph
+            .links
+            .values()
+            .filter_map(|props| {
+                Some((
+                    number(props, "link.output.port")?,
+                    number(props, "link.input.port")?,
+                ))
+            })
+            .collect();
         for device in config.devices.iter().filter(|device| device.enabled) {
             let count = device.channels.len();
             let sink = sink_name(&device.id);
@@ -578,26 +576,33 @@ impl Router {
                     }
                 }
                 requested_meters.insert(key, legacy);
-                if !source.wires.is_empty()
-                    && captured.contains(&destination)
+                let device_connected = patch_source(
+                    patch(graph, route, destination, &identity(count)),
+                    &mut desired,
+                    &existing,
+                );
+                let mute_direct = device_connected
                     && matches!(
                         source.kind,
                         SourceKind::Application {
                             mute_when_capturing: true,
                             ..
                         }
-                    )
-                {
-                    muted_apps.extend(inputs.iter().copied());
-                }
+                    );
                 if !inputs.is_empty() {
                     self.live_routes
                         .insert(format!("{}/{}", device.id, source.id));
                 }
                 for input in inputs {
-                    patch(graph, input, route, &source.wires, &mut desired);
+                    let source_connected = patch_source(
+                        patch(graph, input, route, &source.wires),
+                        &mut desired,
+                        &existing,
+                    );
+                    if mute_direct && source_connected {
+                        muted_apps.insert(input);
+                    }
                 }
-                patch(graph, route, destination, &identity(count), &mut desired);
             }
             for monitor in device
                 .monitors
@@ -648,8 +653,8 @@ impl Router {
                         },
                     );
                 }
-                patch(graph, from, route, &identity(count), &mut desired);
-                patch(graph, route, to, &monitor.wires, &mut active_links);
+                desired.extend(patch(graph, from, route, &identity(count)));
+                active_links.extend(patch(graph, route, to, &monitor.wires));
             }
         }
         let mut warning = None;
@@ -736,16 +741,6 @@ impl Router {
                 }
             }
         }
-        let existing: HashSet<Connection> = graph
-            .links
-            .values()
-            .filter_map(|props| {
-                Some((
-                    number(props, "link.output.port")?,
-                    number(props, "link.input.port")?,
-                ))
-            })
-            .collect();
         self.links.retain(|key, _| {
             desired.contains(key) && (existing.contains(key) || self.pending_links.contains(key))
         });
@@ -1032,6 +1027,26 @@ fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_requires_a_configured_link_on_this_stream() {
+        let existing = HashSet::from([(11, 20), (31, 20)]);
+        let mut desired = HashSet::new();
+        // The app still has an obsolete or manually patched channel. Its new
+        // mapping must actually connect before its normal output is silenced.
+        assert!(!patch_source(
+            [(11, 21)].into_iter(),
+            &mut desired,
+            &existing
+        ));
+        assert!(!patch_source(std::iter::empty(), &mut desired, &existing));
+        assert!(patch_source(
+            [(30, 21), (31, 20)].into_iter(),
+            &mut desired,
+            &existing
+        ));
+        assert_eq!(desired, HashSet::from([(11, 21), (30, 21), (31, 20)]));
+    }
 
     #[test]
     fn feedback_check_follows_branched_and_already_cyclic_graphs() {

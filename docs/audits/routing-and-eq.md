@@ -51,7 +51,7 @@ Both updated runs recorded zero meter paints during two seconds of settled silen
 
 Over two seconds on a 256-frame graph, a persistent SDK fast-meter reader measured 376 distinct audio blocks. Its local D-Bus round trip measured 0.36 ms at p95 alone and 0.37 ms with concurrent spectrum requests. Each 1,024-sample FFT request took about 21 ms at the median. These measurements exclude physical input and output latency.
 
-Application capture tests recorded a peak of 0.2500 in the virtual input and 0.0000 on the direct speaker route while capture mute was active. The selected output returned to 0.2500 after the last consumer disconnected. The suite covers explicit output targets, nested devices, monitor-only capture and simultaneous recorders. Locked playback can remain audible and surfaces a route warning. The running editor also passed gain-reset checks for Pass-Thru, hardware sources and monitors.
+Application capture tests recorded a peak of 0.2500 in the virtual input and 0.0000 on the direct speaker route while capture mute was active. The earlier consumer-activated policy restored the selected output to 0.2500 after the last consumer disconnected. The current switch keeps direct playback muted for the lifetime of the wired source, including when all monitors and recorders are off. The suite covers explicit output targets, nested devices, monitor-only capture and simultaneous recorders. Locked playback can remain audible and surfaces a route warning. The running editor also passed gain-reset checks for Pass-Thru, hardware sources and monitors.
 
 ## December 13 follow-up
 
