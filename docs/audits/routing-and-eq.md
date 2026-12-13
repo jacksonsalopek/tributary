@@ -36,7 +36,7 @@ The EQ reference includes basic tone controls, a ten-band equalizer, parametric 
 - The native UI smoke test used a private X11 display and synthetic PipeWire devices. It exercised invalid and corrected volume entry, mute, a second client's gain change, daemon reconnection, drag-to-wire, wire removal, keyboard Undo in the dialog, pointer Undo after Escape and the editor at 360 px wide. The GUI renewed its 12 Hz meter subscription after the restart.
 - The final workspace passed formatting, Clippy with warnings denied, the locked build and four Rust regression tests. Desktop entry and offline AppStream validation also passed. Run `scripts/test-isolated.sh` against the freshly built debug binaries to repeat the signal-level suite. The private test session keeps WirePlumber state and caches in its temporary directory.
 
-The running editor and compact layout are pictured in the repository. [OLED routing](../screenshots/oled-routing.png) · [Channel wiring](../screenshots/oled-wiring.png) · [Compact editor](../screenshots/oled-compact.png)
+The subsequent editor pass added switches, icon actions and uniform drag-only jacks. Desktop checks covered adding, moving and disconnecting cables, Undo, and cancelled or duplicate drops. The compact wiring dialog passed drag-to-connect and drag-to-disconnect checks. PipeWire port positions supply the stereo and mono labels. The screenshots show this revision. [OLED routing](../screenshots/oled-routing.png) · [Channel wiring](../screenshots/oled-wiring.png) · [Compact editor](../screenshots/oled-compact.png)
 
 ## Parallel follow-up work
 
