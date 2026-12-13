@@ -1,4 +1,24 @@
 //! Logical patch ports on a single virtual audio device. Channel indices are zero-based.
+//!
+//! Route the second stereo pair of a four-channel mix to headphones for cueing.
+//!
+//! ```
+//! use tributary_sdk::model::{Config, Device, Monitor};
+//! use tributary_sdk::routing::PatchPort;
+//!
+//! let mut mix = Device::new("Deck mix", 4);
+//! let mut cue = Monitor::new("Cue", "headphones", mix.channels.len(), 2);
+//! cue.wires.clear();
+//! for (output, headphone) in [(2, 0), (3, 1)] {
+//!     let input = PatchPort::Monitor(cue.id.clone(), headphone);
+//!     let (_, wire) = PatchPort::Output(output).connection(&input).unwrap();
+//!     cue.wires.push(wire);
+//! }
+//! mix.monitors.push(cue);
+//! let config = Config { devices: vec![mix], ..Config::default() };
+//! config.validate()?;
+//! # Ok::<(), anyhow::Error>(())
+//! ```
 
 use crate::model::Wire;
 use std::fmt;
