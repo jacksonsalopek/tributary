@@ -64,11 +64,16 @@ loop {
 }
 ```
 
-## Desktop colors
+## Appearance
 
-Tributary reads Omarchy’s active `omarchy/current/theme/colors.toml` from the XDG state or config directory. On native Hyprland, the active window border supplies a missing accent. Other desktops can provide their preferred light or dark appearance and accent through the Settings portal. The default is OLED black. Native color changes are checked every four seconds. [Omarchy palette](docs/screenshots/system-theme.png)
+Open the sidebar’s **Settings** gear and choose **Appearance**. Changes apply immediately and are saved for the next launch.
 
-On native Hyprland, the channel meters use the color stops from the active border gradient (`general:col.active_border`). The first color starts subdued at the quiet end on the left. As the level rises, the bar reveals more of the gradient, reaching the last color at full strength at the right edge. A single-color border, other desktops, and the Flatpak use the solid theme accent. [Quiet and near-peak channels](docs/screenshots/meter-level-gradient.png) · [Live Hyprland editor](docs/screenshots/editor-hyprland.png)
+- **Use system theming** uses your desktop colors. Choose **Automatic** to combine the Omarchy palette, native Hyprland border colors and desktop preferences. Choose **Hyprland**, **Omarchy** or **GTK** to use that source explicitly. If the source disappears, Tributary uses its built-in colors until it returns.
+- With system theming off, choose a **Primary color** from the swatches or enter a six-digit hex value. Tributary remembers it when you switch back to system colors. [Custom color in Light mode](docs/screenshots/appearance-custom-light.png)
+- **Color mode** offers **Light**, **Dark** and **Match**. Match follows the selected theme’s appearance or the desktop preference when you use a custom color. Without a scheme preference, the built-in appearance is OLED black.
+- **Minimal color** makes switches, volume sliders and cables grayscale. VU meters keep a solid color, and warnings retain their color. [Appearance settings](docs/screenshots/appearance-settings.png) · [Minimal color during playback](docs/screenshots/appearance-minimal.png)
+
+Omarchy supplies `omarchy/current/theme/colors.toml` from the XDG state or config directory. On native Hyprland, Automatic and Hyprland can display the active border gradient on the meters. The quieter end starts subdued on the left and the full-strength peak appears on the right. Native GTK reads GTK 4 and GTK 3 settings and GNOME interface preferences. Native sources are checked every four seconds. [Quiet and near-peak channels](docs/screenshots/meter-level-gradient.png)
 
 ## Flatpak
 
@@ -86,7 +91,7 @@ The Flatpak requests these permissions.
 - The PipeWire runtime socket lets the service discover audio endpoints, create virtual devices and links, and control routing. Its scope includes the user's PipeWire graph.
 - StatusNotifierWatcher displays the optional tray item. Desktop Notifications provides a fallback when there is no tray host.
 - Background, GlobalShortcuts and appearance settings use desktop portals.
-- Read-only access to the active Omarchy theme under `~/.config/omarchy/current` or `~/.local/state/omarchy/current` supplies the palette. If a custom theme symlink points outside these directories, reopen the Flatpak after switching its target. The Flatpak gets other desktop colors through the Settings portal.
+- Read-only access to the active Omarchy theme under `~/.config/omarchy/current` or `~/.local/state/omarchy/current` supplies the palette. If a custom theme symlink points outside these directories, reopen the Flatpak after switching its target. In the Flatpak, **Automatic** can use the desktop palette from the Settings portal. **GTK** can use GNOME interface settings when the portal exposes them. Direct Hyprland border colors require the native build.
 
 ## Verification
 
