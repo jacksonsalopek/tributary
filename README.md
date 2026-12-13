@@ -6,6 +6,10 @@ Tributary creates persistent virtual microphones and playback devices on Linux. 
 
 Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. The cable icon in a source or monitor header opens **Channel Mapping** at any window width. The adjacent trash icon removes that source or monitor.
 
+Use the sidebar button or **Ctrl+B** to give the routing editor more room. Drag the sidebar’s right edge to resize it. With the edge focused, use the arrow keys for smaller adjustments. The editor remembers your layout the next time you open it. [Collapsed sidebar](docs/screenshots/sidebar-collapsed.png)
+
+Application sources show their installed desktop icons when available. In a monitor header, an accented speaker means the output is connected, even during silence. An amber broken plug signals an unavailable output or a pending connection. Hover over the icon or name for details. [Disconnected monitor](docs/screenshots/monitor-disconnected.png)
+
 Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. Double-click anywhere on the slider to restore it to 100%. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag.
 
 The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bus interface. `tributaryd` owns the live PipeWire nodes and links. It restores them from `$XDG_CONFIG_HOME/tributary/config.json` (usually `~/.config/tributary/config.json`). PipeWire and WirePlumber own the graph clock and scheduling. Active paths use passive internal links where possible, and gain filters transfer controls through lock-free atomics and ramp gain on the audio thread.
