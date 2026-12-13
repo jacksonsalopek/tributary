@@ -728,8 +728,7 @@ fn channel_labels(
                 .width
         })
         .fold(px(0.), gpui::Pixels::max);
-    // The editable name needs its two borders and horizontal padding.
-    (labels, (width.ceil() + px(6.)).clamp(px(24.), px(180.)))
+    (labels, width.ceil().min(px(180.)))
 }
 
 fn channel_readout(
@@ -1364,6 +1363,8 @@ impl View {
             .map(|(pair, names)| {
                 let remove = device.id.clone();
                 let (labels, label_width) = channel_labels(names, pair * 2, window);
+                // Allow for the rename button’s border and padding and keep short names clickable.
+                let label_width = (label_width + px(6.)).max(px(24.));
                 patch_node()
                     .id(("pair", pair))
                     .flex_shrink_0()
@@ -1544,9 +1545,6 @@ impl View {
     ) -> impl IntoElement {
         let key = metering::route_key(&device.id, &route.id);
         let levels = metering::channels(&self.levels, &key);
-        let toggle_id = (device.id.clone(), route.id.clone());
-        let delete_id = (device.id.clone(), route.id.clone());
-        let edit_id = (device.id.clone(), route.id.clone());
         let monitor = route.monitor;
         let controls = self.route_controls(device, &route, cx);
         let labels = if monitor {
@@ -1569,6 +1567,7 @@ impl View {
                     let name = div()
                         .min_w_0()
                         .text_color(rgb(palette().text))
+                        .when(!monitor, |name| name.text_right())
                         .truncate()
                         .child(label);
                     channel_row()
@@ -1581,44 +1580,10 @@ impl View {
                 }))
         };
         let capture = (device.id.clone(), route.id.clone());
-        let wire_count = route.wires.len();
         let waiting = device.enabled && route.dynamic && !self.status.live_routes.contains(&key);
-        let enabled = route.controls.enabled;
         patch_node()
             .id(gpui::SharedString::from(route.id.clone()))
-            .child(
-                row()
-                    .h(px(42.))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(palette().control))
-                    .justify_between()
-                    .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
-                        palette().accent
-                    } else {
-                        palette().muted
-                    })))
-                    .child(heading(route.name.clone()).flex_1().min_w_0().truncate())
-                    .child(switch(
-                        "toggle",
-                        enabled,
-                        format!(
-                            "{} {}",
-                            if enabled { "Disable" } else { "Enable" },
-                            route.name
-                        ),
-                        self.show_workspace_hints(),
-                        cx,
-                        move |view, _, _| {
-                            view.edit_route(
-                                &toggle_id.0,
-                                &toggle_id.1,
-                                |controls, _| controls.enabled = !controls.enabled,
-                                None,
-                            );
-                        },
-                    )),
-            )
+            .child(self.route_header(device, &route, cx))
             .when(waiting, |card| {
                 card.child(
                     subdued(if monitor {
@@ -1637,7 +1602,82 @@ impl View {
                     .px_2()
                     .py_1()
                     .border_t_1()
-                    .border_color(rgb(palette().control))
+                    .border_color(rgb(palette().control)),
+            )
+            .when_some(route.capture_mute, |card, active| {
+                card.child(
+                    row()
+                        .px_3()
+                        .py_1()
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(rgb(palette().control))
+                        .child(subdued("Mute when capturing"))
+                        .child(switch(
+                            "capture-mute",
+                            active,
+                            if active {
+                                "Keep playback audible during capture"
+                            } else {
+                                "Mute playback during capture"
+                            },
+                            self.show_workspace_hints(),
+                            cx,
+                            move |view, _, _| {
+                                view.edit_device(
+                                    &capture.0,
+                                    |device| {
+                                        if let Some(source) = device
+                                            .sources
+                                            .iter_mut()
+                                            .find(|source| source.id == capture.1)
+                                            && let SourceKind::Application {
+                                                mute_when_capturing,
+                                                ..
+                                            } = &mut source.kind
+                                        {
+                                            *mute_when_capturing = !*mute_when_capturing;
+                                        }
+                                    },
+                                    None,
+                                );
+                            },
+                        )),
+                )
+            })
+    }
+
+    fn route_header(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
+        let toggle_id = (device.id.clone(), route.id.clone());
+        let delete_id = (device.id.clone(), route.id.clone());
+        let edit_id = (device.id.clone(), route.id.clone());
+        let enabled = route.controls.enabled;
+        let monitor = route.monitor;
+        let wire_count = route.wires.len();
+        row()
+            .h(px(42.))
+            .px_3()
+            .border_b_1()
+            .border_color(rgb(palette().control))
+            .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
+                palette().accent
+            } else {
+                palette().muted
+            })))
+            .child(
+                heading(route.name.clone())
+                    .id("route-name")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(self.show_workspace_hints(), |name| {
+                        name.tooltip(hint(route.name.clone()))
+                    }),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap_0()
                     .child(icon_button(
                         "wires",
                         icons::WIRING,
@@ -1683,47 +1723,25 @@ impl View {
                         },
                     )),
             )
-            .when_some(route.capture_mute, |card, active| {
-                card.child(
-                    row()
-                        .px_3()
-                        .py_1()
-                        .justify_between()
-                        .border_t_1()
-                        .border_color(rgb(palette().control))
-                        .child(subdued("Mute when capturing"))
-                        .child(switch(
-                            "capture-mute",
-                            active,
-                            if active {
-                                "Keep playback audible during capture"
-                            } else {
-                                "Mute playback during capture"
-                            },
-                            self.show_workspace_hints(),
-                            cx,
-                            move |view, _, _| {
-                                view.edit_device(
-                                    &capture.0,
-                                    |device| {
-                                        if let Some(source) = device
-                                            .sources
-                                            .iter_mut()
-                                            .find(|source| source.id == capture.1)
-                                            && let SourceKind::Application {
-                                                mute_when_capturing,
-                                                ..
-                                            } = &mut source.kind
-                                        {
-                                            *mute_when_capturing = !*mute_when_capturing;
-                                        }
-                                    },
-                                    None,
-                                );
-                            },
-                        )),
-                )
-            })
+            .child(switch(
+                "toggle",
+                enabled,
+                format!(
+                    "{} {}",
+                    if enabled { "Disable" } else { "Enable" },
+                    route.name
+                ),
+                self.show_workspace_hints(),
+                cx,
+                move |view, _, _| {
+                    view.edit_route(
+                        &toggle_id.0,
+                        &toggle_id.1,
+                        |controls, _| controls.enabled = !controls.enabled,
+                        None,
+                    );
+                },
+            ))
     }
 
     fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {

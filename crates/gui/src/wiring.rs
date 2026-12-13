@@ -589,6 +589,7 @@ impl Editor {
                                         .min_w_0()
                                         .truncate()
                                         .text_color(rgb(palette().muted))
+                                        .when(left && !self.monitor, |name| name.text_right())
                                         .child(label),
                                     label_width,
                                     levels,
