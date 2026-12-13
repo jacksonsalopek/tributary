@@ -233,31 +233,42 @@ struct NativeSources {
 
 impl NativeSources {
     fn discover() -> Self {
+        let sandboxed = super::portal::sandboxed();
         let home = env::var_os("HOME").map(PathBuf::from);
-        let xdg = |var, fallback: &str| {
-            env::var_os(var)
+        let root = |native, host| {
+            env::var_os(if sandboxed { host } else { native })
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .or_else(|| home.as_ref().map(|p| p.join(fallback)))
         };
-        let palettes = [
-            xdg("XDG_STATE_HOME", ".local/state"),
-            xdg("XDG_CONFIG_HOME", ".config"),
+        // Flatpak remaps XDG roots to the app's private storage. Omarchy
+        // itself also supports its conventional state/config locations.
+        let mut palettes = Vec::new();
+        for base in [
+            root("XDG_STATE_HOME", "HOST_XDG_STATE_HOME"),
+            home.as_ref().map(|p| p.join(".local/state")),
+            root("XDG_CONFIG_HOME", "HOST_XDG_CONFIG_HOME"),
+            home.as_ref().map(|p| p.join(".config")),
         ]
         .into_iter()
         .flatten()
-        .map(|root| root.join("omarchy/current/theme/colors.toml"))
-        .collect();
-        let socket = env::var_os("WAYLAND_DISPLAY")
-            .and_then(|_| env::var_os("HYPRLAND_INSTANCE_SIGNATURE"))
-            .and_then(|sig| {
+        {
+            let file = base.join("omarchy/current/theme/colors.toml");
+            if !palettes.contains(&file) {
+                palettes.push(file);
+            }
+        }
+        let socket = if !sandboxed && env::var_os("WAYLAND_DISPLAY").is_some() {
+            env::var_os("HYPRLAND_INSTANCE_SIGNATURE").and_then(|sig| {
                 env::var_os("XDG_RUNTIME_DIR").map(|root| {
                     PathBuf::from(root)
                         .join("hypr")
                         .join(sig)
                         .join(".socket.sock")
                 })
-            });
+            })
+        } else {
+            None
+        };
         Self { palettes, socket }
     }
 
@@ -344,24 +355,22 @@ async fn watch_portal(updates: async_channel::Sender<Change>) {
 pub fn start(cx: &mut App) {
     let (updates, changes) = async_channel::unbounded();
     glib::MainContext::default().spawn_local(watch_portal(updates.clone()));
-    if !super::portal::sandboxed() {
-        cx.background_executor()
-            .spawn(async move {
-                let sources = NativeSources::discover();
-                let mut previous = None;
-                loop {
-                    let colors = sources.read();
-                    if previous != Some(colors) {
-                        previous = Some(colors);
-                        if updates.send(Change::Native(colors)).await.is_err() {
-                            break;
-                        }
+    cx.background_executor()
+        .spawn(async move {
+            let sources = NativeSources::discover();
+            let mut previous = None;
+            loop {
+                let colors = sources.read();
+                if previous != Some(colors) {
+                    previous = Some(colors);
+                    if updates.send(Change::Native(colors)).await.is_err() {
+                        break;
                     }
-                    Timer::after(Duration::from_secs(4)).await;
                 }
-            })
-            .detach();
-    }
+                Timer::after(Duration::from_secs(4)).await;
+            }
+        })
+        .detach();
     cx.spawn(async move |cx| {
         let (mut native, mut desktop) = (Colors::default(), Appearance::default());
         while let Ok(change) = changes.recv().await {
