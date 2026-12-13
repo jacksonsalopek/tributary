@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+toml = "0.8"
 gpui = "=0.2.2"
 gio = "0.21"
 futures = "0.3"

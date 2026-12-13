@@ -1,4 +1,4 @@
-use super::{ACCENT, BORDER, CARD, CONTROL, HOVER, MUTED, TEXT, View};
+use super::{View, palette};
 use gpui::{
     App, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
@@ -47,11 +47,11 @@ impl gpui::Render for Tip {
             .max_w(px(320.))
             .px_2()
             .py_1()
-            .bg(rgb(CARD))
+            .bg(rgb(palette().card))
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
-            .text_color(rgb(TEXT))
+            .border_color(rgb(palette().border))
+            .text_color(rgb(palette().text))
             .text_xs()
             .child(self.0.clone())
     }
@@ -75,7 +75,7 @@ pub fn action(
         .cursor_pointer()
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus(|style| style.border_color(rgb(ACCENT)))
+        .focus(|style| style.border_color(rgb(palette().accent)))
         .on_click(cx.listener(move |view, _, window, cx| {
             callback(view, window, cx);
             cx.notify();
@@ -85,7 +85,7 @@ pub fn action(
 pub fn glyph(path: &'static str) -> gpui::Svg {
     gpui::svg()
         .path(path)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(palette().muted))
         .size(px(16.))
         .flex_shrink_0()
 }
@@ -106,9 +106,15 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .text_color(rgb(MUTED))
-        .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-        .child(glyph(icon).group_hover("icon-button", |style| style.text_color(rgb(TEXT))))
+        .text_color(rgb(palette().muted))
+        .hover(|style| {
+            style
+                .bg(rgb(palette().hover))
+                .text_color(rgb(palette().text))
+        })
+        .child(
+            glyph(icon).group_hover("icon-button", |style| style.text_color(rgb(palette().text))),
+        )
         .when(show_hint && !cx.has_active_drag(), |control| {
             control.tooltip(hint(description))
         })
@@ -130,13 +136,21 @@ pub fn switch(
         .px(px(2.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if enabled { ACCENT } else { 0x677172 }))
-        .bg(rgb(if enabled { ACCENT } else { CONTROL }))
+        .border_color(rgb(if enabled {
+            palette().accent
+        } else {
+            palette().muted
+        }))
+        .bg(rgb(if enabled {
+            palette().accent
+        } else {
+            palette().control
+        }))
         .when(enabled, |track| track.justify_end())
         .child(div().size(px(12.)).rounded_full().bg(rgb(if enabled {
-            0x10342f
+            palette().on_accent
         } else {
-            0xb8c3c2
+            palette().muted
         })));
     action(id, cx, callback)
         .w(px(36.))
@@ -146,7 +160,7 @@ pub fn switch(
         .flex()
         .items_center()
         .justify_center()
-        .hover(|style| style.bg(rgb(HOVER)))
+        .hover(|style| style.bg(rgb(palette().hover)))
         .child(track)
         .when(show_hint && !cx.has_active_drag(), |control| {
             control.tooltip(hint(description))
