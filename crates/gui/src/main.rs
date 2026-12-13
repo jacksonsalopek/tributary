@@ -1216,11 +1216,7 @@ impl View {
                     .border_color(rgb(palette().border))
                     .flex_shrink_0()
                     .child(self.sidebar_toggle(true, narrow, cx))
-                    .child(
-                        self.connection_status(!narrow && width < px(240.))
-                            .ml_2()
-                            .flex_1(),
-                    )
+                    .child(self.connection_status(true).ml_2().flex_1())
                     .child(icon_button(
                         "shortcuts",
                         icons::KEYBOARD,
