@@ -10,6 +10,7 @@ serde_json.workspace = true
 zbus.workspace = true
 tributary-sdk.workspace = true
 pipewire.workspace = true
+xkbcommon = { version = "0.8", default-features = false }
 
 ksni = { version = "0.3", features = ["blocking"] }
 async-io = "2"

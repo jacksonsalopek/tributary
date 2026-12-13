@@ -1,5 +1,6 @@
 mod engine;
 mod gain;
+mod hyprland;
 mod meter;
 mod peak_delivery;
 mod shortcuts;
@@ -18,6 +19,7 @@ use zbus::{fdo, object_server::SignalEmitter};
 
 struct Router {
     path: PathBuf,
+    native_shortcuts: Arc<hyprland::Manager>,
     snapshot: Arc<Mutex<Snapshot>>,
     status: Arc<Mutex<Status>>,
     peaks: Arc<Mutex<peak_delivery::MeterFrames>>,
@@ -39,7 +41,7 @@ impl Router {
     ) -> fdo::Result<u64> {
         let config: Config = serde_json::from_str(configuration).map_err(invalid)?;
         config.validate().map_err(invalid)?;
-        let revision = {
+        let (revision, actions_changed) = {
             let mut snapshot = self.snapshot.lock().unwrap();
             if revision != snapshot.revision {
                 return Err(fdo::Error::Failed(
@@ -68,9 +70,13 @@ impl Router {
                 }
                 return Err(failed(error));
             }
+            let actions_changed = hyprland::actions_changed(&snapshot.config, &next.config);
             *snapshot = next;
-            snapshot.revision
+            (snapshot.revision, actions_changed)
         };
+        if actions_changed {
+            self.native_shortcuts.config_changed();
+        }
         if let Err(error) = Self::changed(&emitter, revision).await {
             eprintln!("Cannot signal configuration change: {error}");
         }
@@ -93,11 +99,34 @@ impl Router {
         &self,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> fdo::Result<()> {
+        if self.native_shortcuts.available() {
+            return self.native_shortcuts.assign().map_err(failed);
+        }
         let snapshot = self.snapshot.lock().unwrap().clone();
         self.shortcuts
             .configure(connection, snapshot)
             .await
             .map_err(failed)
+    }
+
+    async fn shortcut_settings(
+        &self,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> fdo::Result<String> {
+        let settings = if self.native_shortcuts.available() {
+            self.native_shortcuts.settings().map_err(failed)?
+        } else {
+            self.shortcuts.settings(connection).await.map_err(failed)?
+        };
+        serde_json::to_string(&settings).map_err(failed)
+    }
+
+    fn assign_shortcuts(&self) -> fdo::Result<()> {
+        self.native_shortcuts.assign().map_err(failed)
+    }
+
+    fn set_shortcut(&self, action: &str, chord: &str) -> fdo::Result<()> {
+        self.native_shortcuts.set(action, chord).map_err(failed)
     }
 
     fn subscribe_peaks(
@@ -150,12 +179,12 @@ fn invalid(error: impl std::fmt::Display) -> fdo::Error {
     fdo::Error::InvalidArgs(error.to_string())
 }
 
-fn save(path: &Path, config: &Config) -> Result<()> {
+fn save(path: &Path, config: &impl serde::Serialize) -> Result<()> {
     let parent = path
         .parent()
         .context("Configuration needs a parent directory")?;
     fs::create_dir_all(parent)?;
-    let temporary = parent.join(".config.json.tmp");
+    let temporary = path.with_extension("json.tmp");
     let mut file = File::create(&temporary)?;
     serde_json::to_writer_pretty(&mut file, config)?;
     file.write_all(b"\n")?;
@@ -187,11 +216,13 @@ fn main() -> Result<()> {
     let peaks = Arc::new(Mutex::new(peak_delivery::MeterFrames::default()));
     let subscriptions = Arc::new(peak_delivery::Subscriptions::default());
     let shortcuts = Arc::new(shortcuts::Shortcuts::default());
+    let native_shortcuts = hyprland::Manager::new(&path, snapshot.clone())?;
     let connection = zbus::blocking::connection::Builder::session()?
         .name(SERVICE)?
         .serve_at(
             PATH,
             Router {
+                native_shortcuts: native_shortcuts.clone(),
                 path,
                 snapshot: snapshot.clone(),
                 status: status.clone(),
@@ -201,6 +232,7 @@ fn main() -> Result<()> {
             },
         )?
         .build()?;
+    native_shortcuts.watch();
     shortcuts::listen(connection.clone(), shortcuts);
     peak_delivery::start(connection, subscriptions, peaks.clone());
     tray::start(snapshot.clone());
