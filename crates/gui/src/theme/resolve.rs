@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Default)]
 pub(super) struct ThemeState {
     pub prefs: Preferences,
-    pub desktop: Appearance,
+    pub portal: PortalColors,
     pub native: NativeColors,
 }
 
@@ -13,14 +13,19 @@ impl ThemeState {
             ThemeSource::Auto => true,
             ThemeSource::Omarchy => self.native.omarchy.is_some(),
             ThemeSource::Hyprland => self.native.hyprland.is_some(),
-            ThemeSource::Gtk => self.native.gtk.is_some(),
+            ThemeSource::Gtk => self.native.gtk.is_some() || self.portal.gtk.is_some(),
         }
     }
 
     pub fn resolve(self) -> Palette {
-        let gtk = self.native.gtk.unwrap_or_default();
+        let native_gtk = self.native.gtk.unwrap_or_default();
+        let portal_gtk = self.portal.gtk.unwrap_or_default();
+        let gtk = Appearance {
+            light: native_gtk.light.or(portal_gtk.light),
+            accent: native_gtk.accent.or(portal_gtk.accent),
+        };
         let mut host = Appearance {
-            light: self.desktop.light.or(gtk.light),
+            light: self.portal.appearance.light.or(gtk.light),
             accent: None,
         };
         let mut colors = Colors::default();
@@ -31,7 +36,7 @@ impl ThemeState {
                     if let Some(border) = self.native.hyprland {
                         colors.apply_border(border);
                     }
-                    host.accent = self.desktop.accent.or(gtk.accent);
+                    host.accent = self.portal.appearance.accent.or(gtk.accent);
                 }
                 ThemeSource::Hyprland => {
                     if let Some(border) = self.native.hyprland {
@@ -137,9 +142,12 @@ mod tests {
                     accent: Some(0x5159a9),
                 }),
             },
-            desktop: Appearance {
-                light: Some(false),
-                accent: Some(0xa85005),
+            portal: PortalColors {
+                appearance: Appearance {
+                    light: Some(false),
+                    accent: Some(0xa85005),
+                },
+                gtk: None,
             },
             ..ThemeState::default()
         }
@@ -187,7 +195,7 @@ mod tests {
         assert_eq!(custom.accent, state.prefs.primary);
         assert_eq!(custom.meter_gradient, None);
         assert_eq!(custom.background, OLED.background);
-        state.desktop = Appearance {
+        state.portal.appearance = Appearance {
             light: Some(true),
             accent: Some(0xffffff),
         };

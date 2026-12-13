@@ -64,7 +64,7 @@ fn interface_appearance(
     schema: &gio::SettingsSchema,
     gnome_session: bool,
 ) -> Appearance {
-    let value = |name| {
+    interface_values(|name| {
         // Installing GTK applications also installs the schema on other desktops.
         // There we only use values the user has actually configured.
         if !schema.has_key(name) {
@@ -74,7 +74,10 @@ fn interface_appearance(
         } else {
             settings.user_value(name)
         }
-    };
+    })
+}
+
+pub(super) fn interface_values(value: impl Fn(&str) -> Option<glib::Variant>) -> Appearance {
     Appearance {
         light: value("color-scheme")
             .and_then(|v| scheme(v.str()?))
