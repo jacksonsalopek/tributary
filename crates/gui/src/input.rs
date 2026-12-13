@@ -528,7 +528,9 @@ impl Element for TextElement {
             .max(cursor_pos - visible_width)
             .min((line.width - visible_width).max(px(0.)));
         let text_left = bounds.left() - scroll_x;
-        let (selection, cursor) = if selected_range.is_empty() {
+        let (selection, cursor) = if !input.focus_handle.is_focused(window) {
+            (None, None)
+        } else if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
@@ -588,9 +590,7 @@ impl Element for TextElement {
                 window.paint_quad(selection);
             }
             line.paint(origin, window.line_height(), window, cx).ok();
-            if focus_handle.is_focused(window)
-                && let Some(cursor) = prepaint.cursor.take()
-            {
+            if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
             }
         });
