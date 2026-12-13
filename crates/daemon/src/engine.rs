@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tributary_sdk::{
     Endpoint, EndpointKind, Snapshot, Status,
@@ -285,6 +285,13 @@ impl Graph {
             }
         }
         captured
+    }
+
+    // Target metadata is restored before WirePlumber finishes moving the stream.
+    // Removing its sink while the link still exists can pause the player via MPRIS.
+    fn silent_sink_linked(&self) -> bool {
+        self.node(SILENT_SINK)
+            .is_some_and(|sink| self.linked_nodes().any(|(_, target)| target == sink))
     }
 
     fn node_for_port(&self, port: u32) -> Option<u32> {
@@ -657,7 +664,7 @@ impl Router {
             let redirect = metadata.redirect(&muted_apps, graph);
             warning = redirect.warning;
             pending |= redirect.pending;
-            if !muted_apps.is_empty() {
+            if !muted_apps.is_empty() || graph.silent_sink_linked() {
                 wanted.insert(
                     SILENT_SINK.into(),
                     (
@@ -912,6 +919,7 @@ fn session(
         .register();
     let quit = mainloop.clone();
     let shutdown_sync = Rc::new(Cell::new(None));
+    let shutdown_started = Cell::new(None::<Instant>);
     let requested_sync = shutdown_sync.clone();
     let synced_loop = mainloop.clone();
     let _core_events = core
@@ -937,11 +945,22 @@ fn session(
         let mainloop = mainloop.clone();
         move |_| {
             if STOPPING.load(Ordering::Relaxed) {
-                if shutdown_sync.get().is_none() {
-                    if let Some((_, metadata)) = metadata.borrow().as_ref()
-                        && metadata.redirect(&HashSet::new(), &graph.borrow()).pending
-                        && let Ok(seq) = core.sync(0)
-                    {
+                let now = Instant::now();
+                let started = shutdown_started.get().unwrap_or(now);
+                shutdown_started.set(Some(started));
+                // A session manager can vanish while stopping. Bound the wait for
+                // its link changes and for the final PipeWire server round trip.
+                if now.duration_since(started) >= Duration::from_secs(2) {
+                    mainloop.quit();
+                } else if shutdown_sync.get().is_none() {
+                    let graph = graph.borrow();
+                    if let Some((_, metadata)) = metadata.borrow().as_ref() {
+                        metadata.redirect(&HashSet::new(), &graph);
+                        if graph.silent_sink_linked() {
+                            return;
+                        }
+                    }
+                    if let Ok(seq) = core.sync(0) {
                         shutdown_sync.set(Some(seq));
                     } else {
                         mainloop.quit();
