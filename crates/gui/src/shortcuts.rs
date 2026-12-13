@@ -1,50 +1,75 @@
-use super::{Dialog, View, button, column, heading, row, subdued};
-use gpui::{ClipboardItem, Context, Div, Window, div, prelude::*};
-use tributary_sdk::{Client, shortcuts::actions};
+use super::{Dialog, View, button, column, controls, heading, icons, palette, row, subdued};
+use gpui::{Context, Div, KeyDownEvent, Window, div, prelude::*, px, rgb};
+use std::rc::Rc;
+use tributary_sdk::{
+    Client,
+    model::Config,
+    shortcuts::{ShortcutAction, ShortcutBackend, ShortcutChord, ShortcutSettings},
+};
 
+#[derive(Default)]
 pub struct Setup {
-    hyprland_example: Option<(&'static str, &'static str)>,
-    launcher: String,
-    feedback: Option<&'static str>,
-    copied: Option<String>,
+    settings: Option<ShortcutSettings>,
+    recording: Option<String>,
+    feedback: Option<String>,
+    feedback_action: Option<String>,
+    // A request may finish after the user has closed and reopened the pane.
+    instance: Rc<()>,
+}
+
+enum Request {
+    Read,
+    Assign { action: String, chord: String },
+    Choose,
+}
+
+impl Request {
+    fn run(&self) -> anyhow::Result<ShortcutSettings> {
+        let client = Client::connect()?;
+        match self {
+            Self::Read => {}
+            Self::Assign { action, chord } => client.set_shortcut(action, chord)?,
+            Self::Choose => client.configure_shortcuts()?,
+        }
+        client.shortcut_settings()
+    }
+
+    fn error_message(&self, error: &anyhow::Error) -> &'static str {
+        let error = format!("{error:#}").to_ascii_lowercase();
+        if error.contains("canceled") || error.contains("cancelled") {
+            "Shortcut setup canceled."
+        } else if error.contains("in use")
+            || error.contains("already")
+            || error.contains("conflict")
+        {
+            "That shortcut is already in use. Choose another combination."
+        } else if error.contains("no longer") || error.contains("unknown action") {
+            "That action is no longer available."
+        } else {
+            match self {
+                Self::Read => "Couldn’t load global shortcuts from the audio service.",
+                Self::Assign { .. } => "Couldn’t save the shortcut. Please try again.",
+                Self::Choose => "Your desktop couldn’t open its shortcut chooser.",
+            }
+        }
+    }
 }
 
 impl Setup {
-    fn new() -> Self {
-        let hyprland = std::env::var("XDG_CURRENT_DESKTOP")
-            .unwrap_or_default()
-            .split(':')
-            .any(|desktop| desktop.eq_ignore_ascii_case("Hyprland"))
-            || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
-        let launcher = if super::portal::sandboxed() {
-            "flatpak run --command=tributaryctl audio.fluid.Tributary".into()
-        } else {
-            std::env::current_exe()
-                .ok()
-                .map(|path| path.with_file_name("tributaryctl"))
-                .filter(|path| path.is_file())
-                .map(|path| gio::glib::shell_quote(path).to_string_lossy().into_owned())
-                .unwrap_or_else(|| "tributaryctl".into())
+    pub(super) fn configuration_changed(&mut self, config: &Config) {
+        let exists = |id: &str| match ShortcutAction::from_id(id) {
+            Some(ShortcutAction::ToggleDevice(id)) => config.device(id).is_some(),
+            Some(ShortcutAction::ToggleSourceMute { device, source }) => config
+                .device(device)
+                .is_some_and(|d| d.sources.iter().any(|s| s.id == source)),
+            None => false,
         };
-        let hyprland_example = hyprland.then(|| {
-            if gio::glib::user_config_dir()
-                .join("hypr/hyprland.lua")
-                .is_file()
-            {
-                (
-                    "hyprland.lua",
-                    "hl.bind(\"SUPER + F9\", hl.dsp.exec_cmd([[COMMAND]]))",
-                )
-            } else {
-                ("hyprland.conf", "bind = SUPER, F9, exec, COMMAND")
-            }
-        });
-        Self {
-            hyprland_example,
-            launcher,
-            feedback: None,
-            copied: None,
+        if self.recording.as_deref().is_some_and(|id| !exists(id)) {
+            self.recording = None;
+            self.feedback_action = None;
+            self.feedback = Some("That action is no longer available.".to_owned());
         }
+        self.feedback_action = self.feedback_action.take().filter(|id| exists(id));
     }
 
     pub(super) fn render(&self, view: &View, cx: &Context<View>) -> Div {
@@ -55,85 +80,292 @@ impl Setup {
             return column().child(subdued("Create a virtual device to assign a shortcut."));
         }
         let mut body = column().gap_3();
-        if let Some((file, example)) = self.hyprland_example {
-            body = body
-                .child(subdued(format!(
-                    "In {file}, replace COMMAND with a copied action and choose an unused key."
-                )))
-                .child(div().font_family("monospace").text_sm().child(example));
-        } else {
-            body = body.child(subdued("Open your desktop’s shortcut settings, or copy a command for a custom keyboard shortcut."));
-            if view.shortcut_setup_pending {
-                body = body.child(subdued("Waiting for desktop settings…"));
+        if self.feedback_action.is_none()
+            && let Some(feedback) = &self.feedback
+        {
+            body = body.child(subdued(feedback.clone()));
+        }
+        let Some(settings) = &self.settings else {
+            return if view.shortcut_setup_pending {
+                body.child(subdued("Loading shortcuts…"))
             } else {
-                body = body.child(row().child(button(
-                    "setup-shortcuts",
-                    "Open desktop settings",
+                body.child(row().child(button(
+                    "retry-shortcuts",
+                    "Try again",
                     cx,
-                    |view, _, cx| view.configure_desktop_shortcuts(cx),
-                )));
+                    |view, _, cx| {
+                        view.request_shortcuts(Request::Read, cx);
+                    },
+                )))
+            };
+        };
+        match settings.backend {
+            ShortcutBackend::Unavailable => {
+                return body.child(subdued("This desktop doesn’t provide global shortcuts."));
             }
-        }
-        if let Some(feedback) = self.feedback {
-            body = body.child(subdued(feedback));
-        }
-        let rows = actions(&snapshot.config)
-            .enumerate()
-            .map(|(index, (action, label))| {
-                let id = action.id();
-                let copied = self.copied.as_ref() == Some(&id);
-                // Config validation restricts action IDs to ASCII letters, numbers and hyphens.
-                let command = format!("{} {}", self.launcher, action.command_args().join(" "));
-                row().py_1().child(heading(label).flex_1().min_w_0()).child(
-                    button(
-                        ("copy-command", index),
-                        if copied { "Copied" } else { "Copy command" },
+            ShortcutBackend::Portal => {
+                body = body.child(subdued(
+                    "Choose key combinations in your desktop’s shortcut chooser.",
+                ));
+                body = if view.shortcut_setup_pending {
+                    body.child(subdued("Waiting for your desktop…"))
+                } else {
+                    body.child(row().child(button(
+                        "choose-shortcuts",
+                        "Choose shortcuts…",
                         cx,
-                        move |view, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                            if let Some(Dialog::Shortcuts(setup)) = &mut view.dialog {
-                                setup.copied = Some(id.clone());
-                            }
+                        |view, _, cx| {
+                            view.request_shortcuts(Request::Choose, cx);
                         },
-                    )
-                    .flex_shrink_0(),
+                    )))
+                };
+            }
+            ShortcutBackend::Hyprland => {}
+        }
+        body.children(snapshot.config.devices.iter().map(|device| {
+            let group = column()
+                .gap_0()
+                .child(
+                    heading(device.name.clone())
+                        .pb_1()
+                        .text_color(rgb(palette().accent_text)),
                 )
-            });
-        body.child(column().children(rows))
+                .child(self.action_row(
+                    ShortcutAction::ToggleDevice(&device.id),
+                    "Turn device on or off".to_owned(),
+                    settings,
+                    view,
+                    cx,
+                ));
+            group.children(device.sources.iter().map(|source| {
+                self.action_row(
+                    ShortcutAction::ToggleSourceMute {
+                        device: &device.id,
+                        source: &source.id,
+                    },
+                    format!("Mute or unmute {}", source.name),
+                    settings,
+                    view,
+                    cx,
+                )
+            }))
+        }))
+    }
+
+    fn action_row(
+        &self,
+        action: ShortcutAction<'_>,
+        name: String,
+        settings: &ShortcutSettings,
+        view: &View,
+        cx: &Context<View>,
+    ) -> gpui::Stateful<Div> {
+        let id = action.id();
+        let assigned = settings.bindings.get(&id);
+        let recording = self.recording.as_ref() == Some(&id);
+        let mut line = row()
+            .min_h(px(40.))
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(name));
+        if settings.backend == ShortcutBackend::Hyprland && !view.shortcut_setup_pending {
+            let record_id = id.clone();
+            let label = if recording {
+                "Press keys…"
+            } else {
+                assigned.map_or("Set shortcut", String::as_str)
+            };
+            line = line.child(
+                button("record", label.to_owned(), cx, move |view, _, _| {
+                    if let Some(Dialog::Shortcuts(setup)) = &mut view.dialog {
+                        setup.recording = Some(record_id.clone());
+                        setup.feedback_action = None;
+                        setup.feedback = None;
+                    }
+                })
+                .flex_shrink_0()
+                .max_w(gpui::relative(0.58))
+                .truncate()
+                .when(recording, |button| {
+                    button.border_color(rgb(palette().accent))
+                }),
+            );
+            if assigned.is_some() {
+                let clear_id = id.clone();
+                line = line.child(controls::icon_button(
+                    "clear",
+                    icons::CLOSE,
+                    "Remove shortcut",
+                    true,
+                    cx,
+                    move |view, _, cx| {
+                        view.request_shortcuts(
+                            Request::Assign {
+                                action: clear_id.clone(),
+                                chord: String::new(),
+                            },
+                            cx,
+                        )
+                    },
+                ));
+            }
+        } else {
+            line = line
+                .child(subdued(assigned.map_or("Unassigned", String::as_str).to_owned()).text_sm());
+        }
+        column()
+            .id(gpui::SharedString::from(id.clone()))
+            .gap_0()
+            .border_t_1()
+            .border_color(rgb(palette().border))
+            .child(line)
+            .when(self.feedback_action.as_ref() == Some(&id), |row| {
+                row.when_some(self.feedback.as_ref(), |row, message| {
+                    row.child(subdued(message.clone()).pb_2().text_xs())
+                })
+            })
+            .when(
+                recording && self.feedback_action.as_ref() != Some(&id),
+                |row| {
+                    row.child(
+                        subdued("Press your key combination. Esc cancels.")
+                            .pb_2()
+                            .text_xs(),
+                    )
+                },
+            )
+            .when_some(settings.issues.get(&id), |row, issue| {
+                row.child(subdued(issue.clone()).pb_2().text_xs())
+            })
     }
 }
 
 impl View {
-    pub(super) fn open_shortcuts(&mut self, window: &mut Window) {
+    pub(super) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
-        self.dialog = Some(Dialog::Shortcuts(Setup::new()));
+        self.dialog = Some(Dialog::Shortcuts(Setup::default()));
         window.focus(&self.dialog_focus);
+        self.request_shortcuts(Request::Read, cx);
     }
 
-    fn configure_desktop_shortcuts(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn shortcut_window_activation(&mut self, active: bool, cx: &mut Context<Self>) {
+        if let Some(Dialog::Shortcuts(setup)) = &mut self.dialog {
+            if !active && setup.recording.take().is_some() {
+                cx.notify();
+            } else if active
+                && setup
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.backend == ShortcutBackend::Portal)
+            {
+                self.request_shortcuts(Request::Read, cx);
+            }
+        }
+    }
+
+    pub(super) fn shortcut_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Dialog::Shortcuts(setup)) = &mut self.dialog else {
+            return;
+        };
+        let Some(action) = setup.recording.clone() else {
+            return;
+        };
+        let key = &event.keystroke.key;
+        // GPUI folds Shift into the keysym for punctuation, even when the
+        // compositor needs the physical modifier to register the chord.
+        let mut mods = event.keystroke.modifiers;
+        mods.shift |= window.modifiers().shift;
+        if key == "tab" && !mods.control && !mods.alt && !mods.platform && !mods.function {
+            setup.recording = None;
+            setup.feedback = None;
+            setup.feedback_action = None;
+            cx.notify();
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        if key == "escape" {
+            setup.recording = None;
+            setup.feedback_action = None;
+            setup.feedback = None;
+            cx.notify();
+            return;
+        }
+        let chord = match ShortcutChord::new(mods.control, mods.alt, mods.shift, mods.platform, key)
+        {
+            Ok(chord) => chord.to_string(),
+            Err(error) => {
+                setup.feedback_action = Some(action);
+                setup.feedback = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        if setup.settings.as_ref().is_some_and(|settings| {
+            settings
+                .bindings
+                .iter()
+                .any(|(id, binding)| id != &action && binding == &chord)
+        }) {
+            setup.feedback_action = Some(action);
+            setup.feedback =
+                Some("Another action uses that shortcut. Choose another combination.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.request_shortcuts(Request::Assign { action, chord }, cx);
+    }
+
+    fn request_shortcuts(&mut self, request: Request, cx: &mut Context<Self>) {
+        let Some(Dialog::Shortcuts(setup)) = &mut self.dialog else {
+            return;
+        };
         if self.shortcut_setup_pending {
             return;
         }
+        setup.feedback = None;
+        setup.feedback_action = None;
+        setup.recording = None;
         self.shortcut_setup_pending = true;
-        let task = cx.background_spawn(async {
-            Client::connect().and_then(|client| client.configure_shortcuts())
+        let instance = setup.instance.clone();
+        let action_id = match &request {
+            Request::Assign { action, .. } => Some(action.clone()),
+            _ => None,
+        };
+        let task = cx.background_spawn(async move {
+            request.run().map_err(|error| {
+                eprintln!("Global Shortcuts: {error:#}");
+                request.error_message(&error).to_owned()
+            })
         });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
                 view.shortcut_setup_pending = false;
                 if let Some(Dialog::Shortcuts(setup)) = &mut view.dialog {
-                    setup.feedback = Some(match result {
-                        Ok(()) => "Shortcut setup was sent to your desktop.",
-                        Err(error) if error.to_string().contains("Shortcut setup canceled") => "Shortcut setup canceled.",
-                        Err(error) => {
-                            eprintln!("Global Shortcuts: {error:#}");
-                            "Desktop shortcut setup is unavailable. Copy a command to assign it in your keyboard settings."
+                    match result {
+                        Ok(settings) => setup.settings = Some(settings),
+                        Err(error) if Rc::ptr_eq(&instance, &setup.instance) => {
+                            setup.feedback = Some(error);
+                            setup.feedback_action = action_id;
+                            if let Some(snapshot) = &view.snapshot {
+                                setup.configuration_changed(&snapshot.config);
+                            }
                         }
-                    });
+                        Err(_) => view.request_shortcuts(Request::Read, cx),
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             });
-        }).detach();
+        })
+        .detach();
+        cx.notify();
     }
 }
