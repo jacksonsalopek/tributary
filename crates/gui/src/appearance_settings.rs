@@ -1,0 +1,448 @@
+use crate::{
+    Dialog, TextInput, View, column, controls, heading, hint, palette, primary, row, subdued,
+    switch,
+    theme::{self, ColorMode, ThemeSource},
+};
+use gpui::{Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, rgb};
+use tributary_sdk::model::Preferences;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    General,
+    Appearance,
+}
+
+pub(super) struct Settings {
+    tab: Tab,
+    pub(super) general: Option<Preferences>,
+    color_input: Entity<TextInput>,
+    color_text: String,
+}
+
+const PRESETS: [(&str, u32); 6] = [
+    ("Teal", 0x77dfd3),
+    ("Blue", 0x78acff),
+    ("Violet", 0xb294f5),
+    ("Rose", 0xf193b6),
+    ("Amber", 0xf3bc70),
+    ("Green", 0x9acc8c),
+];
+
+fn parse_color(value: &str) -> Option<u32> {
+    let value = value.trim();
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    (digits.len() == 6 && digits.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(digits, 16).ok())
+        .flatten()
+}
+
+fn divider() -> Div {
+    div().flex_shrink_0().h(px(1.)).bg(rgb(palette().border))
+}
+
+fn setting_label(label: &'static str) -> Div {
+    div().font_weight(FontWeight::MEDIUM).child(label)
+}
+
+fn setting_row(label: &'static str, detail: Option<&'static str>) -> Div {
+    row().min_h(px(44.)).gap_3().justify_between().child(
+        column()
+            .flex_1()
+            .gap_1()
+            .child(setting_label(label))
+            .when_some(detail, |col, detail| col.child(subdued(detail).text_xs())),
+    )
+}
+
+fn segments() -> Div {
+    row()
+        .gap_0()
+        .p(px(3.))
+        .rounded_md()
+        .bg(rgb(palette().control))
+}
+
+fn segment(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    cx: &Context<View>,
+    choose: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> Stateful<Div> {
+    controls::action(id, cx, choose)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_1()
+        .min_w_0()
+        .h(px(29.))
+        .px_1()
+        .rounded_sm()
+        .text_xs()
+        .whitespace_nowrap()
+        .font_weight(FontWeight::MEDIUM)
+        .child(label)
+        .when(active, |item| {
+            item.bg(rgb(palette().panel))
+                .border_color(rgb(palette().border))
+                .text_color(rgb(palette().text))
+        })
+        .when(!active, |item| {
+            item.text_color(rgb(palette().muted))
+                .hover(|style| style.bg(rgb(palette().hover)))
+        })
+}
+
+impl Settings {
+    pub(super) fn new(general: Option<Preferences>, cx: &mut Context<View>) -> Self {
+        let color_text = format!("#{:06X}", theme::preferences().primary);
+        let color_input = cx.new(|cx| TextInput::new(&color_text, "#RRGGBB", cx));
+        cx.observe(&color_input, |view, input, cx| {
+            let Some(Dialog::Settings(settings)) = &mut view.dialog else {
+                return;
+            };
+            let text = input.read(cx).value();
+            if input != settings.color_input || text == settings.color_text {
+                return;
+            }
+            settings.color_text = text.to_owned();
+            if settings.tab == Tab::Appearance
+                && !theme::preferences().system
+                && let Some(color) = parse_color(text)
+            {
+                view.change_appearance(cx, |prefs| prefs.primary = color);
+            }
+            cx.notify();
+        })
+        .detach();
+        Self {
+            tab: if general.is_some() {
+                Tab::General
+            } else {
+                Tab::Appearance
+            },
+            general,
+            color_input,
+            color_text,
+        }
+    }
+
+    pub(super) fn render(&self, view: &View, cx: &Context<View>) -> Div {
+        let tabs = [
+            (Tab::General, "tab-general", "General"),
+            (Tab::Appearance, "tab-appearance", "Appearance"),
+        ];
+        let tab_bar = row()
+            .gap_4()
+            .border_b_1()
+            .border_color(rgb(palette().border))
+            .children(tabs.into_iter().map(|(tab, id, label)| {
+                let active = self.tab == tab;
+                let underline = div()
+                    .h(px(2.))
+                    .w_full()
+                    .when(active, |line| line.bg(rgb(palette().accent)));
+                controls::action(id, cx, move |view, _, _| {
+                    if let Some(Dialog::Settings(settings)) = &mut view.dialog {
+                        settings.tab = tab;
+                    }
+                })
+                .h(px(33.))
+                .rounded_sm()
+                .px_1()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .text_color(rgb(if active {
+                    palette().text
+                } else {
+                    palette().muted
+                }))
+                .hover(|style| style.text_color(rgb(palette().text)))
+                .child(heading(label).mt(px(2.)))
+                .child(underline)
+            }));
+        let page = match self.tab {
+            Tab::Appearance => self.appearance_page(cx),
+            Tab::General => match &self.general {
+                Some(prefs) if view.snapshot.is_some() => self.general_page(prefs, cx),
+                _ => subdued("General settings are available when the audio service is connected.")
+                    .py_2(),
+            },
+        };
+        column().gap_4().child(tab_bar).child(page)
+    }
+
+    fn general_page(&self, prefs: &Preferences, cx: &Context<View>) -> Div {
+        let saved = prefs.clone();
+        let step = |increase: bool| {
+            let (id, label, description, next) = if increase {
+                (
+                    "more",
+                    "+",
+                    "More channels",
+                    prefs.default_channels.saturating_add(2).min(64),
+                )
+            } else {
+                (
+                    "fewer",
+                    "−",
+                    "Fewer channels",
+                    prefs.default_channels.saturating_sub(2).max(2),
+                )
+            };
+            let control = if next != prefs.default_channels {
+                controls::action(id, cx, move |view, _, _| {
+                    if let Some(prefs) = view.general_draft() {
+                        prefs.default_channels = next;
+                    }
+                })
+                .hover(|style| style.bg(rgb(palette().hover)))
+                .tooltip(hint(description))
+            } else {
+                div().id(id).text_color(rgb(palette().muted)).opacity(0.45)
+            };
+            control
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .child(label)
+        };
+        column()
+            .gap_0()
+            .child(setting_row("Open at login", None).child(switch(
+                "login",
+                prefs.start_at_login,
+                "Open at login",
+                true,
+                cx,
+                |view, _, _| {
+                    if let Some(p) = view.general_draft() {
+                        p.start_at_login = !p.start_at_login;
+                    }
+                },
+            )))
+            .child(divider())
+            .child(setting_row("Show system tray icon", None).child(switch(
+                "tray",
+                prefs.show_tray,
+                "Show system tray icon",
+                true,
+                cx,
+                |view, _, _| {
+                    if let Some(p) = view.general_draft() {
+                        p.show_tray = !p.show_tray;
+                    }
+                },
+            )))
+            .child(divider())
+            .child(
+                setting_row("Default output channels", None).child(
+                    row()
+                        .gap_0()
+                        .rounded_md()
+                        .bg(rgb(palette().control))
+                        .child(step(false))
+                        .child(
+                            div()
+                                .w(px(26.))
+                                .text_center()
+                                .child(prefs.default_channels.to_string()),
+                        )
+                        .child(step(true)),
+                ),
+            )
+            .child(primary(
+                controls::action("save-preferences", cx, move |view, window, cx| {
+                    if view.save_preferences(saved.clone(), cx) {
+                        view.dialog = None;
+                        window.focus(&view.focus);
+                    }
+                })
+                .child("Save"),
+            ))
+    }
+
+    fn appearance_page(&self, cx: &Context<View>) -> Div {
+        let prefs = theme::preferences();
+        let sources = [
+            (ThemeSource::Auto, "source-auto", "Automatic"),
+            (ThemeSource::Hyprland, "source-hyprland", "Hyprland"),
+            (ThemeSource::Omarchy, "source-omarchy", "Omarchy"),
+            (ThemeSource::Gtk, "source-gtk", "GTK"),
+        ];
+        let modes = [
+            (ColorMode::Light, "mode-light", "Light"),
+            (ColorMode::Dark, "mode-dark", "Dark"),
+            (ColorMode::Match, "mode-match", "Match"),
+        ];
+        let color_choice = if prefs.system {
+            column()
+                .gap_2()
+                .child(setting_label("Theme source"))
+                .child(
+                    segments().children(sources.into_iter().map(|(source, id, label)| {
+                        segment(id, label, source == prefs.source, cx, move |view, _, cx| {
+                            view.change_appearance(cx, |prefs| prefs.source = source);
+                        })
+                    })),
+                )
+                .when(!theme::source_available(prefs.source), |group| {
+                    group.child(
+                        subdued("Using built-in colors until this source is available.").text_xs(),
+                    )
+                })
+        } else {
+            self.primary_color(prefs, cx)
+        };
+        column()
+            .gap_3()
+            .child(setting_row("Use system theming", None).child(switch(
+                "use-system-theming",
+                prefs.system,
+                "Use system theming",
+                true,
+                cx,
+                |view, _, cx| {
+                    view.change_appearance(cx, |prefs| prefs.system = !prefs.system);
+                },
+            )))
+            .child(color_choice.pb_1())
+            .child(divider())
+            .child(
+                setting_row("Color mode", None).child(segments().w(px(166.)).children(
+                    modes.into_iter().map(|(mode, id, label)| {
+                        segment(id, label, mode == prefs.mode, cx, move |view, _, cx| {
+                            view.change_appearance(cx, |prefs| prefs.mode = mode);
+                        })
+                        .when(mode == ColorMode::Match, |item| {
+                            item.tooltip(hint("Match the system appearance"))
+                        })
+                    }),
+                )),
+            )
+            .child(divider())
+            .child(
+                setting_row(
+                    "Minimal color",
+                    Some("Use grayscale controls and a single color for VU meters."),
+                )
+                .child(switch(
+                    "minimal-color",
+                    prefs.minimal,
+                    "Minimal color",
+                    true,
+                    cx,
+                    |view, _, cx| {
+                        view.change_appearance(cx, |prefs| prefs.minimal = !prefs.minimal);
+                    },
+                )),
+            )
+    }
+
+    fn primary_color(&self, prefs: theme::Preferences, cx: &Context<View>) -> Div {
+        // Keep the exact color editable in Minimal Color without a row of colored presets.
+        let swatches = row()
+            .gap_1()
+            .children(PRESETS.into_iter().map(|(name, color)| {
+                controls::action(name, cx, move |view, _, cx| {
+                    if view.change_appearance(cx, |prefs| prefs.primary = color)
+                        && let Some(Dialog::Settings(settings)) = &view.dialog
+                    {
+                        settings.color_input.update(cx, |input, cx| {
+                            input.set_value(&format!("#{color:06X}"), cx)
+                        });
+                    }
+                })
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .when(prefs.primary == color, |swatch| {
+                    swatch.border_color(rgb(palette().text))
+                })
+                .child(div().size(px(18.)).rounded_full().bg(rgb(color)))
+                .tooltip(hint(name))
+            }));
+        column()
+            .gap_2()
+            .child(setting_label("Primary color"))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_between()
+                    .when(!prefs.minimal, |line| line.child(swatches))
+                    .child(
+                        row()
+                            .gap_2()
+                            .when(
+                                prefs.minimal
+                                    || !PRESETS.iter().any(|(_, color)| *color == prefs.primary),
+                                |line| {
+                                    line.child(
+                                        div()
+                                            .size(px(16.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(rgb(palette().muted))
+                                            .bg(rgb(prefs.primary)),
+                                    )
+                                },
+                            )
+                            .child(div().w(px(106.)).child(self.color_input.clone())),
+                    ),
+            )
+            .when(parse_color(&self.color_text).is_none(), |group| {
+                group.child(subdued("Enter six hex digits, such as #77DFD3.").text_xs())
+            })
+    }
+}
+
+impl View {
+    fn general_draft(&mut self) -> Option<&mut Preferences> {
+        let Dialog::Settings(settings) = self.dialog.as_mut()? else {
+            return None;
+        };
+        settings.general.as_mut()
+    }
+
+    fn change_appearance(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut theme::Preferences),
+    ) -> bool {
+        let mut prefs = theme::preferences();
+        change(&mut prefs);
+        if let Err(error) = theme::set_preferences(prefs, cx) {
+            self.notice(error, None);
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_color;
+
+    #[test]
+    fn a_custom_primary_color_needs_a_complete_rgb_triplet() {
+        assert_eq!(parse_color(" #a1B2c3 "), Some(0xa1b2c3));
+        assert_eq!(parse_color("000000"), Some(0));
+        for invalid in [
+            "#",
+            "#abc",
+            "+01234",
+            "0x123456",
+            "#112233ff",
+            "12345g",
+            "１２３",
+        ] {
+            assert_eq!(parse_color(invalid), None);
+        }
+    }
+}
