@@ -17,3 +17,6 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 freedesktop-icons = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "webp"] }
 resvg = { version = "0.45", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
