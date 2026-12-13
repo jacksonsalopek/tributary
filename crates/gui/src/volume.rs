@@ -87,24 +87,24 @@ impl Drag {
     }
 
     pub(super) fn still_current(&self, config: &Config) -> bool {
-        config
-            .device(&self.device)
-            .and_then(|device| {
-                device
-                    .sources
-                    .iter()
-                    .find(|s| s.id == self.route)
-                    .map(|s| &s.controls)
-                    .or_else(|| {
-                        device
-                            .monitors
-                            .iter()
-                            .find(|m| m.id == self.route)
-                            .map(|m| &m.controls)
-                    })
-            })
-            .is_some_and(|c| c.gain == self.applied)
+        route_gain(config, &self.device, &self.route) == Some(self.applied)
     }
+}
+
+fn route_gain(config: &Config, device: &str, route: &str) -> Option<f32> {
+    let device = config.device(device)?;
+    device
+        .sources
+        .iter()
+        .find(|s| s.id == route)
+        .map(|s| s.controls.gain)
+        .or_else(|| {
+            device
+                .monitors
+                .iter()
+                .find(|m| m.id == route)
+                .map(|m| m.controls.gain)
+        })
 }
 
 impl View {
@@ -275,13 +275,17 @@ impl View {
                     )
                     .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
                         if view.volume_drag.is_none()
+                            && let Some(current) = view
+                                .snapshot
+                                .as_ref()
+                                .and_then(|s| route_gain(&s.config, &key_device, &key_route))
                             && let Some(next) = keyboard_gain(
                                 &event.keystroke.key,
                                 event.keystroke.modifiers.shift,
-                                saved,
+                                current,
                             )
                         {
-                            view.set_gain(&key_device, &key_route, saved, next);
+                            view.set_gain(&key_device, &key_route, current, next);
                             cx.stop_propagation();
                             cx.notify();
                         }
