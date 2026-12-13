@@ -178,6 +178,18 @@ def record_stereo_peak(target, monitor=False):
     return tuple(max(abs(frame[channel]) for frame in frames) for channel in (0, 1))
 
 
+def check_spectrum(key, channel, amplitude):
+    frame = json.loads(call("spectrum", key, str(channel)))
+    bins = frame["magnitudes"]
+    size, rate = frame["fft_size"], frame["sample_rate"]
+    assert len(bins) == size // 2 + 1 and rate == 48000
+    peak = max(range(len(bins)), key=bins.__getitem__)
+    assert abs(peak * rate / size - 1000) <= rate / size / 2
+    # This 1 kHz tone lies between bins. A Hann window reduces the peak by <1.5 dB.
+    assert 0.83 * amplitude <= bins[peak] <= 1.01 * amplitude, (key, channel, bins[peak])
+    print(f"Spectrum {key} channel {channel}: bin {peak}, amplitude {bins[peak]:.4f}")
+
+
 def check_channel_levels(output):
     device = call("create", "Jack meter test")
     try:
@@ -212,6 +224,8 @@ def check_channel_levels(output):
                     call("wire", device, source, "add", "1", "2")
                     call("wire", device, source, "add", "2", "1")
                     expect_levels("VU on swapped source wires", (.18,.36), (.36,.18), (.36,.18))
+                    check_spectrum(f"{device}/{source}", 1, .18)
+                    check_spectrum(device, 1, .36)
                     call("wire", device, monitor, "remove", "2", "2")
                     call("wire", device, monitor, "add", "2", "1")
                     expect_levels("VU on summed monitor jack", (.18,.36), (.36,.18), (.18,0.))

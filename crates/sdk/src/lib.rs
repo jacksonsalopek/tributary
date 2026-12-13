@@ -87,7 +87,7 @@ pub trait Router {
     fn replace_configuration(&self, revision: u64, configuration: &str) -> zbus::Result<u64>;
     fn audio_status(&self) -> zbus::Result<String>;
     fn peaks(&self) -> zbus::Result<String>;
-    fn spectrum(&self, key: &str, channel: u32) -> zbus::Result<String>;
+    fn spectrum(&self, key: &str, channel: u32) -> zbus::Result<spectrum::SpectrumFrame>;
     fn vu_levels(&self) -> zbus::Result<String>;
     fn fast_levels(&self, key: &str) -> zbus::Result<(u64, Vec<f64>, Vec<f64>)>;
     fn subscribe_vu(&self, rate: u8) -> zbus::Result<()>;
@@ -212,7 +212,7 @@ impl Client {
     /// Capture a fresh 1,024-sample spectrum. Use a device or route meter key and a
     /// zero-based channel. An idle tap without complete PCM returns an error.
     pub fn spectrum(&self, key: &str, channel: u32) -> Result<spectrum::SpectrumFrame> {
-        Ok(serde_json::from_str(&RouterProxy::new(&self.connection)?.spectrum(key, channel)?)?)
+        Ok(RouterProxy::new(&self.connection)?.spectrum(key, channel)?)
     }
 
     pub fn peaks(&self) -> Result<Peaks> {

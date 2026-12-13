@@ -58,8 +58,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if let ["spectrum", key, channel] = args.as_slice() {
-        let channel = channel.parse::<u32>()?.checked_sub(1).context("Channel numbers start at 1")?;
-        println!("{}", serde_json::to_string(&client.spectrum(key, channel)?)?);
+        let channel = channel
+            .parse::<u32>()?
+            .checked_sub(1)
+            .context("Channel numbers start at 1")?;
+        println!(
+            "{}",
+            serde_json::to_string(&client.spectrum(key, channel)?)?
+        );
         return Ok(());
     }
     if args == ["vu"] {

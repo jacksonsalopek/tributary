@@ -42,6 +42,18 @@ Each source, virtual output and monitor has a horizontal VU meter for every chan
 
 Use `tributaryctl vu` for one reading, `tributaryctl watch-vu 12` for a 12 Hz stream, or `tributaryctl watch-peaks 12` to measure peaks. Rust clients can use `Client::vu_levels` or subscribe with `Client::watch_meters` and `MeterKind::Vu` or `MeterKind::Peak`. The SDK also provides channel labels, endpoint lookup, route constructors and port connection checks. Its four-channel cue example sends channels 3–4 to headphones. [SDK routing example](crates/sdk/src/routing.rs)
 
+For frequency analysis, `tributaryctl spectrum "$DEVICE" 1` captures a fresh spectrum of channel 1. Use `"$DEVICE/$ROUTE"` for a source or monitor. Each request collects 1,024 signed samples at 48 kHz and returns 513 Hann-windowed magnitudes from DC through 24 kHz in 46.875 Hz steps. Magnitudes use linear peak amplitude. A bin-centred sine at 0 dBFS reads 1. An inactive graph with no complete PCM window has a 350 ms capture timeout. The audio thread copies samples only while a client is waiting.
+
+A Rust client can request the next window as soon as it finishes displaying the previous one. SDK channel indices start at zero.
+
+```rust
+let client = tributary_sdk::Client::connect()?;
+loop {
+    let frame = client.spectrum(&device_id, 0)?;
+    draw_spectrum(&frame.magnitudes, frame.sample_rate, frame.fft_size);
+}
+```
+
 ## Desktop colors
 
 Tributary reads Omarchy’s active `omarchy/current/theme/colors.toml` from the XDG state or config directory. On native Hyprland, the active window border supplies a missing accent. Other desktops can provide their preferred light or dark appearance and accent through the Settings portal. The default is OLED black. Native color changes are checked every four seconds. [Hyprland window](docs/screenshots/editor-hyprland.png) · [Omarchy palette](docs/screenshots/system-theme.png)
