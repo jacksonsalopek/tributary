@@ -263,9 +263,13 @@ def check_monitor_handoff(device, source, default, alternate, expect_signal):
     # the virtual source would change the conditions of the reported transition.
     monitor = call("monitor", device, default)
     expect_signal("Monitor on default output, direct muted", default, 0.25, 0.125)
-    call("control", device, source, "capture-mute", "false")
-    left, right = record_stereo_peak(default, monitor=True)
-    assert left > 0.05 and right > 0.12, f"Default output stopped during handoff: {(left, right)}"
+    samples = record_stereo(default, monitor=True, during=lambda: call(
+        "control", device, source, "capture-mute", "false"))
+    # The second stream carries constant positive samples on R. Read across
+    # the handoff to catch a pause even when output has recovered by the end.
+    for start in range(12000, 48000, 2400):
+        frames = struct.iter_unpack("<ff", samples[start * 8:(start + 2400) * 8])
+        assert max(right for _, right in frames) > 0.10, f"Playback stopped at frame {start}"
     call("control", device, monitor, "disable")
     expect_signal("Default output after disabling same-output monitor", default, 0.25, 0.125)
     call("remove-route", device, monitor)
@@ -292,7 +296,7 @@ def check_monitor_handoff(device, source, default, alternate, expect_signal):
     call("remove-route", device, monitor)
 
 
-def record_stereo_peak(target, monitor=False):
+def record_stereo(target, monitor=False, during=None):
     args = ["pw-cat", "--record", "--target", target, *PCM]
     if monitor:
         args.extend(["--properties", "{ stream.capture.sink = true }"])
@@ -307,9 +311,17 @@ def record_stereo_peak(target, monitor=False):
                     chunk = os.read(recorder.stdout.fileno(), 32768)
                     assert chunk, "Recording ended early"
                     samples.extend(chunk)
+                    if during and len(samples) >= 12000 * 8:
+                        during()
+                        during = None
         finally:
             recorder.terminate()
             recorder.wait(timeout=5)
+    return samples
+
+
+def record_stereo_peak(target, monitor=False):
+    samples = record_stereo(target, monitor)
     # Skip stream startup and the gain ramp. Compare a quarter-second of settled audio.
     frames = list(struct.iter_unpack("<ff", samples[36000 * 8:48000 * 8]))
     return tuple(max(abs(frame[channel]) for frame in frames) for channel in (0, 1))
