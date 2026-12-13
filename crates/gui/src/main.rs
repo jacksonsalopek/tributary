@@ -145,6 +145,7 @@ impl View {
         })
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
+            view.shortcut_window_activation(window.is_window_active(), cx);
             if !window.is_window_active() && view.cancel_volume() {
                 cx.notify();
             }
@@ -210,6 +211,9 @@ impl View {
                     .is_some_and(|drag| !drag.still_current(&snapshot.config))
                 {
                     self.volume_drag = None;
+                }
+                if let Some(Dialog::Shortcuts(setup)) = &mut self.dialog {
+                    setup.configuration_changed(&snapshot.config);
                 }
                 self.snapshot = Some(snapshot);
                 self.fix_selection();
@@ -1198,7 +1202,7 @@ impl View {
                         "Global Shortcuts",
                         self.show_workspace_hints(),
                         cx,
-                        |view, window, _| view.open_shortcuts(window),
+                        |view, window, cx| view.open_shortcuts(window, cx),
                     ))
                     .when_some(self.snapshot.as_ref(), |bar, snapshot| {
                         let preferences = snapshot.config.preferences.clone();
@@ -2014,6 +2018,9 @@ impl View {
             .p_4()
             .occlude()
             .track_focus(&self.dialog_focus)
+            .when(matches!(dialog, Dialog::Shortcuts(_)), |overlay| {
+                overlay.capture_key_down(cx.listener(Self::shortcut_key))
+            })
             .bg(gpui::rgba(0x000000b5))
             .child(
                 column()
