@@ -2,8 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::io::{self, Read};
 use tributary_sdk::{
     Client, EndpointKind,
-    model::{AppProperty, Config, Controls, Device, Monitor, Source, SourceKind, Wire, identity},
-    new_id,
+    model::{AppProperty, Config, Device, Monitor, Source, SourceKind, Wire},
 };
 
 const HELP: &str = "tributaryctl <command>
@@ -22,7 +21,9 @@ const HELP: &str = "tributaryctl <command>
   wire DEVICE ROUTE add|remove FROM TO
   preferences CHANNELS START_AT_LOGIN SHOW_TRAY
 
-Device and route IDs are in export. Wire channel numbers start at 1.
+Device and route IDs are in export. A route is a source or monitor.
+The hardware source selects an input device. A monitor selects an output device.
+Cable channel numbers start at 1.
 Import reads a versioned JSON configuration from standard input.";
 
 fn main() -> Result<()> {
@@ -117,13 +118,10 @@ fn main() -> Result<()> {
             let (name, kind, count) = match rest {
                 ["pass"] => ("Pass-Thru".to_owned(), SourceKind::PassThru, 64),
                 ["hardware", node] => {
-                    let endpoint = client
-                        .status()?
-                        .endpoints
-                        .into_iter()
-                        .find(|e| e.kind == EndpointKind::Input && e.node == *node);
-                    let (name, count) =
-                        endpoint.map_or_else(|| ((*node).to_owned(), 0), |e| (e.name, e.channels));
+                    let status = client.status()?;
+                    let endpoint = status.endpoint(EndpointKind::Input, node);
+                    let (name, count) = endpoint
+                        .map_or_else(|| ((*node).to_owned(), 0), |e| (e.name.clone(), e.channels));
                     (
                         name,
                         SourceKind::Hardware {
@@ -151,18 +149,8 @@ fn main() -> Result<()> {
                     };
                     let channels = client
                         .status()?
-                        .endpoints
-                        .into_iter()
-                        .filter(|endpoint| {
-                            endpoint.kind == EndpointKind::Application
-                                && endpoint
-                                    .property
-                                    .is_some_and(|key| key.key() == property.key())
-                                && endpoint.value.as_deref() == Some(*value)
-                        })
-                        .map(|endpoint| endpoint.channels)
-                        .max()
-                        .unwrap_or(0);
+                        .application_endpoint(property, value)
+                        .map_or(0, |endpoint| endpoint.channels);
                     (
                         (*value).to_owned(),
                         SourceKind::Application {
@@ -186,21 +174,13 @@ fn main() -> Result<()> {
         ["monitor", id, node] => {
             let device = device(config, id)?;
             let status = client.status()?;
-            let endpoint = status
-                .endpoints
-                .iter()
-                .find(|endpoint| endpoint.node == *node);
-            let monitor = Monitor {
-                id: new_id(),
-                name: endpoint.map_or(*node, |endpoint| &endpoint.name).into(),
-                node: (*node).into(),
-                controls: Controls::default(),
-                wires: identity(
-                    endpoint
-                        .map_or(2, |endpoint| endpoint.channels)
-                        .min(device.channels.len()),
-                ),
-            };
+            let endpoint = status.endpoint(EndpointKind::Output, node);
+            let monitor = Monitor::new(
+                endpoint.map_or(*node, |output| output.name.as_str()),
+                *node,
+                device.channels.len(),
+                endpoint.map_or(0, |output| output.channels),
+            );
             let route_id = monitor.id.clone();
             device.monitors.push(monitor);
             client.replace(snapshot.revision, config)?;
@@ -209,9 +189,7 @@ fn main() -> Result<()> {
         }
         ["remove-route", id, route] => {
             let device = device(config, id)?;
-            find_route(device, route)?;
-            device.sources.retain(|item| &item.id != route);
-            device.monitors.retain(|item| &item.id != route);
+            anyhow::ensure!(device.remove_route(route), "Unknown route");
         }
         ["control", id, route, "capture-mute", value] => {
             let source = device(config, id)?
@@ -229,7 +207,9 @@ fn main() -> Result<()> {
             *mute_when_capturing = value.parse()?;
         }
         ["control", id, route, action, value @ ..] => {
-            let (controls, _) = find_route(device(config, id)?, route)?;
+            let (controls, _) = device(config, id)?
+                .route_mut(route)
+                .context("Unknown route")?;
             match (*action, value) {
                 ("enable", []) => controls.enabled = true,
                 ("disable", []) => controls.enabled = false,
@@ -241,7 +221,9 @@ fn main() -> Result<()> {
             }
         }
         ["wire", id, route, action, from, to] => {
-            let (_, wires) = find_route(device(config, id)?, route)?;
+            let (_, wires) = device(config, id)?
+                .route_mut(route)
+                .context("Unknown route")?;
             let channel = |value: &str| -> Result<u8> {
                 value
                     .parse::<u8>()?
@@ -267,23 +249,6 @@ fn main() -> Result<()> {
 
 fn device<'a>(config: &'a mut Config, id: &str) -> Result<&'a mut Device> {
     config
-        .devices
-        .iter_mut()
-        .find(|device| device.id == id)
+        .device_mut(id)
         .with_context(|| format!("Unknown device {id}"))
-}
-
-fn find_route<'a>(
-    device: &'a mut Device,
-    id: &str,
-) -> Result<(&'a mut Controls, &'a mut Vec<Wire>)> {
-    if let Some(source) = device.sources.iter_mut().find(|source| source.id == id) {
-        return Ok((&mut source.controls, &mut source.wires));
-    }
-    let monitor = device
-        .monitors
-        .iter_mut()
-        .find(|monitor| monitor.id == id)
-        .context("Unknown route")?;
-    Ok((&mut monitor.controls, &mut monitor.wires))
 }

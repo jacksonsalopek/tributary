@@ -53,12 +53,7 @@ impl ksni::Tray for Tray {
 fn toggle(id: &str) -> anyhow::Result<()> {
     let client = Client::connect()?;
     let mut snapshot = client.snapshot()?;
-    let Some(device) = snapshot
-        .config
-        .devices
-        .iter_mut()
-        .find(|device| device.id == id)
-    else {
+    let Some(device) = snapshot.config.device_mut(id) else {
         return Ok(());
     };
     device.enabled = !device.enabled;

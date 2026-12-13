@@ -14,35 +14,8 @@ use std::{
 };
 use tributary_sdk::model::{Device, Wire};
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum Socket {
-    Source(String, u8),
-    Input(u8),
-    Send(u8),
-    Monitor(String, u8),
-}
-
-impl Socket {
-    fn sends(&self) -> bool {
-        matches!(self, Self::Source(..) | Self::Send(_))
-    }
-
-    fn connection(&self, other: &Self) -> Option<(String, Wire)> {
-        match (self, other) {
-            (Self::Source(id, from), Self::Input(to))
-            | (Self::Input(to), Self::Source(id, from))
-            | (Self::Send(from), Self::Monitor(id, to))
-            | (Self::Monitor(id, to), Self::Send(from)) => Some((
-                id.clone(),
-                Wire {
-                    from: *from,
-                    to: *to,
-                },
-            )),
-            _ => None,
-        }
-    }
-}
+pub use tributary_sdk::routing::PatchPort as Socket;
+use tributary_sdk::routing::PortDirection;
 
 #[derive(Clone)]
 pub struct CableDrag {
@@ -71,7 +44,7 @@ impl gpui::Render for PortTip {
             .gap_0()
             .child(self.0.clone())
             .child(subdued(
-                "Drag a jack to connect. Drag a cable to move or disconnect.",
+                "Drag between ports to connect. Drag a cable to move or disconnect.",
             ))
     }
 }
@@ -92,6 +65,7 @@ impl Layout {
         _: &Context<View>,
     ) -> impl IntoElement + use<> {
         let ports = self.ports.clone();
+        let label = SharedString::from(format!("{} · {label}", socket.direction()));
         let drag = view.cable_drag.as_ref().filter(|drag| {
             drag.moved && drag.device == device && self.modal == view.dialog.is_some()
         });
@@ -173,7 +147,7 @@ impl Layout {
             .chain(device.monitors.iter().flat_map(|monitor| {
                 monitor.wires.iter().map(|wire| {
                     (
-                        Socket::Send(wire.from),
+                        Socket::Output(wire.from),
                         Socket::Monitor(monitor.id.clone(), wire.to),
                     )
                 })
@@ -241,7 +215,7 @@ impl Layout {
                             target.is_hovered(window) && drag.anchor.connection(socket).is_some()
                         })
                         .map_or(mouse, |(_, port)| port.center());
-                    if drag.anchor.sends() {
+                    if drag.anchor.direction() == PortDirection::Output {
                         Curve::new(port.center(), end).paint(window, true);
                     } else {
                         Curve::new(end, port.center()).paint(window, true);
@@ -409,12 +383,7 @@ impl View {
         if snapshot.revision != drag.revision || drag.previous == replacement {
             return;
         }
-        let Some(device) = snapshot
-            .config
-            .devices
-            .iter()
-            .find(|device| device.id == drag.device)
-        else {
+        let Some(device) = snapshot.config.device(&drag.device) else {
             return;
         };
         if let Some((id, wire)) = &replacement {
@@ -551,12 +520,7 @@ impl Editor {
         let Some(snapshot) = &view.snapshot else {
             return column().child(subdued("Route unavailable"));
         };
-        let Some(device) = snapshot
-            .config
-            .devices
-            .iter()
-            .find(|device| device.id == self.device)
-        else {
+        let Some(device) = snapshot.config.device(&self.device) else {
             return column().child(subdued("Route unavailable"));
         };
         let route = if self.monitor {
@@ -618,7 +582,7 @@ impl Editor {
                             let socket = match (self.monitor, left) {
                                 (false, true) => Socket::Source(route.id.clone(), index),
                                 (false, false) => Socket::Input(index),
-                                (true, true) => Socket::Send(index),
+                                (true, true) => Socket::Output(index),
                                 (true, false) => Socket::Monitor(route.id.clone(), index),
                             };
                             let jack =

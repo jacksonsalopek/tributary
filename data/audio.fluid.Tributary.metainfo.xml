@@ -9,7 +9,7 @@
     <name>fluid.audio</name>
   </developer>
   <description>
-    <p>Mix application audio and hardware inputs into virtual audio devices. Connect individual channels and send a device to headphones or speakers for monitoring.</p>
+    <p>Mix application audio and input devices into virtual audio devices. Connect individual channels and send a device to headphones or speakers for monitoring.</p>
     <p>Your devices and channel maps are saved, and the audio service keeps routing when the window closes.</p>
   </description>
   <launchable type="desktop-id">audio.fluid.Tributary.desktop</launchable>
@@ -18,7 +18,7 @@
   <content_rating type="oars-1.1" />
   <releases>
     <release version="0.1.0" date="2026-11-23" type="development">
-      <description><p>First development build with virtual devices, channel routing and hardware monitoring.</p></description>
+      <description><p>First development build with virtual devices, channel mapping and output monitoring.</p></description>
     </release>
   </releases>
 </component>

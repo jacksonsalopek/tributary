@@ -1,4 +1,6 @@
+pub mod channels;
 pub mod model;
+pub mod routing;
 
 use anyhow::Result;
 use model::Config;
@@ -37,6 +39,31 @@ pub enum EndpointKind {
     Input,
     Output,
     Application,
+}
+
+impl Status {
+    pub fn endpoint(&self, kind: EndpointKind, node: &str) -> Option<&Endpoint> {
+        self.endpoints
+            .iter()
+            .find(|entry| entry.kind == kind && entry.node == node)
+    }
+
+    /// An application may expose several playback streams. Use the widest
+    /// matching stream to describe the channel bank for the application.
+    pub fn application_endpoint(
+        &self,
+        property: model::AppProperty,
+        value: &str,
+    ) -> Option<&Endpoint> {
+        self.endpoints
+            .iter()
+            .filter(|entry| {
+                entry.kind == EndpointKind::Application
+                    && entry.property == Some(property)
+                    && entry.value.as_deref() == Some(value)
+            })
+            .max_by_key(|entry| entry.channels)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

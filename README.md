@@ -1,8 +1,8 @@
 # Tributary
 
-Tributary creates persistent virtual microphones and playback devices on Linux. Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. A hardware monitor sends the virtual device to headphones or speakers.
+Tributary creates persistent virtual microphones and playback devices on Linux. Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Add headphones or speakers as a **Monitor** to hear the virtual device’s output.
 
-Drag between circular jacks to add a cable. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. In a compact window, open the cable icon on a source or monitor to wire its channels side by side.
+Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. In a compact window, the cable icon opens **Channel Mapping** for a source or monitor.
 
 The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bus interface. `tributaryd` owns the live PipeWire nodes and links. It restores them from `$XDG_CONFIG_HOME/tributary/config.json` (usually `~/.config/tributary/config.json`). PipeWire and WirePlumber own the graph clock and scheduling. Active paths use passive internal links where possible, and gain filters transfer controls through lock-free atomics and ramp gain on the audio thread.
 
@@ -18,7 +18,7 @@ target/debug/tributary
 
 On a regular install, `make` builds the release binaries and `make install` installs the binaries, launcher, desktop files, and native user service under `/usr/local`. Set `PREFIX` and `SYSTEMD_USER_DIR` if your distribution uses other paths. D-Bus starts the installed service on demand. For login-time startup on a compositor that doesn't run XDG autostart entries, enable the installed systemd user unit with `systemctl --user enable --now tributaryd.service`.
 
-Use **Preferences** to enable the status item or configure login startup on desktops that process XDG autostart. The keyboard shortcut button asks the desktop to configure toggle and mute bindings through the GlobalShortcuts portal. On Hyprland you can also bind the CLI directly.
+Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart. The keyboard shortcut button asks the desktop to configure toggle and mute bindings through the GlobalShortcuts portal. On Hyprland you can also bind the CLI directly.
 
 ```sh
 tributaryctl list

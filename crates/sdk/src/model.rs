@@ -159,7 +159,39 @@ impl Source {
     }
 }
 
+impl Monitor {
+    /// Map available device channels one-to-one to the monitor outputs.
+    /// A missing channel count uses a stereo fallback until the output is online.
+    pub fn new(
+        name: impl Into<String>,
+        node: impl Into<String>,
+        device_channels: usize,
+        output_channels: usize,
+    ) -> Self {
+        let outputs = if output_channels == 0 {
+            2
+        } else {
+            output_channels
+        };
+        Self {
+            id: crate::new_id(),
+            name: name.into(),
+            node: node.into(),
+            controls: Controls::default(),
+            wires: identity(device_channels.min(outputs)),
+        }
+    }
+}
+
 impl Config {
+    pub fn device(&self, id: &str) -> Option<&Device> {
+        self.devices.iter().find(|device| device.id == id)
+    }
+
+    pub fn device_mut(&mut self, id: &str) -> Option<&mut Device> {
+        self.devices.iter_mut().find(|device| device.id == id)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported configuration version");
         let valid_channels = |count: usize| (2..=64).contains(&count) && count.is_multiple_of(2);
@@ -304,6 +336,19 @@ impl Device {
         }
     }
 
+    /// Remove a source or monitor by its stable route ID.
+    pub fn remove_route(&mut self, id: &str) -> bool {
+        if let Some(index) = self.sources.iter().position(|source| source.id == id) {
+            self.sources.remove(index);
+            return true;
+        }
+        if let Some(index) = self.monitors.iter().position(|monitor| monitor.id == id) {
+            self.monitors.remove(index);
+            return true;
+        }
+        false
+    }
+
     pub fn route_mut(&mut self, id: &str) -> Option<(&mut Controls, &mut Vec<Wire>)> {
         if let Some(source) = self.sources.iter_mut().find(|source| source.id == id) {
             return Some((&mut source.controls, &mut source.wires));
@@ -335,7 +380,7 @@ impl Config {
 
     pub fn set_channels(&mut self, id: &str, labels: Vec<String>) {
         let count = labels.len();
-        let Some(device) = self.devices.iter_mut().find(|device| device.id == id) else {
+        let Some(device) = self.device_mut(id) else {
             return;
         };
         let previous = device.channels.len();
@@ -366,13 +411,13 @@ impl Config {
 
 impl Config {
     pub fn remove_pair(&mut self, id: &str, pair: usize) {
-        let Some(device) = self.devices.iter_mut().find(|device| device.id == id) else {
+        let Some(device) = self.device_mut(id) else {
             return;
         };
-        let start = pair * 2;
-        if device.channels.len() <= 2 || start + 1 >= device.channels.len() {
+        if device.channels.len() <= 2 || pair >= device.channels.len() / 2 {
             return;
         }
+        let start = pair * 2;
         device.channels.drain(start..start + 2);
         let reindex = |channel: &mut u8| {
             let index = usize::from(*channel);
@@ -406,6 +451,34 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_defaults_and_route_edits_work_for_both_route_types() {
+        let mut config = Config::default();
+        let mut device = Device::new("Main Mix", 4);
+        let source_id = device.sources[0].id.clone();
+        let offline = Monitor::new("Headphones", "usb-output", 4, 0);
+        assert_eq!(offline.wires, identity(2));
+        assert_eq!(Monitor::new("Booth", "booth", 2, 8).wires, identity(2));
+        assert_eq!(Monitor::new("Cue", "cue", 4, 1).wires, identity(1));
+        let monitor_id = offline.id.clone();
+        let device_id = device.id.clone();
+        device.monitors.push(offline);
+        config.devices.push(device);
+
+        let device = config.device_mut(&device_id).unwrap();
+        device.route_mut(&monitor_id).unwrap().0.mute = true;
+        device.route_mut(&source_id).unwrap().0.gain = 0.5;
+        assert!(device.monitors[0].controls.mute);
+        assert_eq!(device.sources[0].controls.gain, 0.5);
+        assert!(device.remove_route(&source_id));
+        assert!(!device.remove_route(&source_id));
+        assert!(device.remove_route(&monitor_id));
+        config.remove_pair(&device_id, usize::MAX);
+        assert_eq!(config.device(&device_id).unwrap().channels.len(), 4);
+        assert!(config.device("missing").is_none());
+        config.validate().unwrap();
+    }
 
     #[test]
     fn initial_microphone_wiring() {

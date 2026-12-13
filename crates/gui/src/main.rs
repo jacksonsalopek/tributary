@@ -15,13 +15,13 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use tributary_sdk::channels::{channel_label, display_channel_name, endpoint_labels};
 use tributary_sdk::{
-    Client, Endpoint, EndpointKind, Peaks, Snapshot, Status,
+    Client, EndpointKind, Peaks, Snapshot, Status,
     model::{
         AppProperty, Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
-        default_channel_name, identity,
+        default_channel_name,
     },
-    new_id,
 };
 
 const APP_ID: &str = "audio.fluid.Tributary";
@@ -329,9 +329,7 @@ impl View {
         self.try_commit(
             |config| {
                 let device = config
-                    .devices
-                    .iter_mut()
-                    .find(|item| item.id == id)
+                    .device_mut(id)
                     .ok_or("This device is no longer available")?;
                 edit(device);
                 Ok(())
@@ -350,9 +348,7 @@ impl View {
         self.try_commit(
             |config| {
                 let (controls, wires) = config
-                    .devices
-                    .iter_mut()
-                    .find(|item| item.id == device)
+                    .device_mut(device)
                     .and_then(|device| device.route_mut(route))
                     .ok_or("This route is no longer available")?;
                 edit(controls, wires);
@@ -494,9 +490,7 @@ impl View {
         self.snapshot
             .as_ref()?
             .config
-            .devices
-            .iter()
-            .find(|device| Some(&device.id) == self.selected.as_ref())
+            .device(self.selected.as_deref()?)
     }
 
     fn picker(
@@ -534,26 +528,34 @@ impl View {
             choices.push((
                 name,
                 Rc::new(move |config: &mut Config| {
-                    if let Some(device) = config.devices.iter_mut().find(|item| item.id == device) {
-                        device.monitors.push(Monitor {
-                            id: new_id(),
-                            name: endpoint.name.clone(),
-                            node: endpoint.node.clone(),
-                            controls: Controls::default(),
-                            wires: identity(endpoint.channels.min(device.channels.len())),
-                        });
+                    if let Some(device) = config.device_mut(&device) {
+                        device.monitors.push(Monitor::new(
+                            &endpoint.name,
+                            &endpoint.node,
+                            device.channels.len(),
+                            endpoint.channels,
+                        ));
                     }
                 }) as Edit,
             ));
         }
-        self.picker("Add Monitor", vec![("Audio Devices", choices)], window, cx);
+        self.picker("Add Monitor", vec![("Output Devices", choices)], window, cx);
     }
 
     fn source_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut apps = Vec::new();
         let mut hardware = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for endpoint in self.status.endpoints.iter().cloned() {
+        // Multiple streams from one application share a route. Prefer its widest stream.
+        let mut endpoints: Vec<_> = self.status.endpoints.iter().collect();
+        endpoints.sort_by_key(|e| {
+            std::cmp::Reverse(if e.kind == EndpointKind::Application {
+                e.channels
+            } else {
+                0
+            })
+        });
+        for endpoint in endpoints.into_iter().cloned() {
             match endpoint.kind {
                 EndpointKind::Input => hardware.push(source_choice(
                     id,
@@ -565,7 +567,7 @@ impl View {
                 )),
                 EndpointKind::Application => {
                     if let (Some(property), Some(value)) = (endpoint.property, endpoint.value)
-                        && seen.insert((property.key(), value.to_lowercase()))
+                        && seen.insert((property.key(), value.clone()))
                     {
                         apps.push(source_choice(
                             id,
@@ -601,7 +603,7 @@ impl View {
                 }
                 _ => (AppProperty::Name, app.name().to_string()),
             };
-            if seen.insert((property.key(), value.to_lowercase())) {
+            if seen.insert((property.key(), value.clone())) {
                 apps.push(source_choice(
                     id,
                     app.display_name().to_string(),
@@ -649,8 +651,8 @@ impl View {
                         64,
                     )],
                 ),
-                ("Audio Devices", hardware),
-                ("Tributary Devices", upstream),
+                ("Input Devices", hardware),
+                ("Virtual Devices", upstream),
                 ("Applications", apps),
             ],
             window,
@@ -665,7 +667,7 @@ fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> (Str
     (
         title,
         Rc::new(move |config| {
-            if let Some(device) = config.devices.iter_mut().find(|item| item.id == id) {
+            if let Some(device) = config.device_mut(&id) {
                 device.sources.push(Source::new(
                     name.clone(),
                     kind.clone(),
@@ -1082,7 +1084,7 @@ impl View {
                     .flex_shrink_0()
                     .justify_between()
                     .child(
-                        subdued("Virtual devices")
+                        subdued("Virtual Devices")
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM),
                     )
@@ -1133,7 +1135,7 @@ impl View {
                     .child(icon_button(
                         "shortcuts",
                         icons::KEYBOARD,
-                        "Global shortcuts",
+                        "Global Shortcuts",
                         self.show_workspace_hints(),
                         cx,
                         |view, _, cx| view.shortcuts(cx),
@@ -1143,7 +1145,7 @@ impl View {
                         bar.child(icon_button(
                             "preferences",
                             icons::SETTINGS,
-                            "Preferences",
+                            "Settings",
                             self.show_workspace_hints(),
                             cx,
                             move |view, window, _| {
@@ -1177,7 +1179,7 @@ impl View {
                     .when(self.snapshot.is_some(), |editor| editor.child(
                         column().p_5().gap_2().items_start()
                             .child(heading("Create a virtual device").text_xl())
-                            .child(subdued("Combine app audio and hardware inputs into a device other apps can use."))
+                            .child(subdued("Combine applications and input devices into a device other apps can use."))
                             .child(button("create-device", "Create device", cx, |view, window, cx| view.name_dialog(None, window, cx)).mt_2())
                     ))
             })
@@ -1325,8 +1327,7 @@ impl View {
                                 display_channel_name(&name),
                                 move |view, name| {
                                     view.try_commit(|config| {
-                                        let label = config.devices.iter_mut()
-                                            .find(|device| device.id == id)
+                                        let label = config.device_mut(&id)
                                             .and_then(|device| device.channels.get_mut(channel))
                                             .ok_or("This channel is no longer available")?;
                                         if label != &original_name {
@@ -1357,12 +1358,12 @@ impl View {
                             .gap_1()
                             .when(index > 0, |r| r.border_t_1().border_color(rgb(CONTROL)))
                             .when(!narrow, |row| row.child(layout.port(
-                                wiring::Socket::Input(channel as u8), format!("Receive · {label}").into(),
+                                wiring::Socket::Input(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
                             .child(rename.flex_1().min_w_0().overflow_hidden())
                             .when(!narrow, |row| row.child(layout.port(
-                                wiring::Socket::Send(channel as u8), format!("Send · {label}").into(),
+                                wiring::Socket::Output(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
                     }))
@@ -1409,7 +1410,7 @@ impl View {
                         panel
                     })
                     .child(
-                        section("Output channels").when(device.channels.len() < 64, |header| {
+                        section("Output Channels").when(device.channels.len() < 64, |header| {
                             header.child(icon_button(
                                 "add-pair",
                                 icons::ADD,
@@ -1453,7 +1454,7 @@ impl View {
                         move |view, window, cx| view.monitor_picker(&monitor_picker, window, cx),
                     )))
                     .when(device.monitors.is_empty(), |panel| {
-                        panel.child(empty("No hardware monitors"))
+                        panel.child(empty("No monitors"))
                     })
                     .children(monitors),
             );
@@ -1560,7 +1561,13 @@ impl View {
                     )),
             )
             .when(waiting, |card| {
-                card.child(subdued("Waiting for audio endpoint"))
+                card.child(subdued(if monitor {
+                    "Waiting for output device"
+                } else if route.capture_mute.is_some() {
+                    "Waiting for application audio"
+                } else {
+                    "Waiting for input device"
+                }))
             })
             .child(level_meter(meter))
             .child(
@@ -1570,7 +1577,7 @@ impl View {
                         "wires",
                         icons::WIRING,
                         format!(
-                            "Edit {} wiring ({} {})",
+                            "Edit {} channel mapping ({} {})",
                             route.name,
                             wire_count,
                             if wire_count == 1 {
@@ -1600,11 +1607,7 @@ impl View {
                             view.edit_device(
                                 &delete_id.0,
                                 |device| {
-                                    if monitor {
-                                        device.monitors.retain(|route| route.id != delete_id.1);
-                                    } else {
-                                        device.sources.retain(|route| route.id != delete_id.1);
-                                    }
+                                    device.remove_route(&delete_id.1);
                                 },
                                 Some(if monitor {
                                     "Monitor deleted"
@@ -1917,16 +1920,16 @@ impl View {
                         .child(label)
                 };
                 (
-                    "Preferences",
+                    "Settings",
                     column()
                         .gap_3()
                         .child(
                             column()
                                 .gap_0()
-                                .child(setting_row("Start at login").child(switch(
+                                .child(setting_row("Open at Login").child(switch(
                                     "login",
                                     preferences.start_at_login,
-                                    "Start at login",
+                                    "Open at Login",
                                     true,
                                     cx,
                                     |view, _, _| {
@@ -1936,10 +1939,10 @@ impl View {
                                     },
                                 )))
                                 .child(divider())
-                                .child(setting_row("Show tray icon").child(switch(
+                                .child(setting_row("Show system tray icon").child(switch(
                                     "tray",
                                     preferences.show_tray,
-                                    "Show tray icon",
+                                    "Show system tray icon",
                                     true,
                                     cx,
                                     |view, _, _| {
@@ -1950,7 +1953,7 @@ impl View {
                                 )))
                                 .child(divider())
                                 .child(
-                                    setting_row("Default channels").child(
+                                    setting_row("Default output channels").child(
                                         row()
                                             .gap_0()
                                             .rounded_md()
@@ -1977,7 +1980,7 @@ impl View {
                     400.,
                 )
             }
-            Dialog::Wires(editor) => ("Channel Wiring", editor.render(self, cx), 576.),
+            Dialog::Wires(editor) => ("Channel Mapping", editor.render(self, cx), 576.),
         };
         div()
             .absolute()
@@ -2057,46 +2060,6 @@ struct Route {
     capture_mute: Option<bool>,
 }
 
-fn display_channel_name(name: &str) -> &str {
-    match name {
-        "Left" => "L",
-        "Right" => "R",
-        name => name,
-    }
-}
-
-fn channel_label(index: usize, name: &str) -> String {
-    let name = display_channel_name(name);
-    if matches!((index, name), (0..=1, "L" | "R") | (0, "Mono")) {
-        return name.to_owned();
-    }
-    let number = index + 1;
-    if name == format!("Channel {number}") {
-        format!("Ch {number}")
-    } else {
-        format!("{number} · {name}")
-    }
-}
-
-fn endpoint_labels(endpoint: Option<&Endpoint>, wired: usize) -> Vec<String> {
-    let count = endpoint.map_or(0, |item| item.channels);
-    let width = if count == 0 { 2 } else { count };
-    (0..width.max(wired).min(64))
-        .map(|index| {
-            let position = endpoint
-                .and_then(|item| item.channel_positions.get(index))
-                .map(String::as_str);
-            match position {
-                Some("FL") => "L".into(),
-                Some("FR") => "R".into(),
-                Some("MONO") => "Mono".into(),
-                None | Some("") if count == 1 && index == 0 => "Mono".into(),
-                _ => format!("Channel {}", index + 1),
-            }
-        })
-        .collect()
-}
-
 impl Route {
     fn source(source: &Source, device: &Device, config: &Config, status: &Status) -> Self {
         let wired = source
@@ -2108,7 +2071,7 @@ impl Route {
         let (inputs, capture_mute) = match &source.kind {
             SourceKind::PassThru => (device.channels.clone(), None),
             SourceKind::Device { device } => {
-                let upstream = config.devices.iter().find(|item| &item.id == device);
+                let upstream = config.device(device);
                 (
                     upstream.map_or_else(
                         || endpoint_labels(None, wired),
@@ -2118,7 +2081,7 @@ impl Route {
                 )
             }
             SourceKind::Hardware { node } => {
-                let endpoint = status.endpoints.iter().find(|item| &item.node == node);
+                let endpoint = status.endpoint(EndpointKind::Input, node);
                 (endpoint_labels(endpoint, wired), None)
             }
             SourceKind::Application {
@@ -2126,12 +2089,7 @@ impl Route {
                 value,
                 mute_when_capturing,
             } => {
-                let endpoint = status.endpoints.iter().find(|endpoint| {
-                    endpoint
-                        .property
-                        .is_some_and(|item| item.key() == property.key())
-                        && endpoint.value.as_ref() == Some(value)
-                });
+                let endpoint = status.application_endpoint(*property, value);
                 (endpoint_labels(endpoint, wired), Some(*mute_when_capturing))
             }
         };
@@ -2155,10 +2113,7 @@ impl Route {
     }
 
     fn monitor(monitor: &Monitor, device: &Device, status: &Status) -> Self {
-        let endpoint = status
-            .endpoints
-            .iter()
-            .find(|endpoint| endpoint.node == monitor.node);
+        let endpoint = status.endpoint(EndpointKind::Output, &monitor.node);
         let wired = monitor
             .wires
             .iter()
@@ -2177,34 +2132,5 @@ impl Route {
             dynamic: monitor.controls.enabled,
             capture_mute: None,
         }
-    }
-}
-
-#[cfg(test)]
-mod channel_tests {
-    use super::*;
-
-    #[test]
-    fn channel_names_follow_port_positions_and_keep_offline_wires_addressable() {
-        let mut input: Endpoint = serde_json::from_value(serde_json::json!({
-            "node": "test", "name": "Test Input", "kind": "input", "channels": 2
-        }))
-        .unwrap();
-        assert_eq!(endpoint_labels(Some(&input), 0), ["Channel 1", "Channel 2"]);
-        input.channel_positions = vec!["FR".into(), "FL".into()];
-        assert_eq!(endpoint_labels(Some(&input), 3), ["R", "L", "Channel 3"]);
-        input.channels = 1;
-        input.channel_positions.clear();
-        assert_eq!(endpoint_labels(Some(&input), 1), ["Mono"]);
-        for (index, old, short) in [(0, "Left", "L"), (1, "Right", "R")] {
-            assert_eq!(default_channel_name(index), short);
-            assert_eq!(channel_label(index, old), short);
-            assert_eq!(channel_label(index, short), short);
-        }
-        assert_eq!(channel_label(0, "Mono"), "Mono");
-        assert_eq!(channel_label(2, "R"), "3 · R");
-        assert_eq!(channel_label(0, "Presenter"), "1 · Presenter");
-        assert_eq!(channel_label(2, "Channel 3"), "Ch 3");
-        assert_eq!(endpoint_labels(None, 64).len(), 64);
     }
 }
