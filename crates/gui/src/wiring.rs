@@ -111,7 +111,10 @@ impl Layout {
                 CursorStyle::Crosshair
             })
             .hover(|s| s.bg(rgb(SELECTED)))
-            .tooltip(move |_, cx| cx.new(|_| PortTip(label.clone())).into())
+            .when(
+                self.modal == view.dialog.is_some() && view.cable_drag.is_none(),
+                |port| port.tooltip(move |_, cx| cx.new(|_| PortTip(label.clone())).into()),
+            )
             .relative()
             .child(
                 div()
