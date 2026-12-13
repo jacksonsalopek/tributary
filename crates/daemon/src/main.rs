@@ -93,7 +93,21 @@ impl Router {
     }
 
     fn vu_levels(&self) -> fdo::Result<String> {
-        serde_json::to_string(&self.peaks.lock().unwrap().vu).map_err(failed)
+        let mut levels = tributary_sdk::metering::VuLevels::new();
+        self.peaks.lock().unwrap().read_vu(&mut levels);
+        serde_json::to_string(&levels).map_err(failed)
+    }
+
+    fn fast_levels(&self, key: &str) -> fdo::Result<(u64, Vec<f64>, Vec<f64>)> {
+        let tap = self
+            .peaks
+            .lock()
+            .unwrap()
+            .taps
+            .get(key)
+            .cloned()
+            .ok_or_else(|| invalid("No active meter for that device or route"))?;
+        Ok(tap.latest())
     }
 
     async fn spectrum(&self, key: &str, channel: u32) -> fdo::Result<String> {
@@ -173,7 +187,7 @@ impl Router {
         rate: u8,
         header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let max_rate = tributary_sdk::metering::MAX_METER_RATE;
+        let max_rate = kind.max_rate();
         if rate > max_rate {
             return Err(invalid(format!(
                 "Maximum meter subscription rate is {max_rate} Hz"

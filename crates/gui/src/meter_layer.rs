@@ -4,14 +4,18 @@
 use crate::{
     View,
     meter_motion::{Motion, fraction},
-    service::METER_INTERVAL,
     theme::palette,
 };
 use gpui::{
     AnyView, Bounds, ContentMask, Context, Entity, Pixels, Render, StyleRefinement, Window, canvas,
     div, fill, point, prelude::*, px, rgb, size,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use tributary_sdk::metering::{VuLevels, channels};
 
 #[derive(Default, Clone)]
@@ -29,7 +33,7 @@ impl MeterTracks {
         }
     }
 
-    pub(super) fn update_levels(&self, levels: &VuLevels) -> bool {
+    pub(super) fn update_levels(&self, levels: &VuLevels, interval: Duration) -> bool {
         let now = Instant::now();
         let mut changed = false;
         for ((key, channel), track) in self.0.borrow_mut().iter_mut() {
@@ -39,7 +43,7 @@ impl MeterTracks {
                 .unwrap_or_default();
             changed |= track
                 .motion
-                .change_target(now, fraction(amplitude), METER_INTERVAL);
+                .change_target(now, fraction(amplitude), interval);
         }
         changed
     }
@@ -71,7 +75,7 @@ impl MeterTracks {
                     placement: None,
                     motion: Motion::new(target, now),
                 });
-                track.motion.change_target(now, target, METER_INTERVAL);
+
                 track.placement = Some((bounds, mask));
             },
         )
