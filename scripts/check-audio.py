@@ -297,9 +297,13 @@ def check_monitor_handoff(device, source, default, alternate, expect_signal):
 
 
 def record_stereo(target, monitor=False, during=None):
-    args = ["pw-cat", "--record", "--target", target, *PCM]
+    # The measuring client has an explicitly negotiated stereo format. Give its
+    # adapter DSP ports at creation, including when WirePlumber is enumerating
+    # hundreds of unrelated ports from the 64-channel device.
+    properties = "{ adapter.auto-port-config = { mode = dsp monitor = false position = preserve }"
     if monitor:
-        args.extend(["--properties", "{ stream.capture.sink = true }"])
+        properties += " stream.capture.sink = true"
+    args = ["pw-cat", "--record", "--target", target, *PCM, "--properties", properties + " }"]
     with subprocess.Popen([*args, "-"], stdout=subprocess.PIPE) as recorder:
         samples = bytearray()
         deadline = time.monotonic() + 5
@@ -307,7 +311,9 @@ def record_stereo(target, monitor=False, during=None):
             with selectors.DefaultSelector() as ready:
                 ready.register(recorder.stdout, selectors.EVENT_READ)
                 while len(samples) < 48000 * 8:
-                    assert ready.select(max(0, deadline - time.monotonic())), "Recording timed out"
+                    assert ready.select(max(0, deadline - time.monotonic())), (
+                        f"Timed out recording {target} after {len(samples) // 8} stereo frames"
+                    )
                     chunk = os.read(recorder.stdout.fileno(), 32768)
                     assert chunk, "Recording ended early"
                     samples.extend(chunk)
