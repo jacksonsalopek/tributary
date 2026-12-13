@@ -80,6 +80,7 @@ start_daemon
 wait_for_service
 pw-metadata -n settings 0 clock.force-quantum 256 >/dev/null
 TRIBUTARY_TEST_QUANTUM=256 python3 scripts/check-audio.py
+python3 scripts/check-player-handoff.py
 python3 scripts/check-audio.py target/debug/tributaryctl --mono-monitor
 
 restored=$(target/debug/tributaryctl create "Restore check")
