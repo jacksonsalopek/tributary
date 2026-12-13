@@ -27,6 +27,7 @@ pub struct Palette {
     pub accent_hover: u32,
     pub selected: u32,
     pub jack: u32,
+    pub meter_gradient: Option<MeterGradient>,
     pub meter_warning: u32,
     pub meter_clip: u32,
     pub danger_surface: u32,
@@ -47,6 +48,7 @@ const OLED: Palette = Palette {
     accent_hover: 0x9deae1,
     selected: 0x193936,
     jack: 0x91b3ae,
+    meter_gradient: None,
     meter_warning: 0xe4bb7e,
     meter_clip: 0xef8877,
     danger_surface: 0x502725,
@@ -65,6 +67,7 @@ struct Colors {
     background: Option<u32>,
     foreground: Option<u32>,
     accent: Option<u32>,
+    meter_gradient: Option<MeterGradient>,
     warning: Option<u32>,
     danger: Option<u32>,
 }
@@ -161,6 +164,7 @@ impl Palette {
             accent_hover: mix(accent, 0xffffff ^ on_accent, 0.15),
             selected: mix(card, accent, 0.18),
             jack: readable(mix(text, accent, 0.35), control, 3.),
+            meter_gradient: colors.meter_gradient,
             meter_warning: readable(colors.warning.unwrap_or(OLED.meter_warning), control, 3.),
             meter_clip,
             danger_surface: mix(control, meter_clip, 0.18),
@@ -193,11 +197,76 @@ fn omarchy_colors(path: &Path) -> Option<Colors> {
         accent: color("accent").or_else(|| color("color4")),
         warning: color("yellow").or_else(|| color("color3")),
         danger: color("red").or_else(|| color("color1")),
+        ..Colors::default()
     };
     (colors != Colors::default()).then_some(colors)
 }
 
-fn border_accent(json: &str) -> Option<u32> {
+/// Hyprland's border shader accepts ten evenly spaced ARGB stops.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct MeterGradient {
+    colors: [u32; 10],
+    len: u8,
+    angle: u16,
+}
+
+impl MeterGradient {
+    pub fn stops(&self) -> &[u32] {
+        &self.colors[..usize::from(self.len)]
+    }
+
+    pub fn angle_degrees(&self) -> f32 {
+        f32::from(self.angle)
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        let mut gradient = Self {
+            colors: [0; 10],
+            len: 0,
+            angle: 0,
+        };
+        let mut tokens = value.split_ascii_whitespace().peekable();
+        while let Some(token) = tokens.next_if(|t| *t != "whole_monitor" && !t.ends_with("deg")) {
+            // getoption formats ARGB as hex without leading zeroes.
+            let hex = token
+                .strip_prefix("0x")
+                .or_else(|| token.strip_prefix("0X"))
+                .unwrap_or(token);
+            if hex.len() > 8 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            *gradient.colors.get_mut(usize::from(gradient.len))? =
+                u32::from_str_radix(hex, 16).ok()?;
+            gradient.len += 1;
+        }
+        // The meter applies the border's colors and orientation in its own bounds.
+        tokens.next_if_eq(&"whole_monitor");
+        if let Some(token) = tokens.next() {
+            gradient.angle = token
+                .strip_suffix("deg")?
+                .parse::<i32>()
+                .ok()?
+                .rem_euclid(360) as u16;
+        }
+        (tokens.next().is_none() && gradient.stops().iter().any(|argb| argb >> 24 != 0))
+            .then_some(gradient)
+    }
+}
+
+impl Colors {
+    fn apply_border(&mut self, border: MeterGradient) {
+        if self.accent.is_none() {
+            self.accent = border
+                .stops()
+                .first()
+                .filter(|c| *c >> 24 != 0)
+                .map(|c| c & 0xffffff);
+        }
+        self.meter_gradient = (border.stops().len() > 1).then_some(border);
+    }
+}
+
+fn border_gradient(json: &str) -> Option<MeterGradient> {
     let option: serde_json::Value = serde_json::from_str(json).ok()?;
     if option["set"] == false {
         return None;
@@ -205,16 +274,10 @@ fn border_accent(json: &str) -> Option<u32> {
     let gradient = option["gradient"]
         .as_str()
         .or_else(|| option["str"].as_str())?;
-    // getoption reports ARGB, including each stop of a gradient.
-    let argb = gradient.split_whitespace().next()?.trim_start_matches("0x");
-    (argb.len() == 8)
-        .then(|| u32::from_str_radix(argb, 16).ok())
-        .flatten()
-        .filter(|argb| argb >> 24 != 0)
-        .map(|argb| argb & 0xffffff)
+    MeterGradient::parse(gradient)
 }
 
-fn hyprland_accent(socket: &Path) -> Option<u32> {
+fn hyprland_border(socket: &Path) -> Option<MeterGradient> {
     let mut ipc = UnixStream::connect(socket).ok()?;
     let timeout = Some(Duration::from_millis(400));
     ipc.set_write_timeout(timeout).ok()?;
@@ -223,7 +286,7 @@ fn hyprland_accent(socket: &Path) -> Option<u32> {
         .ok()?;
     let mut reply = String::new();
     ipc.take(8192).read_to_string(&mut reply).ok()?;
-    border_accent(&reply)
+    border_gradient(&reply)
 }
 
 struct NativeSources {
@@ -278,8 +341,8 @@ impl NativeSources {
             .iter()
             .find_map(|p| omarchy_colors(p))
             .unwrap_or_default();
-        if colors.accent.is_none() {
-            colors.accent = self.socket.as_deref().and_then(hyprland_accent);
+        if let Some(border) = self.socket.as_deref().and_then(hyprland_border) {
+            colors.apply_border(border);
         }
         colors
     }
@@ -392,17 +455,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_accents_follow_hyprland_gradient_order() {
+    fn configured_border_preserves_argb_stops_and_angle_alongside_omarchy() {
+        let border =
+            border_gradient(r#"{"gradient":"eed70609 eeffef1b 45deg","set":true}"#).unwrap();
+        assert_eq!(border.stops(), &[0xeed70609, 0xeeffef1b]);
+        assert_eq!(border.angle_degrees(), 45.);
+        let mut native = Colors::default();
+        native.apply_border(border);
+        assert_eq!(native.accent, Some(0xd70609));
+        native.accent = Some(0x88aaff);
+        native.apply_border(border);
+        let palette = Palette::resolve(native, Appearance::default());
+        assert_eq!(palette.accent, 0x88aaff);
+        assert_eq!(palette.meter_gradient, Some(border));
+    }
+
+    #[test]
+    fn transparent_stops_and_legacy_border_strings_are_supported() {
+        let border =
+            border_gradient(r#"{"str":"0 0x8ffeeff FFabcdef whole_monitor -90deg"}"#).unwrap();
+        assert_eq!(border.stops(), &[0, 0x08ffeeff, 0xffabcdef]);
+        assert_eq!(border.angle_degrees(), 270.);
         assert_eq!(
-            border_accent(r#"{"gradient":"eed70609 eeffef1b 45deg","set":true}"#),
-            Some(0xd70609)
+            MeterGradient::parse("ff000000 ffffffff")
+                .unwrap()
+                .angle_degrees(),
+            0.
         );
+    }
+
+    #[test]
+    fn single_color_and_unusable_borders_fall_back_to_a_solid_meter() {
+        let mut native = Colors::default();
+        native.apply_border(MeterGradient::parse("ff558877 0deg").unwrap());
+        assert_eq!(native.accent, Some(0x558877));
+        assert_eq!(native.meter_gradient, None);
         assert_eq!(
-            border_accent(r#"{"gradient":"ff558877","set":false}"#),
+            border_gradient(r#"{"gradient":"ff558877 ffffffff","set":false}"#),
             None
         );
-        assert_eq!(border_accent(r#"{"gradient":"0000ffff"}"#), None);
-        assert_eq!(border_accent(r#"{"gradient":"bad"}"#), None);
+        for text in [
+            "",
+            "0000ffff",
+            "ff558877 gg112233",
+            "12deg",
+            "ff112233 1.2.3deg",
+            "ff112233 90deg ff445566",
+            "00001111 00002222",
+            &"ff112233 ".repeat(11),
+        ] {
+            assert_eq!(MeterGradient::parse(text), None, "{text}");
+        }
+        assert_eq!(
+            MeterGradient::parse(&"ff112233 ".repeat(10))
+                .unwrap()
+                .stops()
+                .len(),
+            10
+        );
     }
 
     #[test]
