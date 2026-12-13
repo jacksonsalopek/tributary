@@ -766,6 +766,7 @@ impl Editor {
             } else {
                 (&route_key, &route.name, route.enabled(device))
             };
+            let colors = palette().route_controls(enabled);
             let names = if left { &route.inputs } else { &route.outputs };
             let (labels, label_width) = super::channel_labels(names, 0, window);
             column()
@@ -812,7 +813,7 @@ impl Editor {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(palette().muted))
+                                        .text_color(rgb(colors.muted))
                                         .when(left && !self.monitor, |name| name.text_right())
                                         .child(label),
                                     label_width,

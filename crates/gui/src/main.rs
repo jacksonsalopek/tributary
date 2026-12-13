@@ -1620,7 +1620,8 @@ impl View {
         let key = metering::route_key(&device.id, &route.id);
         let enabled = route.enabled(device);
         let monitor = route.monitor.is_some();
-        let controls = self.route_controls(device, &route, cx);
+        let colors = palette().route_controls(enabled);
+        let controls = self.route_controls(device, &route, colors, cx);
         let labels = if monitor {
             &route.outputs
         } else {
@@ -1662,7 +1663,7 @@ impl View {
         patch_node()
             .when(!enabled, |card| card.opacity(INACTIVE_ROUTE_OPACITY))
             .id(gpui::SharedString::from(route.id.clone()))
-            .child(self.route_header(device, &route, cx))
+            .child(self.route_header(device, &route, colors, cx))
             .when(route.source_waiting, |card| {
                 card.child(
                     subdued(if route.capture_mute.is_some() {
@@ -1689,8 +1690,8 @@ impl View {
                         .justify_between()
                         .border_t_1()
                         .border_color(rgb(palette().control))
-                        .child(subdued("Mute direct playback"))
-                        .child(switch(
+                        .child(div().text_color(rgb(colors.muted)).child("Mute direct playback"))
+                        .child(controls::switch_with_palette(
                             "capture-mute",
                             active,
                             if active {
@@ -1699,6 +1700,7 @@ impl View {
                                 "Hear this app only through enabled monitors while its source is connected"
                             },
                             self.show_workspace_hints(),
+                            colors,
                             cx,
                             move |view, _, _| {
                                 view.edit_device(
@@ -1724,7 +1726,13 @@ impl View {
             })
     }
 
-    fn route_header(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
+    fn route_header(
+        &self,
+        device: &Device,
+        route: &Route,
+        colors: theme::Palette,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let toggle_id = (device.id.clone(), route.id.clone());
         let delete_id = (device.id.clone(), route.id.clone());
         let edit_id = (device.id.clone(), route.id.clone());
@@ -1810,7 +1818,7 @@ impl View {
                         },
                     )),
             )
-            .child(switch(
+            .child(controls::switch_with_palette(
                 "toggle",
                 enabled,
                 format!(
@@ -1819,6 +1827,7 @@ impl View {
                     route.name
                 ),
                 self.show_workspace_hints(),
+                colors,
                 cx,
                 move |view, _, _| {
                     view.edit_route(
@@ -1831,7 +1840,13 @@ impl View {
             ))
     }
 
-    fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
+    fn route_controls(
+        &self,
+        device: &Device,
+        route: &Route,
+        colors: theme::Palette,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let mute = (device.id.clone(), route.id.clone());
         let muted = route.controls.mute;
         row()
@@ -1854,8 +1869,8 @@ impl View {
                 )
                 .when(muted, |button| {
                     button
-                        .bg(rgb(palette().selected))
-                        .text_color(rgb(palette().accent_text))
+                        .bg(rgb(colors.selected))
+                        .text_color(rgb(colors.accent_text))
                 }),
             )
             .child(self.volume_slider(&device.id, route, cx))

@@ -150,6 +150,18 @@ pub fn switch(
     cx: &Context<View>,
     callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
 ) -> Stateful<Div> {
+    switch_with_palette(id, enabled, description, show_hint, palette(), cx, callback)
+}
+
+pub fn switch_with_palette(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    description: impl Into<SharedString>,
+    show_hint: bool,
+    colors: super::theme::Palette,
+    cx: &Context<View>,
+    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+) -> Stateful<Div> {
     let track = div()
         .flex()
         .items_center()
@@ -158,33 +170,30 @@ pub fn switch(
         .px(px(2.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if enabled {
-            palette().accent
-        } else {
-            palette().muted
-        }))
+        .border_color(rgb(if enabled { colors.accent } else { colors.muted }))
         .bg(rgb(if enabled {
-            palette().accent
+            colors.accent
         } else {
-            palette().control
+            colors.control
         }))
-        .group_hover("switch", |style| {
+        .group_hover("switch", move |style| {
             if enabled {
                 style
-                    .bg(rgb(palette().accent_hover))
-                    .border_color(rgb(palette().accent_hover))
+                    .bg(rgb(colors.accent_hover))
+                    .border_color(rgb(colors.accent_hover))
             } else {
-                style.border_color(rgb(palette().text))
+                style.border_color(rgb(colors.text))
             }
         })
         .when(enabled, |track| track.justify_end())
         .child(div().size(px(12.)).rounded_full().bg(rgb(if enabled {
-            palette().on_accent
+            colors.on_accent
         } else {
-            palette().muted
+            colors.muted
         })));
     action(id, cx, callback)
         .group("switch")
+        .focus(move |style| style.border_color(rgb(colors.accent)))
         .w(px(36.))
         .h(px(30.))
         .flex_shrink_0()

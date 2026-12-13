@@ -165,6 +165,24 @@ fn readable(color: u32, surface: u32, ratio: f64) -> u32 {
 }
 
 impl Palette {
+    pub fn route_controls(self, enabled: bool) -> Self {
+        if enabled {
+            return self;
+        }
+        let accent = resolve::gray(self.muted);
+        let text = resolve::gray(self.text);
+        Self {
+            accent,
+            accent_hover: mix(accent, text, 0.5),
+            accent_text: text,
+            on_accent: ink(accent),
+            selected: mix(resolve::gray(self.card), accent, 0.22),
+            // Small labels still need enough contrast after the card is faded.
+            muted: text,
+            ..self
+        }
+    }
+
     fn resolve(colors: Colors, appearance: Appearance) -> Self {
         let ui_colors = Colors {
             meter_gradient: None,
@@ -570,6 +588,37 @@ pub fn start(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_route_switches_keep_checked_state_and_details_distinct() {
+        for light in [false, true] {
+            let palette = Palette::resolve(
+                Colors {
+                    accent: Some(0xb235c1),
+                    ..Colors::default()
+                },
+                Appearance {
+                    light: Some(light),
+                    ..Appearance::default()
+                },
+            );
+            assert_eq!(palette.route_controls(true), palette);
+            let inactive = palette.route_controls(false);
+            for color in [
+                inactive.accent,
+                inactive.on_accent,
+                inactive.accent_hover,
+                inactive.selected,
+            ] {
+                assert_eq!(color, resolve::gray(color));
+            }
+            assert!(contrast(inactive.accent, inactive.on_accent) >= 4.5);
+            assert!(contrast(inactive.accent_hover, inactive.on_accent) >= 4.5);
+            let opacity = f64::from(crate::INACTIVE_ROUTE_OPACITY);
+            let surface = mix(palette.background, palette.card, opacity);
+            assert!(contrast(mix(surface, inactive.muted, opacity), surface) >= 4.5);
+        }
+    }
 
     #[test]
     fn configured_border_preserves_argb_stops_alongside_omarchy() {
