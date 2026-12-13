@@ -619,25 +619,26 @@ impl View {
             .into_iter()
             .filter(|app| app.should_show())
         {
-            let desktop = app.downcast_ref::<gio::DesktopAppInfo>();
-            let flatpak = desktop
-                .and_then(|app| app.string("X-Flatpak"))
-                .map(|s| s.to_string());
-            let candidate = std::path::Path::new(&app.executable())
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned);
-            let (property, value) = match (flatpak, candidate) {
-                (Some(id), _) => (AppProperty::Flatpak, id),
-                (None, Some(binary)) if binary != "env" && binary != "sh" => {
-                    (AppProperty::Binary, binary)
-                }
-                _ => (AppProperty::Name, app.name().to_string()),
+            let Some(desktop) = app.downcast_ref::<gio::DesktopAppInfo>() else {
+                continue;
+            };
+            let Some(name) = desktop.locale_string("Name") else {
+                continue;
+            };
+            let (property, value) = if let Some(id) = desktop.string("X-Flatpak") {
+                (AppProperty::Flatpak, id.to_string())
+            } else if let Some(binary) = app_icons::desktop_binary(desktop) {
+                (AppProperty::Binary, binary)
+            } else {
+                (AppProperty::Name, name.to_string())
             };
             if seen.insert((property.key(), value.clone())) {
                 let mut choice = source_choice(
                     id,
-                    app.display_name().to_string(),
+                    desktop
+                        .locale_string("X-GNOME-FullName")
+                        .unwrap_or(name)
+                        .to_string(),
                     SourceKind::Application {
                         property,
                         value,
