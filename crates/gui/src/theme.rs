@@ -122,8 +122,15 @@ fn readable(color: u32, surface: u32, ratio: f64) -> u32 {
 
 impl Palette {
     fn resolve(colors: Colors, appearance: Appearance) -> Self {
-        if colors == Colors::default() && !appearance.light && appearance.accent.is_none() {
-            return OLED;
+        let ui_colors = Colors {
+            meter_gradient: None,
+            ..colors
+        };
+        if ui_colors == Colors::default() && !appearance.light && appearance.accent.is_none() {
+            return Self {
+                meter_gradient: colors.meter_gradient,
+                ..OLED
+            };
         }
         let background = colors.background.unwrap_or(if appearance.light {
             0xf6f6f5
@@ -476,6 +483,15 @@ mod tests {
             border_gradient(r#"{"str":"0 0x8ffeeff FFabcdef whole_monitor -90deg"}"#).unwrap();
         assert_eq!(border.stops(), &[0, 0x08ffeeff, 0xffabcdef]);
         assert_eq!(border.angle_degrees(), 270.);
+        let mut native = Colors::default();
+        native.apply_border(border);
+        assert_eq!(
+            Palette::resolve(native, Appearance::default()),
+            Palette {
+                meter_gradient: Some(border),
+                ..OLED
+            }
+        );
         assert_eq!(
             MeterGradient::parse("ff000000 ffffffff")
                 .unwrap()
