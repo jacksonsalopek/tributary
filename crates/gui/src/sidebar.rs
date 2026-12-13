@@ -16,7 +16,7 @@ pub(super) fn compact(window: Pixels) -> bool {
 }
 
 fn fit(width: Pixels, window: Pixels) -> Pixels {
-    width.clamp(
+    width.round().clamp(
         px(MIN_WIDTH),
         (window - px(MIN_WORKSPACE)).clamp(px(MIN_WIDTH), px(MAX_WIDTH)),
     )
@@ -176,6 +176,9 @@ impl View {
                 }),
             )
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.sidebar.resizing() {
+                    return;
+                }
                 let viewport = window.viewport_size().width;
                 let width = view.sidebar.visible_width(viewport);
                 let next = match event.keystroke.key.as_str() {
