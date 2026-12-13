@@ -3,9 +3,9 @@ use super::{
     subdued,
 };
 use gpui::{
-    Context, CursorStyle, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, SharedString, canvas, div, point, prelude::*, px,
-    rgb,
+    Bounds, Context, CursorStyle, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString, canvas, div, fill,
+    point, prelude::*, px, rgb, size,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use tributary_sdk::model::{Device, Wire};
@@ -201,6 +201,21 @@ impl Layout {
                         curve.paint(window, false);
                     }
                     curves.push((from, to, curve));
+                }
+                // Seat each cable in the jack. A connected jack has a solid contact,
+                // while an available one retains its hollow center.
+                for (from, to, curve) in &curves {
+                    if drag.as_ref().is_some_and(|drag| {
+                        drag.moving_wire() && from.connection(to) == drag.previous
+                    }) {
+                        continue;
+                    }
+                    for center in [curve.from, curve.to] {
+                        let cap = Bounds::centered_at(center, size(px(8.), px(8.)));
+                        window.paint_quad(fill(cap, rgb(BACKGROUND)).corner_radii(px(4.)));
+                        let pin = Bounds::centered_at(center, size(px(4.), px(4.)));
+                        window.paint_quad(fill(pin, rgb(ACCENT)).corner_radii(px(2.)));
+                    }
                 }
                 if let Some(drag) = &drag
                     && drag.moved
