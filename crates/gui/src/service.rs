@@ -8,12 +8,11 @@ use tributary_sdk::{AsyncRouterProxy, Snapshot, Status, connect_router, metering
 pub enum Update {
     Configuration(Snapshot),
     Status(Status),
-    Levels(VuLevels),
+    Levels(VuLevels, Duration),
     Disconnected,
 }
 
-use tributary_sdk::metering::MAX_METER_RATE as METER_RATE;
-pub(super) use tributary_sdk::metering::METER_INTERVAL;
+use tributary_sdk::metering::METER_INTERVAL;
 const STATUS_INTERVAL: Duration = Duration::from_millis(550);
 
 pub async fn watch(sender: Sender<Update>) {
@@ -30,19 +29,22 @@ pub async fn watch(sender: Sender<Update>) {
 async fn configuration(
     proxy: &AsyncRouterProxy<'_>,
     sender: &Sender<Update>,
-    metering: &mut bool,
+    metering: &mut Option<u8>,
 ) -> Result<u64> {
     let snapshot: Snapshot = serde_json::from_str(&proxy.configuration().await?)?;
     let enabled = snapshot.config.devices.iter().any(|device| device.enabled);
     let revision = snapshot.revision;
     sender.send(Update::Configuration(snapshot)).await?;
-    if enabled != *metering {
-        tributary_sdk::subscribe_vu_if_supported(proxy, if enabled { METER_RATE } else { 0 })
-            .await?;
-        *metering = enabled;
-        if !enabled {
-            sender.send(Update::Levels(VuLevels::new())).await?;
+    if enabled && metering.is_none() {
+        let rate = tributary_sdk::subscribe_fast_vu(proxy).await?;
+        *metering = Some(rate);
+    } else if !enabled && let Some(rate) = metering.take() {
+        if rate > 0 {
+            proxy.subscribe_vu(0).await?;
         }
+        sender
+            .send(Update::Levels(VuLevels::new(), METER_INTERVAL))
+            .await?;
     }
     Ok(revision)
 }
@@ -53,7 +55,7 @@ async fn session(sender: &Sender<Update>) -> Result<()> {
     let mut changes = proxy.receive_changed().await?;
     let mut frames = proxy.receive_vu_changed().await?;
     let mut last_frame = String::new();
-    let mut metering = false;
+    let mut metering = None;
     let mut revision = configuration(&proxy, sender, &mut metering).await?;
     let mut status_timer = FutureExt::fuse(Timer::after(Duration::ZERO));
     loop {
@@ -63,18 +65,19 @@ async fn session(sender: &Sender<Update>) -> Result<()> {
                 let signal = signal.context("Configuration signal stream closed")?;
                 if *signal.args()?.revision() != revision {
                     revision = configuration(&proxy, sender, &mut metering).await?;
-                    if !metering { last_frame.clear(); }
+                    if metering.is_none() { last_frame.clear(); }
                 }
             },
             signal = frames.next().fuse() => {
                 let signal = signal.context("VU signal stream closed")?;
                 let args = signal.args()?;
                 let frame: &str = args.frame();
-                if metering && *args.rate() == METER_RATE && frame != last_frame {
+                let rate = *args.rate();
+                if rate > 0 && metering == Some(rate) && frame != last_frame {
                     let levels = serde_json::from_str(frame)?;
                     last_frame.clear();
                     last_frame.push_str(frame);
-                    sender.send(Update::Levels(levels)).await?;
+                    sender.send(Update::Levels(levels, Duration::from_secs_f64(1. / f64::from(rate)))).await?;
                 }
             },
             _ = status_timer => {

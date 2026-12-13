@@ -87,6 +87,7 @@ pub trait Router {
     fn audio_status(&self) -> zbus::Result<String>;
     fn peaks(&self) -> zbus::Result<String>;
     fn vu_levels(&self) -> zbus::Result<String>;
+    fn fast_levels(&self, key: &str) -> zbus::Result<(u64, Vec<f64>, Vec<f64>)>;
     fn subscribe_vu(&self, rate: u8) -> zbus::Result<()>;
     #[zbus(signal)]
     fn vu_changed(&self, rate: u8, frame: &str) -> zbus::Result<()>;
@@ -116,6 +117,23 @@ pub async fn subscribe_vu_if_supported(
             if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
         {
             Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Subscribe at the fastest supported VU rate. Returns zero for older services
+/// without per-channel metering and 25 Hz for the original VU protocol.
+pub async fn subscribe_fast_vu(proxy: &AsyncRouterProxy<'_>) -> zbus::Result<u8> {
+    use metering::{MAX_METER_RATE, MAX_VU_RATE};
+    match subscribe_vu_if_supported(proxy, MAX_VU_RATE).await {
+        Ok(true) => Ok(MAX_VU_RATE),
+        Ok(false) => Ok(0),
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.InvalidArgs" =>
+        {
+            proxy.subscribe_vu(MAX_METER_RATE).await?;
+            Ok(MAX_METER_RATE)
         }
         Err(error) => Err(error),
     }
@@ -174,9 +192,9 @@ impl Client {
         rate: u8,
     ) -> Result<MeterSubscription<'_>> {
         anyhow::ensure!(
-            (1..=metering::MAX_METER_RATE).contains(&rate),
+            (1..=kind.max_rate()).contains(&rate),
             "Meter subscription rate must be 1 to {} Hz",
-            metering::MAX_METER_RATE
+            kind.max_rate()
         );
         let proxy = RouterProxy::new(&self.connection)?;
         let signals = proxy.inner().receive_signal(kind.signal_name())?;
@@ -193,6 +211,15 @@ impl Client {
         Ok(serde_json::from_str(
             &RouterProxy::new(&self.connection)?.peaks()?,
         )?)
+    }
+
+    /// Open a reusable reader for a device ID or `metering::route_key`.
+    /// Each read is one typed IPC call directly to the latest processed block.
+    pub fn fast_meter(&self, key: impl Into<String>) -> Result<FastMeter<'_>> {
+        Ok(FastMeter {
+            proxy: RouterProxy::new(&self.connection)?,
+            key: key.into(),
+        })
     }
 
     pub fn vu_levels(&self) -> Result<metering::VuLevels> {
@@ -249,5 +276,23 @@ impl Iterator for MeterSubscription<'_> {
 impl Drop for MeterSubscription<'_> {
     fn drop(&mut self) {
         let _ = subscribe(&self.proxy, self.kind, 0);
+    }
+}
+
+pub struct FastMeter<'a> {
+    proxy: RouterProxy<'a>,
+    key: String,
+}
+
+impl FastMeter<'_> {
+    /// Reads immediately, independently of subscriptions and spectrum windows.
+    /// Returns an error if the requested tap is disconnected or unavailable.
+    pub fn read(&self) -> Result<metering::BlockLevels> {
+        let (sequence, peaks, vu) = self.proxy.fast_levels(&self.key)?;
+        Ok(metering::BlockLevels {
+            sequence,
+            peaks,
+            vu,
+        })
     }
 }

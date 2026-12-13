@@ -2,7 +2,6 @@ use anyhow::{Result, anyhow};
 use pipewire as pw;
 use pw::{properties::properties, spa};
 use std::{
-    cell::Cell,
     io::Cursor,
     sync::{
         Arc,
@@ -25,10 +24,21 @@ pub struct Meter {
     readings: Arc<Readings>,
     pub vu_gain: Option<f32>,
     channels: usize,
-    seen: Cell<(u64, Instant)>,
+}
+
+/// A non-realtime reader for one PipeWire tap. Cloning it does not touch the stream.
+#[derive(Clone)]
+pub struct Tap {
+    readings: Arc<Readings>,
+    pub gain: f32,
+    channels: usize,
 }
 
 struct Readings {
+    clock: Instant,
+    block_end_ns: AtomicU64,
+    block_span_ns: AtomicU64,
+    block_peaks: [AtomicU32; MAX_CHANNELS],
     peaks: [AtomicU32; MAX_CHANNELS],
     vu: [AtomicU32; MAX_CHANNELS],
     sequence: AtomicU64,
@@ -59,6 +69,10 @@ impl Meter {
             },
         )?;
         let readings = Arc::new(Readings {
+            clock: Instant::now(),
+            block_end_ns: AtomicU64::new(0),
+            block_span_ns: AtomicU64::new(0),
+            block_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             vu: std::array::from_fn(|_| AtomicU32::new(0)),
             sequence: AtomicU64::new(0),
@@ -110,13 +124,24 @@ impl Meter {
                 } else {
                     Duration::ZERO
                 });
+                // Odd while publishing, even once every channel belongs to the same block.
+                data.readings
+                    .sequence
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 for index in 0..data.channels {
+                    data.readings.block_peaks[index].store(peaks[index].to_bits(), Relaxed);
                     data.readings.peaks[index].fetch_max(peaks[index].to_bits(), Relaxed);
                     let target = &data.readings.vu[index];
                     let previous = idle.advance(f32::from_bits(target.load(Relaxed)), 0.);
                     let vu = step.advance(previous, (sums[index] / frames as f64) as f32);
                     target.store(vu.to_bits(), Relaxed);
                 }
+                data.readings
+                    .block_end_ns
+                    .store((now - data.readings.clock).as_nanos() as u64, Relaxed);
+                data.readings
+                    .block_span_ns
+                    .store(duration.as_nanos() as u64, Relaxed);
                 data.readings.sequence.fetch_add(1, Release);
             })
             .register()?;
@@ -156,7 +181,6 @@ impl Meter {
             stream,
             readings,
             vu_gain: None,
-            seen: Cell::new((0, Instant::now())),
             channels,
         })
     }
@@ -165,21 +189,12 @@ impl Meter {
         self.channels
     }
 
-    pub fn vu_into(&self, values: &mut Vec<f32>, gain: f32, now: Instant) {
-        let sequence = self.readings.sequence.load(Acquire);
-        let (last, time) = self.seen.get();
-        let elapsed = if last == sequence {
-            now - time
-        } else {
-            self.seen.set((sequence, now));
-            Duration::ZERO
-        };
-        let idle = VuBallistics::over(elapsed);
-        values.clear();
-        values.extend(self.readings.vu[..self.channels].iter().map(|slot| {
-            let vu = idle.advance(f32::from_bits(slot.load(Relaxed)), 0.) * gain;
-            if vu < 0.00001 { 0. } else { vu.min(f32::MAX) }
-        }));
+    pub fn tap(&self, gain: f32) -> Tap {
+        Tap {
+            readings: self.readings.clone(),
+            channels: self.channels,
+            gain,
+        }
     }
 
     pub fn read_into(&self, values: &mut Vec<f32>) {
@@ -189,5 +204,64 @@ impl Meter {
                 .iter()
                 .map(|peak| f32::from_bits(peak.swap(0, Relaxed))),
         );
+    }
+}
+
+impl Tap {
+    fn idle(&self) -> Duration {
+        let r = &self.readings;
+        let age = r
+            .clock
+            .elapsed()
+            .saturating_sub(Duration::from_nanos(r.block_end_ns.load(Relaxed)));
+        let span = Duration::from_nanos(r.block_span_ns.load(Relaxed));
+        // Hold through the expected next callback, including ordinary scheduling jitter.
+        if age > span * 2 {
+            age.saturating_sub(span)
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    pub fn vu_into(&self, values: &mut Vec<f32>) {
+        let idle = VuBallistics::over(self.idle());
+        values.clear();
+        values.extend(self.readings.vu[..self.channels].iter().map(|slot| {
+            let vu = idle.advance(f32::from_bits(slot.load(Relaxed)), 0.) * self.gain;
+            if vu < 0.00001 { 0. } else { vu.min(f32::MAX) }
+        }));
+    }
+
+    pub fn latest(&self) -> (u64, Vec<f64>, Vec<f64>) {
+        let mut peaks = Vec::with_capacity(self.channels);
+        let mut levels = Vec::with_capacity(self.channels);
+        loop {
+            let sequence = self.readings.sequence.load(Acquire);
+            if sequence % 2 == 0 {
+                self.vu_into(&mut levels);
+                let active = self.idle().is_zero();
+                peaks.clear();
+                peaks.extend(
+                    self.readings.block_peaks[..self.channels]
+                        .iter()
+                        .map(|peak| {
+                            if active {
+                                f64::from(f32::from_bits(peak.load(Relaxed))) * f64::from(self.gain)
+                            } else {
+                                0.
+                            }
+                        }),
+                );
+                std::sync::atomic::fence(Acquire);
+                if sequence == self.readings.sequence.load(Relaxed) {
+                    return (
+                        sequence / 2,
+                        peaks,
+                        levels.into_iter().map(f64::from).collect(),
+                    );
+                }
+            }
+            std::thread::yield_now();
+        }
     }
 }

@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tributary_sdk::{
     Endpoint, EndpointKind, Snapshot, Status,
@@ -909,9 +909,8 @@ fn session(
     let meter_timer = mainloop.loop_().add_timer(move |_| {
         let router = meter_router.borrow();
         let mut next = next_peaks.borrow_mut();
-        let now = Instant::now();
         next.peaks.retain(|id, _| router.meters.contains_key(id));
-        next.vu.retain(|id, _| {
+        next.taps.retain(|id, _| {
             router.meters.get(id).is_some_and(|m| m.vu_gain.is_some())
                 || router.jack_meters.contains_key(id)
         });
@@ -920,7 +919,11 @@ fn session(
         }
         for (id, meter) in router.meters.iter().chain(&router.jack_meters) {
             if let Some(gain) = meter.vu_gain {
-                meter.vu_into(channel_buffer(&mut next.vu, id), gain, now);
+                if let Some(tap) = next.taps.get_mut(id) {
+                    *tap = meter.tap(gain);
+                } else {
+                    next.taps.insert(id.clone(), meter.tap(gain));
+                }
             }
         }
         std::mem::swap(&mut *peaks.lock().unwrap(), &mut *next);

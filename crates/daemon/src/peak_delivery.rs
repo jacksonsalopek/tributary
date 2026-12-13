@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
@@ -13,7 +13,22 @@ use zbus::{
 #[derive(Default)]
 pub struct MeterFrames {
     pub peaks: Peaks,
-    pub vu: tributary_sdk::metering::VuLevels,
+    pub taps: BTreeMap<String, crate::meter::Tap>,
+}
+
+impl MeterFrames {
+    pub fn read_vu(&self, levels: &mut tributary_sdk::metering::VuLevels) {
+        levels.retain(|id, _| self.taps.contains_key(id));
+        for (key, tap) in &self.taps {
+            if let Some(values) = levels.get_mut(key) {
+                tap.vu_into(values);
+            } else {
+                let mut values = Vec::new();
+                tap.vu_into(&mut values);
+                levels.insert(key.clone(), values);
+            }
+        }
+    }
 }
 
 pub use tributary_sdk::metering::MeterKind as Kind;
@@ -110,6 +125,7 @@ pub fn start(
         }
     });
     thread::spawn(move || {
+        let mut levels = BTreeMap::new();
         loop {
             let rates = subscriptions.wait_for_rates();
             let mut peak_json = None;
@@ -120,7 +136,8 @@ pub fn start(
                         serde_json::to_string(&peaks.lock().unwrap().peaks).expect("finite peaks")
                     }),
                     Kind::Vu => vu_json.get_or_insert_with(|| {
-                        serde_json::to_string(&peaks.lock().unwrap().vu).expect("finite levels")
+                        peaks.lock().unwrap().read_vu(&mut levels);
+                        serde_json::to_string(&levels).expect("finite levels")
                     }),
                 };
                 // A Flatpak can broadcast on its service interface, while the bus proxy

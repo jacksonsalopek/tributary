@@ -1,8 +1,9 @@
 //! Per-channel signal measurements. Channel indices follow the displayed jack order.
 use std::{collections::BTreeMap, time::Duration};
 
-/// Highest rate of fresh measurements published by the audio service.
+/// Legacy peak hold publication rate. VU readings use the latest audio block.
 pub const MAX_METER_RATE: u8 = 25;
+pub const MAX_VU_RATE: u8 = 120;
 pub const METER_INTERVAL: Duration = Duration::from_micros(1_000_000 / MAX_METER_RATE as u64);
 
 /// Linear sine-equivalent amplitudes. Each device or route has one entry per channel.
@@ -16,6 +17,13 @@ pub enum MeterKind {
 }
 
 impl MeterKind {
+    pub fn max_rate(self) -> u8 {
+        match self {
+            Self::Peak => MAX_METER_RATE,
+            Self::Vu => MAX_VU_RATE,
+        }
+    }
+
     pub fn signal_name(self) -> &'static str {
         match self {
             Self::Peak => "PeaksChanged",
@@ -107,4 +115,14 @@ mod tests {
         assert!(step.advance(f32::INFINITY, f32::MAX).is_finite());
         assert_eq!(step.advance(0., f32::NAN), 0.);
     }
+}
+
+/// One completed audio block from a device or patch jack. Peaks are linear,
+/// instantaneous block maxima. VUs are calibrated linear envelopes.
+/// The sequence increments for each completed block and restarts when a tap is rebuilt.
+#[derive(Debug)]
+pub struct BlockLevels {
+    pub sequence: u64,
+    pub peaks: Vec<f64>,
+    pub vu: Vec<f64>,
 }
