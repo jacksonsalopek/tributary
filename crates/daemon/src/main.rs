@@ -116,7 +116,11 @@ impl Router {
         let settings = if self.native_shortcuts.available() {
             self.native_shortcuts.settings().map_err(failed)?
         } else {
-            self.shortcuts.settings(connection).await.map_err(failed)?
+            let config = self.snapshot.lock().unwrap().config.clone();
+            self.shortcuts
+                .settings(connection, &config)
+                .await
+                .map_err(failed)?
         };
         serde_json::to_string(&settings).map_err(failed)
     }

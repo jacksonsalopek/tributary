@@ -60,32 +60,29 @@ impl Shortcuts {
             }
             // A restarted portal no longer knows the old session. Rebind below.
         }
-        self.bind(conn, &portal, bindings, true).await
+        let session = create_session(conn, &portal).await?;
+        let assigned = list_bindings(conn, &portal, &session)
+            .await
+            .unwrap_or_default();
+        self.bind(conn, &portal, session, bindings, Some(&assigned))
+            .await
     }
 
     async fn bind(
         &self,
         conn: &Connection,
         portal: &Proxy<'_>,
+        session: OwnedObjectPath,
         bindings: Vec<(String, String)>,
-        suggest: bool,
+        assigned: Option<&BTreeMap<String, String>>,
     ) -> Result<()> {
-        let session = create_session(conn, portal).await?;
-        let assigned = if suggest {
-            list_bindings(conn, portal, &session)
-                .await
-                .unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
         let mut suggestions = suggested_chords();
         let shortcuts: Vec<_> = bindings
             .iter()
             .map(|(id, description)| {
                 let mut options =
                     HashMap::from([("description", Value::from(description.as_str()))]);
-                if suggest
-                    && !assigned.contains_key(id)
+                if assigned.is_some_and(|known| !known.contains_key(id))
                     && let Some(chord) = suggestions.next()
                 {
                     options.insert("preferred_trigger", Value::from(chord.portal_trigger()));
@@ -112,7 +109,11 @@ impl Shortcuts {
     }
 
     /// Ask the desktop for the actual (localized) accelerators, including changes in its chooser.
-    pub async fn settings(&self, conn: &Connection) -> Result<ShortcutSettings> {
+    pub async fn settings(
+        &self,
+        conn: &Connection,
+        config: &tributary_sdk::model::Config,
+    ) -> Result<ShortcutSettings> {
         if hyprland_desktop() {
             // The Hyprland portal advertises actions but has no assignment dialog.
             // Native installs use the compositor backend before reaching this path.
@@ -147,41 +148,25 @@ impl Shortcuts {
                 return Err(error);
             }
         };
-        self.session.lock().unwrap().replace(Session {
-            path,
-            bindings: Vec::new(),
-        });
+        // Only restore actions the user already assigned on a previous session.
+        let saved = actions(config)
+            .map(|(action, label)| (action.id(), label))
+            .filter(|(id, _)| bindings.contains_key(id))
+            .collect::<Vec<_>>();
+        let bindings = if saved.is_empty() {
+            self.session.lock().unwrap().replace(Session {
+                path,
+                bindings: Vec::new(),
+            });
+            bindings
+        } else {
+            self.bind(conn, &portal, path.clone(), saved, None).await?;
+            list_bindings(conn, &portal, &path).await?
+        };
         Ok(ShortcutSettings {
             bindings,
             ..ShortcutSettings::new(ShortcutBackend::Portal)
         })
-    }
-
-    async fn restore(&self, conn: &Connection, snapshot: Snapshot) -> Result<()> {
-        if snapshot.config.devices.is_empty() || hyprland_desktop() {
-            return Ok(());
-        }
-        let settings = self.settings(conn).await?;
-        let bindings: Vec<_> = actions(&snapshot.config)
-            .map(|(action, label)| (action.id(), label))
-            .filter(|(id, _)| settings.bindings.contains_key(id))
-            .collect();
-        // Only restore keys the user already chose. Newly added actions can be assigned in the pane.
-        if !bindings.is_empty() {
-            let _lock = self.configure_lock.lock().await;
-            if self
-                .session
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|s| !s.bindings.is_empty())
-            {
-                return Ok(());
-            }
-            self.bind(conn, &portal(conn).await?, bindings, false)
-                .await?;
-        }
-        Ok(())
     }
 }
 
@@ -334,7 +319,10 @@ pub fn listen(bus: zbus::blocking::Connection, shortcuts: Arc<Shortcuts>) {
                 .build()?;
             let client = Client::connect()?;
             let signals = portal.receive_signal("Activated")?;
-            if let Err(error) = future::block_on(shortcuts.restore(bus.inner(), client.snapshot()?))
+            // Use the same service method as the editor so portal I/O runs on the D-Bus executor.
+            if !hyprland_desktop()
+                && !client.snapshot()?.config.devices.is_empty()
+                && let Err(error) = client.shortcut_settings()
             {
                 eprintln!("Restore desktop shortcuts: {error}");
             }
