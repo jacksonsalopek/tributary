@@ -1,3 +1,5 @@
+mod gtk;
+
 use gio::{glib, prelude::*};
 use gpui::{App, Timer};
 use std::{
@@ -74,7 +76,7 @@ struct Colors {
 
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
 struct Appearance {
-    light: bool,
+    light: Option<bool>,
     accent: Option<u32>,
 }
 
@@ -186,7 +188,7 @@ fn hex(s: &str) -> Option<u32> {
         .flatten()
 }
 
-fn omarchy_colors(path: &Path) -> Option<Colors> {
+fn read_config(path: &Path) -> Option<String> {
     let mut source = String::new();
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
@@ -196,7 +198,11 @@ fn omarchy_colors(path: &Path) -> Option<Colors> {
         .take(64 * 1024)
         .read_to_string(&mut source)
         .ok()?;
-    let table: toml::Table = toml::from_str(&source).ok()?;
+    Some(source)
+}
+
+fn omarchy_colors(path: &Path) -> Option<Colors> {
+    let table: toml::Table = toml::from_str(&read_config(path)?).ok()?;
     let color = |name: &str| table.get(name)?.as_str().and_then(hex);
     let colors = Colors {
         background: color("background"),
@@ -286,7 +292,16 @@ fn hyprland_border(socket: &Path) -> Option<MeterGradient> {
     border_gradient(&reply)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct NativeColors {
+    omarchy: Option<Colors>,
+    hyprland: Option<MeterGradient>,
+    gtk: Option<Appearance>,
+}
+
 struct NativeSources {
+    gtk_config: Option<PathBuf>,
+    gnome_session: bool,
     palettes: Vec<PathBuf>,
     socket: Option<PathBuf>,
 }
@@ -329,24 +344,34 @@ impl NativeSources {
         } else {
             None
         };
-        Self { palettes, socket }
+        let gtk_config = (!sandboxed).then(glib::user_config_dir);
+        let gnome_session = env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("gnome"))
+        });
+        Self {
+            palettes,
+            socket,
+            gtk_config,
+            gnome_session,
+        }
     }
 
-    fn read(&self) -> Colors {
-        let mut colors = self
-            .palettes
-            .iter()
-            .find_map(|p| omarchy_colors(p))
-            .unwrap_or_default();
-        if let Some(border) = self.socket.as_deref().and_then(hyprland_border) {
-            colors.apply_border(border);
+    fn read(&self) -> NativeColors {
+        NativeColors {
+            omarchy: self.palettes.iter().find_map(|p| omarchy_colors(p)),
+            hyprland: self.socket.as_deref().and_then(hyprland_border),
+            gtk: self
+                .gtk_config
+                .as_deref()
+                .and_then(|path| gtk::read(path, self.gnome_session)),
         }
-        colors
     }
 }
 
 enum Change {
-    Native(Colors),
+    Native(NativeColors),
     Desktop(Appearance),
 }
 
@@ -362,7 +387,11 @@ fn appearance(settings: &HashMap<String, glib::Variant>) -> Appearance {
             byte(r) << 16 | byte(g) << 8 | byte(b)
         });
     Appearance {
-        light: settings.get("color-scheme").and_then(|v| v.get::<u32>()) == Some(2),
+        light: match settings.get("color-scheme").and_then(|v| v.get::<u32>()) {
+            Some(1) => Some(false),
+            Some(2) => Some(true),
+            _ => None,
+        },
         accent,
     }
 }
@@ -398,9 +427,10 @@ async fn watch_portal(updates: async_channel::Sender<Change>) {
             .await;
         type Settings = HashMap<String, HashMap<String, glib::Variant>>;
         if let Some((values,)) = result.ok().and_then(|v| v.get::<(Settings,)>())
-            && let Some(settings) = values.get(APPEARANCE)
             && updates
-                .send(Change::Desktop(appearance(settings)))
+                .send(Change::Desktop(
+                    values.get(APPEARANCE).map(appearance).unwrap_or_default(),
+                ))
                 .await
                 .is_err()
         {
@@ -528,16 +558,21 @@ mod tests {
         let sources = NativeSources {
             palettes: vec![state.clone(), config],
             socket: None,
+            gtk_config: None,
+            gnome_session: false,
         };
-        assert_eq!(sources.read().accent, Some(0xf49870));
+        assert_eq!(sources.read().omarchy.unwrap().accent, Some(0xf49870));
         std::fs::write(&state, "accent = '#8cb371'\nbackground = '#180101'\n").unwrap();
-        assert_eq!(sources.read().accent, Some(0x8cb371));
+        assert_eq!(sources.read().omarchy.unwrap().accent, Some(0x8cb371));
         let next = root.join("next.toml");
         std::fs::write(&next, "accent = '#7e75dc'\n").unwrap();
         std::fs::rename(next, &state).unwrap();
-        assert_eq!(sources.read().accent, Some(0x7e75dc));
+        assert_eq!(sources.read().omarchy.unwrap().accent, Some(0x7e75dc));
         std::fs::write(&state, "accent = [").unwrap();
-        assert_eq!(sources.read().accent, Some(0xf49870));
+        assert_eq!(sources.read().omarchy.unwrap().accent, Some(0xf49870));
+        let native = sources.read();
+        assert_eq!(native.gtk, None);
+        assert_eq!(native.hyprland, None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -583,7 +618,7 @@ mod tests {
         assert_eq!(
             host,
             Appearance {
-                light: true,
+                light: Some(true),
                 accent: Some(0x0080ff)
             }
         );
@@ -594,5 +629,9 @@ mod tests {
         assert_eq!(Palette::resolve(native, host).accent, 0x691745);
         settings.insert("accent-color".into(), (-1., -1., -1.).to_variant());
         assert_eq!(appearance(&settings).accent, None);
+        for (value, expected) in [(1u32, Some(false)), (0, None), (3, None)] {
+            settings.insert("color-scheme".into(), value.to_variant());
+            assert_eq!(appearance(&settings).light, expected);
+        }
     }
 }
