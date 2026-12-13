@@ -46,6 +46,26 @@ fn rasterize(stops: &[u32], degrees: f32) -> RgbaImage {
 
     // Like Hyprland's gradient.glsl, interpolate evenly spaced stops in Oklab
     // with straight alpha. GPUI expects straight BGRA for its sprite atlas.
+    // Compute the color transfer once per ramp entry when the theme changes.
+    const STEPS_PER_SEGMENT: usize = 256;
+    let last = (stops.len() - 1) * STEPS_PER_SEGMENT;
+    let ramp: Vec<_> = (0..=last)
+        .map(|step| {
+            let left = step / STEPS_PER_SEGMENT;
+            let (a, alpha_a) = stops[left];
+            let (b, alpha_b) = stops[(left + 1).min(stops.len() - 1)];
+            let t = (step % STEPS_PER_SEGMENT) as f32 / STEPS_PER_SEGMENT as f32;
+            let rgb = (a + (b - a) * t).to_linear_rgb();
+            let byte = |c: f32| (Srgb.gamma(f64::from(c).clamp(0., 1.)) * 255.).round() as u8;
+            Rgba([
+                byte(rgb.b),
+                byte(rgb.g),
+                byte(rgb.r),
+                (alpha_a + (alpha_b - alpha_a) * t).round() as u8,
+            ])
+        })
+        .collect();
+
     let (sin, cos) = degrees.to_radians().sin_cos();
     let y_weight = sin.abs();
     let x_weight = 1. - y_weight;
@@ -56,19 +76,7 @@ fn rasterize(stops: &[u32], degrees: f32) -> RgbaImage {
         let y = if sin < 0. { HEIGHT - 1 - y } else { y };
         let position =
             x_weight * x as f32 / (WIDTH - 1) as f32 + y_weight * y as f32 / (HEIGHT - 1) as f32;
-        let index = position * (stops.len() - 1) as f32;
-        let left = index.floor() as usize;
-        let (a, alpha_a) = stops[left];
-        let (b, alpha_b) = stops[(left + 1).min(stops.len() - 1)];
-        let t = index.fract();
-        let rgb = (a + (b - a) * t).to_linear_rgb();
-        let byte = |c: f32| (Srgb.gamma(f64::from(c).clamp(0., 1.)) * 255.).round() as u8;
-        Rgba([
-            byte(rgb.b),
-            byte(rgb.g),
-            byte(rgb.r),
-            (alpha_a + (alpha_b - alpha_a) * t).round() as u8,
-        ])
+        ramp[(position * last as f32).round() as usize]
     })
 }
 
