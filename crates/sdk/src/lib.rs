@@ -174,8 +174,9 @@ impl Client {
         rate: u8,
     ) -> Result<MeterSubscription<'_>> {
         anyhow::ensure!(
-            (1..=25).contains(&rate),
-            "Meter subscription rate must be 1 to 25 Hz"
+            (1..=metering::MAX_METER_RATE).contains(&rate),
+            "Meter subscription rate must be 1 to {} Hz",
+            metering::MAX_METER_RATE
         );
         let proxy = RouterProxy::new(&self.connection)?;
         let signals = proxy.inner().receive_signal(kind.signal_name())?;
