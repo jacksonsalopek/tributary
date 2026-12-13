@@ -8,6 +8,7 @@ use tributary_sdk::{
 const HELP: &str = "tributaryctl <command>
 
   list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | export | import
+  spectrum KEY CHANNEL
   create NAME [CHANNELS]
   rename DEVICE NAME | enable DEVICE | disable DEVICE | toggle DEVICE | delete DEVICE
   channels DEVICE LABEL LABEL [LABEL LABEL…]
@@ -23,7 +24,7 @@ const HELP: &str = "tributaryctl <command>
 
 Device and route IDs are in export. A route is a source or monitor.
 The hardware source selects an input device. A monitor selects an output device.
-Cable channel numbers start at 1.
+Cable and spectrum channel numbers start at 1. Spectrum keys are device IDs or DEVICE/ROUTE.
 Import reads a versioned JSON configuration from standard input.";
 
 fn main() -> Result<()> {
@@ -54,6 +55,11 @@ fn main() -> Result<()> {
             serde_json::to_writer(&mut stdout, &frame?)?;
             writeln!(stdout)?;
         }
+        return Ok(());
+    }
+    if let ["spectrum", key, channel] = args.as_slice() {
+        let channel = channel.parse::<u32>()?.checked_sub(1).context("Channel numbers start at 1")?;
+        println!("{}", serde_json::to_string(&client.spectrum(key, channel)?)?);
         return Ok(());
     }
     if args == ["vu"] {

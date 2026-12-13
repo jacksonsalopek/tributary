@@ -5904,6 +5904,7 @@ name = "tributary-sdk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "num-complex",
  "serde",
  "serde_json",
  "uuid",
@@ -5929,6 +5930,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "async-lock",
+ "blocking",
  "cc",
  "futures-lite 2.6.1",
  "ksni",

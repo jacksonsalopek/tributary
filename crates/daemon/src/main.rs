@@ -4,6 +4,7 @@ mod hyprland;
 mod meter;
 mod peak_delivery;
 mod shortcuts;
+mod spectrum;
 mod startup;
 mod tray;
 
@@ -93,6 +94,13 @@ impl Router {
 
     fn vu_levels(&self) -> fdo::Result<String> {
         serde_json::to_string(&self.peaks.lock().unwrap().vu).map_err(failed)
+    }
+
+    async fn spectrum(&self, key: &str, channel: u32) -> fdo::Result<String> {
+        let tap = self.peaks.lock().unwrap().taps.get(key).cloned()
+            .ok_or_else(|| invalid("Unknown meter key"))?;
+        let frame = tap.spectrum(channel as usize).await.map_err(failed)?;
+        serde_json::to_string(&frame).map_err(failed)
     }
 
     async fn configure_shortcuts(
