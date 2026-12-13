@@ -214,7 +214,6 @@ fn omarchy_colors(path: &Path) -> Option<Colors> {
 pub struct MeterGradient {
     colors: [u32; 10],
     len: u8,
-    angle: u16,
 }
 
 impl MeterGradient {
@@ -222,15 +221,10 @@ impl MeterGradient {
         &self.colors[..usize::from(self.len)]
     }
 
-    pub fn angle_degrees(&self) -> f32 {
-        f32::from(self.angle)
-    }
-
     pub(super) fn parse(value: &str) -> Option<Self> {
         let mut gradient = Self {
             colors: [0; 10],
             len: 0,
-            angle: 0,
         };
         let mut tokens = value.split_ascii_whitespace().peekable();
         while let Some(token) = tokens.next_if(|t| *t != "whole_monitor" && !t.ends_with("deg")) {
@@ -246,14 +240,10 @@ impl MeterGradient {
                 u32::from_str_radix(hex, 16).ok()?;
             gradient.len += 1;
         }
-        // The meter applies the border's colors and orientation in its own bounds.
+        // Validate the compositor suffix. Meter colors always run from quiet to peak.
         tokens.next_if_eq(&"whole_monitor");
         if let Some(token) = tokens.next() {
-            gradient.angle = token
-                .strip_suffix("deg")?
-                .parse::<i32>()
-                .ok()?
-                .rem_euclid(360) as u16;
+            token.strip_suffix("deg")?.parse::<i32>().ok()?;
         }
         (tokens.next().is_none() && gradient.stops().iter().any(|argb| argb >> 24 != 0))
             .then_some(gradient)
@@ -462,11 +452,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configured_border_preserves_argb_stops_and_angle_alongside_omarchy() {
+    fn configured_border_preserves_argb_stops_alongside_omarchy() {
         let border =
             border_gradient(r#"{"gradient":"eed70609 eeffef1b 45deg","set":true}"#).unwrap();
         assert_eq!(border.stops(), &[0xeed70609, 0xeeffef1b]);
-        assert_eq!(border.angle_degrees(), 45.);
         let mut native = Colors::default();
         native.apply_border(border);
         assert_eq!(native.accent, Some(0xd70609));
@@ -482,7 +471,6 @@ mod tests {
         let border =
             border_gradient(r#"{"str":"0 0x8ffeeff FFabcdef whole_monitor -90deg"}"#).unwrap();
         assert_eq!(border.stops(), &[0, 0x08ffeeff, 0xffabcdef]);
-        assert_eq!(border.angle_degrees(), 270.);
         let mut native = Colors::default();
         native.apply_border(border);
         assert_eq!(
@@ -492,12 +480,11 @@ mod tests {
                 ..OLED
             }
         );
-        assert_eq!(
-            MeterGradient::parse("ff000000 ffffffff")
-                .unwrap()
-                .angle_degrees(),
-            0.
-        );
+        for angle in ["0deg", "45deg", "90deg", "180deg", "270deg"] {
+            let with_angle = format!("0 0x8ffeeff FFabcdef {angle}");
+            assert_eq!(MeterGradient::parse(&with_angle), Some(border));
+        }
+        assert_eq!(MeterGradient::parse("0 0x8ffeeff FFabcdef"), Some(border));
     }
 
     #[test]
