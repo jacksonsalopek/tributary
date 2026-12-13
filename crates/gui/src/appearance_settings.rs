@@ -91,6 +91,7 @@ fn segment(
             item.text_color(rgb(palette().muted))
                 .hover(|style| style.bg(rgb(palette().hover)))
         })
+        .focus(|style| style.border_color(rgb(palette().text)))
 }
 
 impl Settings {
@@ -127,7 +128,7 @@ impl Settings {
         }
     }
 
-    pub(super) fn render(&self, view: &View, cx: &Context<View>) -> Div {
+    pub(super) fn render(&self, view: &View, compact: bool, cx: &Context<View>) -> Div {
         let tabs = [
             (Tab::General, "tab-general", "General"),
             (Tab::Appearance, "tab-appearance", "Appearance"),
@@ -163,14 +164,18 @@ impl Settings {
                 .child(underline)
             }));
         let page = match self.tab {
-            Tab::Appearance => self.appearance_page(cx),
+            Tab::Appearance => self.appearance_page(compact, cx),
             Tab::General => match &self.general {
                 Some(prefs) if view.snapshot.is_some() => self.general_page(prefs, cx),
                 _ => subdued("General settings are available when the audio service is connected.")
                     .py_2(),
             },
         };
-        column().gap_4().child(tab_bar).child(page)
+        column()
+            .gap_4()
+            .when(compact, |body| body.gap_2())
+            .child(tab_bar)
+            .child(page)
     }
 
     fn general_page(&self, prefs: &Preferences, cx: &Context<View>) -> Div {
@@ -265,7 +270,7 @@ impl Settings {
             ))
     }
 
-    fn appearance_page(&self, cx: &Context<View>) -> Div {
+    fn appearance_page(&self, compact: bool, cx: &Context<View>) -> Div {
         let prefs = theme::preferences();
         let sources = [
             (ThemeSource::Auto, "source-auto", "Automatic"),
@@ -299,6 +304,7 @@ impl Settings {
         };
         column()
             .gap_3()
+            .when(compact, |page| page.gap_1())
             .child(setting_row("Use system theming", None).child(switch(
                 "use-system-theming",
                 prefs.system,

@@ -1863,6 +1863,8 @@ impl View {
 
     fn dialog(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let dialog = self.dialog.as_ref().unwrap();
+        let compact_settings =
+            matches!(dialog, Dialog::Settings(_)) && window.viewport_size().height < px(500.);
         let (title, body, width) = match dialog {
             Dialog::Text { title, input, .. } => (
                 *title,
@@ -1970,7 +1972,11 @@ impl View {
                     448.,
                 )
             }
-            Dialog::Settings(settings) => ("Settings", settings.render(self, cx), 448.),
+            Dialog::Settings(settings) => (
+                "Settings",
+                settings.render(self, compact_settings, cx),
+                448.,
+            ),
             Dialog::Shortcuts(setup) => ("Global Shortcuts", setup.render(self, cx), 480.),
             Dialog::Wires(editor) => ("Channel Mapping", editor.render(self, window, cx), 576.),
         };
@@ -2002,7 +2008,7 @@ impl View {
                         row()
                             .flex_shrink_0()
                             .justify_between()
-                            .h(px(54.))
+                            .h(px(if compact_settings { 44. } else { 54. }))
                             .px_4()
                             .border_b_1()
                             .border_color(rgb(palette().border))
@@ -2023,6 +2029,7 @@ impl View {
                         body.id("dialog-body")
                             .min_h_0()
                             .p_4()
+                            .when(compact_settings, |body| body.py_2())
                             .when(!matches!(dialog, Dialog::Picker { .. }), |body| {
                                 body.overflow_y_scroll()
                             }),
