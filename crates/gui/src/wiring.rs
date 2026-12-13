@@ -541,45 +541,66 @@ impl Editor {
             } else {
                 route.name.clone()
             };
-            column().flex_1().child(heading(title).text_sm()).child(
-                column()
-                    .id(if left { "wire-from" } else { "wire-to" })
-                    .gap_1()
-                    .max_h(px(200.))
-                    .overflow_y_scroll()
-                    .children(names.iter().enumerate().map(|(index, name)| {
-                        let label = super::channel_label(index, name);
-                        let index = index as u8;
-                        let socket = match (self.monitor, left) {
-                            (false, true) => Socket::Source(route.id.clone(), index),
-                            (false, false) => Socket::Input(index),
-                            (true, true) => Socket::Send(index),
-                            (true, false) => Socket::Monitor(route.id.clone(), index),
-                        };
-                        let jack = layout.port(socket, label.clone().into(), &device.id, view, cx);
-                        row()
-                            .px_1()
-                            .rounded_md()
-                            .bg(rgb(CONTROL))
-                            .when(!left, |r| r.flex_row_reverse())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_color(rgb(MUTED))
-                                    .child(label),
-                            )
-                            .child(jack)
-                    })),
-            )
+            column()
+                .flex_1()
+                .gap_0()
+                .bg(rgb(super::CARD))
+                .rounded_md()
+                .child(
+                    heading(title.clone())
+                        .id(if left { "from-name" } else { "to-name" })
+                        .w_full()
+                        .truncate()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .when(view.cable_drag.is_none(), |title_row| {
+                            title_row.tooltip(super::hint(title))
+                        }),
+                )
+                .child(
+                    column()
+                        .id(if left { "wire-from" } else { "wire-to" })
+                        .gap_0()
+                        .py_1()
+                        .max_h(px(232.))
+                        .overflow_y_scroll()
+                        .children(names.iter().enumerate().map(|(index, name)| {
+                            let label = super::channel_label(index, name);
+                            let index = index as u8;
+                            let socket = match (self.monitor, left) {
+                                (false, true) => Socket::Source(route.id.clone(), index),
+                                (false, false) => Socket::Input(index),
+                                (true, true) => Socket::Send(index),
+                                (true, false) => Socket::Monitor(route.id.clone(), index),
+                            };
+                            let jack =
+                                layout.port(socket, label.clone().into(), &device.id, view, cx);
+                            row()
+                                .flex_shrink_0()
+                                .h(px(34.))
+                                .gap_1()
+                                .when(left, |r| r.pl_3().pr_1())
+                                .when(!left, |r| r.flex_row_reverse().pl_1().pr_3())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(MUTED))
+                                        .child(label),
+                                )
+                                .child(jack)
+                        })),
+                )
         };
         column().child(
             row()
                 .relative()
                 .items_start()
-                .gap(px(36.))
+                .gap(px(48.))
                 .child(group(true))
                 .child(group(false))
                 .child(layout.canvas(device, view, cx)),
