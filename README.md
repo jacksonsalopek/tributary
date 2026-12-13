@@ -68,7 +68,7 @@ loop {
 
 Tributary reads Omarchy’s active `omarchy/current/theme/colors.toml` from the XDG state or config directory. On native Hyprland, the active window border supplies a missing accent. Other desktops can provide their preferred light or dark appearance and accent through the Settings portal. The default is OLED black. Native color changes are checked every four seconds. [Omarchy palette](docs/screenshots/system-theme.png)
 
-On native Hyprland, the channel meters use the colors, transparency, and angle of the active border gradient (`general:col.active_border`). The gradient spans the full meter scale, so a given level always reveals the same colors. A single-color border, other desktops, and the Flatpak use the solid theme accent. [Meters with the Hyprland gradient](docs/screenshots/editor-hyprland.png)
+On native Hyprland, the channel meters use the color stops from the active border gradient (`general:col.active_border`). The first color starts subdued at the quiet end on the left. As the level rises, the bar reveals more of the gradient, reaching the last color at full strength at the right edge. A single-color border, other desktops, and the Flatpak use the solid theme accent. [Quiet and near-peak channels](docs/screenshots/meter-level-gradient.png) · [Live Hyprland editor](docs/screenshots/editor-hyprland.png)
 
 ## Flatpak
 
