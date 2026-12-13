@@ -148,6 +148,18 @@ struct Catalog {
     theme: String,
 }
 
+/// A D-Bus-activatable desktop entry can omit Exec. GIO's AppInfo::executable
+/// assumes a non-null native result, so read the optional key before parsing.
+pub fn desktop_binary(app: &gio::DesktopAppInfo) -> Option<String> {
+    let exec = app.string("Exec")?;
+    let args = gio::glib::shell_parse_argv(exec.as_str()).ok()?;
+    Path::new(args.first()?)
+        .file_name()?
+        .to_str()
+        .filter(|s| !matches!(*s, "env" | "sh" | "bash" | "flatpak" | "electron"))
+        .map(str::to_owned)
+}
+
 impl Catalog {
     fn load() -> Self {
         let mut apps = HashMap::new();
@@ -158,20 +170,17 @@ impl Catalog {
             let Some(icon) = Icon::from_app(&app) else {
                 continue;
             };
-            let desktop = app.downcast_ref::<gio::DesktopAppInfo>();
-            let binary = app.executable();
+            let Some(desktop) = app.downcast_ref::<gio::DesktopAppInfo>() else {
+                continue;
+            };
             let aliases = [
                 app.id()
                     .map(|id| id.trim_end_matches(".desktop").to_owned()),
-                desktop.and_then(|d| d.string("X-Flatpak")).map(Into::into),
-                desktop.and_then(|d| d.startup_wm_class()).map(Into::into),
-                Some(app.name().to_string()),
-                Some(app.display_name().to_string()),
-                binary
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .filter(|s| !matches!(*s, "env" | "sh" | "bash" | "flatpak" | "electron"))
-                    .map(str::to_owned),
+                desktop.string("X-Flatpak").map(Into::into),
+                desktop.startup_wm_class().map(Into::into),
+                desktop.locale_string("Name").map(Into::into),
+                desktop.locale_string("X-GNOME-FullName").map(Into::into),
+                desktop_binary(desktop),
             ];
             for key in aliases.into_iter().flatten().filter(|s| !s.is_empty()) {
                 apps.entry(key.to_lowercase())
