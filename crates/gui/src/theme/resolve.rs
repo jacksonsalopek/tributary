@@ -162,7 +162,7 @@ impl Palette {
 }
 
 // Neutral sRGB with the same relative luminance as the original surface.
-fn gray(color: u32) -> u32 {
+pub(super) fn gray(color: u32) -> u32 {
     let y = luminance(color);
     let value = if y <= 0.0031308 {
         12.92 * y
