@@ -22,6 +22,10 @@ impl gpui::AssetSource for Icons {
 }
 
 pub mod icons {
+    pub const APP: &str = "app.svg";
+    pub const INPUT: &str = "input.svg";
+    pub const OUTPUT: &str = "output.svg";
+    pub const PASS_THRU: &str = "pass-thru.svg";
     pub const ADD: &str = "add.svg";
     pub const BACK: &str = "back.svg";
     pub const CLOSE: &str = "close.svg";

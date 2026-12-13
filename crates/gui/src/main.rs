@@ -695,8 +695,46 @@ fn subdued(label: impl Into<gpui::SharedString>) -> gpui::Div {
     div().text_color(rgb(MUTED)).child(label.into())
 }
 
-fn card() -> gpui::Div {
-    column().rounded_md().bg(rgb(CARD)).p_3()
+fn patch_node() -> gpui::Div {
+    column()
+        .gap_0()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(CARD))
+}
+
+fn level_meter(peak: f32) -> impl IntoElement {
+    // Each segment spans 3 dB. Reserve the last segment for full scale.
+    let db = 20. * peak.log10();
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let segments = 20;
+            let gap = px(2.);
+            let stride = (bounds.size.width + gap) / segments as f32;
+            if stride <= gap {
+                return;
+            }
+            for index in 0..segments {
+                let threshold = -3. * (segments - 1 - index) as f32;
+                let color = if db < threshold || !peak.is_finite() {
+                    CONTROL
+                } else if threshold == 0. {
+                    0xef8877
+                } else if threshold >= -6. {
+                    0xe4bb7e
+                } else {
+                    ACCENT
+                };
+                let origin = gpui::point(bounds.origin.x + stride * index as f32, bounds.origin.y);
+                let segment = Bounds::new(origin, size(stride - gap, bounds.size.height));
+                window.paint_quad(gpui::fill(segment, rgb(color)));
+            }
+        },
+    )
+    .w_full()
+    .h(px(4.))
 }
 
 fn button(
@@ -1108,13 +1146,16 @@ impl View {
             .enumerate()
             .map(|(pair, names)| {
                 let remove = device.id.clone();
-                card()
+                patch_node()
                     .id(("pair", pair))
+                    .px_1()
+                    .py_1()
                     .when(device.channels.len() > 2, |card| {
                         card.child(
                             row()
                                 .justify_between()
-                                .child(subdued(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)))
+                                .px_2()
+                                .child(subdued(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)).text_xs())
                                 .child(icon_button("remove", icons::TRASH, "Remove channel pair", self.show_workspace_hints(), cx, move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_pair(&remove, pair),
@@ -1130,7 +1171,7 @@ impl View {
                         let id = device.id.clone();
                         let name = name.clone();
                         let label = channel_label(channel, &name);
-                        let rename = button(("channel", channel), label.clone(), cx, move |view, window, cx| {
+                        let rename = controls::action(("channel", channel), cx, move |view, window, cx| {
                             let id = id.clone();
                             let original_name = name.clone();
                             view.text_dialog(
@@ -1153,12 +1194,27 @@ impl View {
                                 cx,
                             );
                         });
+                        let rename = rename
+                            .h(px(32.))
+                            .flex().items_center()
+                            .when(!narrow, |name| name.justify_center())
+                            .px_2()
+                            .rounded_md()
+                            .hover(|style| style.bg(rgb(HOVER)))
+                            .child(div().min_w_0().truncate().child(label.clone()))
+                            .when(self.show_workspace_hints(), |name| {
+                                name.tooltip(hint(format!("Rename {label}")))
+                            });
                         row()
+                            .h(px(42.))
+                            .px_1()
+                            .gap_1()
+                            .when(index > 0, |r| r.border_t_1().border_color(rgb(CONTROL)))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Input(channel as u8), format!("Receive · {label}").into(),
                                 &device.id, self, cx,
                             )))
-                            .child(rename.flex_1().min_w_0().overflow_hidden().whitespace_nowrap())
+                            .child(rename.flex_1().min_w_0().overflow_hidden())
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Send(channel as u8), format!("Send · {label}").into(),
                                 &device.id, self, cx,
@@ -1167,98 +1223,90 @@ impl View {
             });
         let panel = || {
             column()
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .rounded_lg()
-                .p_3()
+                .gap(px(10.))
                 .when(!narrow, |panel| panel.flex_1())
                 .when(narrow, |panel| panel.flex_shrink_0().w_full())
         };
-        let diagram =
-            div()
-                .relative()
-                .flex()
-                .gap(if narrow { px(12.) } else { px(24.) })
-                .when(narrow, |row| row.flex_col())
-                .when(!narrow, |row| row.items_start())
-                .child(
-                    panel()
-                        .child(row().justify_between().child(heading("Sources")).child(
-                            icon_button(
-                                "add-source",
+        let section = |title: &'static str| {
+            row()
+                .justify_between()
+                .h(px(32.))
+                .child(heading(title).text_color(rgb(MUTED)))
+        };
+        let empty =
+            |label: &'static str| subdued(label).text_sm().p_3().bg(rgb(PANEL)).rounded_lg();
+        let diagram = div()
+            .relative()
+            .flex()
+            .gap(if narrow { px(18.) } else { px(44.) })
+            .when(narrow, |row| row.flex_col())
+            .when(!narrow, |row| row.items_start())
+            .child(
+                panel()
+                    .child(section("Sources").child(icon_button(
+                        "add-source",
+                        icons::ADD,
+                        "Add source",
+                        self.show_workspace_hints(),
+                        cx,
+                        move |view, window, cx| view.source_picker(&source_picker, window, cx),
+                    )))
+                    .when(device.sources.is_empty(), |panel| {
+                        panel.child(empty("No sources"))
+                    })
+                    .children(sources),
+            )
+            .child(
+                panel()
+                    .child(
+                        section("Output channels").when(device.channels.len() < 64, |header| {
+                            header.child(icon_button(
+                                "add-pair",
                                 icons::ADD,
-                                "Add source",
+                                "Add output channel pair",
                                 self.show_workspace_hints(),
                                 cx,
-                                move |view, window, cx| {
-                                    view.source_picker(&source_picker, window, cx)
-                                },
-                            ),
-                        ))
-                        .when(device.sources.is_empty(), |panel| {
-                            panel.child(subdued("No sources"))
-                        })
-                        .children(sources),
-                )
-                .child(
-                    panel()
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(heading("Output Channels"))
-                                .when(device.channels.len() < 64, |header| {
-                                    header.child(icon_button(
-                                        "add-pair",
-                                        icons::ADD,
-                                        "Add output channel pair",
-                                        self.show_workspace_hints(),
-                                        cx,
-                                        move |view, _, _| {
-                                            view.commit(
-                                                |config| {
-                                                    if let Some(device) = config
-                                                        .devices
-                                                        .iter()
-                                                        .find(|device| device.id == add_pair)
-                                                        && device.channels.len() < 64
-                                                    {
-                                                        let mut labels = device.channels.clone();
-                                                        let count = labels.len();
-                                                        labels.extend([
-                                                            default_channel_name(count),
-                                                            default_channel_name(count + 1),
-                                                        ]);
-                                                        config.set_channels(&add_pair, labels);
-                                                    }
-                                                },
-                                                None,
-                                            );
+                                move |view, _, _| {
+                                    view.commit(
+                                        |config| {
+                                            if let Some(device) = config
+                                                .devices
+                                                .iter()
+                                                .find(|device| device.id == add_pair)
+                                                && device.channels.len() < 64
+                                            {
+                                                let mut labels = device.channels.clone();
+                                                let count = labels.len();
+                                                labels.extend([
+                                                    default_channel_name(count),
+                                                    default_channel_name(count + 1),
+                                                ]);
+                                                config.set_channels(&add_pair, labels);
+                                            }
                                         },
-                                    ))
-                                }),
-                        )
-                        .children(pairs),
-                )
-                .child(
-                    panel()
-                        .child(row().justify_between().child(heading("Monitors")).child(
-                            icon_button(
-                                "add-monitor",
-                                icons::ADD,
-                                "Add monitor",
-                                self.show_workspace_hints(),
-                                cx,
-                                move |view, window, cx| {
-                                    view.monitor_picker(&monitor_picker, window, cx)
+                                        None,
+                                    );
                                 },
-                            ),
-                        ))
-                        .when(device.monitors.is_empty(), |panel| {
-                            panel.child(subdued("No hardware monitors"))
-                        })
-                        .children(monitors),
-                );
+                            ))
+                        }),
+                    )
+                    .children(pairs),
+            )
+            .child(
+                panel()
+                    .child(section("Monitors").child(icon_button(
+                        "add-monitor",
+                        icons::ADD,
+                        "Add monitor",
+                        self.show_workspace_hints(),
+                        cx,
+                        move |view, window, cx| view.monitor_picker(&monitor_picker, window, cx),
+                    )))
+                    .when(device.monitors.is_empty(), |panel| {
+                        panel.child(empty("No hardware monitors"))
+                    })
+                    .children(monitors),
+            );
         column()
             .gap_4()
             .child(
@@ -1318,7 +1366,7 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let key = format!("{}/{}", device.id, route.id);
-        let meter = self.peak(&key).clamp(0., 1.).sqrt();
+        let meter = self.peak(&key);
         let toggle_id = (device.id.clone(), route.id.clone());
         let delete_id = (device.id.clone(), route.id.clone());
         let edit_id = (device.id.clone(), route.id.clone());
@@ -1331,9 +1379,13 @@ impl View {
         };
         let ports = || {
             column()
-                .gap_1()
-                .when(monitor, |ports| ports.items_start())
-                .when(!monitor, |ports| ports.items_end())
+                .gap_0()
+                .px_2()
+                .py_1()
+                .bg(rgb(PANEL))
+                .border_t_1()
+                .border_color(rgb(CONTROL))
+                .rounded_b_lg()
                 .children(labels.iter().enumerate().map(|(index, label)| {
                     let socket = if monitor {
                         wiring::Socket::Monitor(route.id.clone(), index as u8)
@@ -1344,9 +1396,9 @@ impl View {
                     let jack = layout.port(socket, label.clone().into(), &device.id, self, cx);
                     let name = div()
                         .min_w_0()
-                        .text_sm()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .truncate()
                         .child(label);
                     if monitor {
                         row().w_full().child(jack).child(name)
@@ -1359,17 +1411,18 @@ impl View {
         let wire_count = route.wires.len();
         let waiting = device.enabled && route.dynamic && !self.status.live_routes.contains(&key);
         let enabled = route.controls.enabled;
-        card()
-            .id(gpui::SharedString::from(route.id.clone()))
+        let body = column()
+            .gap_2()
+            .p_3()
             .child(
                 row()
                     .justify_between()
-                    .child(
-                        heading(route.name.clone())
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap(),
-                    )
+                    .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
+                        ACCENT
+                    } else {
+                        MUTED
+                    })))
+                    .child(heading(route.name.clone()).flex_1().min_w_0().truncate())
                     .child(switch(
                         "toggle",
                         enabled,
@@ -1393,16 +1446,10 @@ impl View {
             .when(waiting, |card| {
                 card.child(subdued("Waiting for audio endpoint"))
             })
-            .child(
-                div()
-                    .h(px(5.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(rgb(BACKGROUND))
-                    .child(div().h_full().w(gpui::relative(meter)).bg(rgb(ACCENT))),
-            )
+            .child(level_meter(meter))
             .child(
                 controls
+                    .child(div().flex_1())
                     .child(icon_button(
                         "wires",
                         icons::WIRING,
@@ -1488,8 +1535,11 @@ impl View {
                             },
                         )),
                 )
-            })
-            .when(!narrow, |card| card.child(ports()))
+            });
+        patch_node()
+            .id(gpui::SharedString::from(route.id.clone()))
+            .child(body)
+            .when(!narrow, |node| node.child(ports()))
     }
 
     fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
@@ -1532,7 +1582,8 @@ impl View {
                 .rounded_md()
                 .bg(rgb(CONTROL))
                 .hover(|s| s.bg(rgb(HOVER)))
-                .child(glyph(icons::GAIN))
+                .text_xs()
+                .child(glyph(icons::GAIN).text_color(rgb(MUTED)))
                 .child(gain_label)
                 .when(
                     self.show_workspace_hints() && !cx.has_active_drag(),
@@ -1768,6 +1819,7 @@ impl View {
 
 struct Route {
     id: String,
+    icon: &'static str,
     name: String,
     controls: Controls,
     wires: Vec<Wire>,
@@ -1846,6 +1898,12 @@ impl Route {
         };
         Self {
             id: source.id.clone(),
+            icon: match &source.kind {
+                SourceKind::PassThru => icons::PASS_THRU,
+                SourceKind::Hardware { .. } => icons::INPUT,
+                SourceKind::Application { .. } => icons::APP,
+                SourceKind::Device { .. } => icons::WIRING,
+            },
             name: source.name.clone(),
             controls: source.controls.clone(),
             wires: source.wires.clone(),
@@ -1870,6 +1928,7 @@ impl Route {
             .unwrap_or(0);
         Self {
             id: monitor.id.clone(),
+            icon: icons::OUTPUT,
             name: monitor.name.clone(),
             controls: monitor.controls.clone(),
             wires: monitor.wires.clone(),
