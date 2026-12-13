@@ -3,16 +3,16 @@ use async_channel::Sender;
 use futures::{FutureExt, StreamExt, select};
 use gpui::Timer;
 use std::time::Duration;
-use tributary_sdk::{AsyncRouterProxy, Peaks, Snapshot, Status, connect_router};
+use tributary_sdk::{AsyncRouterProxy, Snapshot, Status, connect_router, metering::VuLevels};
 
 pub enum Update {
     Configuration(Snapshot),
     Status(Status),
-    Peaks(Peaks),
+    Levels(VuLevels),
     Disconnected,
 }
 
-const PEAK_RATE: u8 = 12;
+const METER_RATE: u8 = 12;
 const STATUS_INTERVAL: Duration = Duration::from_millis(550);
 
 pub async fn watch(sender: Sender<Update>) {
@@ -36,12 +36,11 @@ async fn configuration(
     let revision = snapshot.revision;
     sender.send(Update::Configuration(snapshot)).await?;
     if enabled != *metering {
-        proxy
-            .subscribe_peaks(if enabled { PEAK_RATE } else { 0 })
+        tributary_sdk::subscribe_vu_if_supported(proxy, if enabled { METER_RATE } else { 0 })
             .await?;
         *metering = enabled;
         if !enabled {
-            sender.send(Update::Peaks(Peaks::new())).await?;
+            sender.send(Update::Levels(VuLevels::new())).await?;
         }
     }
     Ok(revision)
@@ -51,7 +50,7 @@ async fn session(sender: &Sender<Update>) -> Result<()> {
     let proxy = connect_router().await?;
     let mut owners = proxy.inner().receive_owner_changed().await?;
     let mut changes = proxy.receive_changed().await?;
-    let mut frames = proxy.receive_peaks_changed().await?;
+    let mut frames = proxy.receive_vu_changed().await?;
     let mut metering = false;
     let mut revision = configuration(&proxy, sender, &mut metering).await?;
     let mut status_timer = FutureExt::fuse(Timer::after(Duration::ZERO));
@@ -65,10 +64,10 @@ async fn session(sender: &Sender<Update>) -> Result<()> {
                 }
             },
             signal = frames.next().fuse() => {
-                let signal = signal.context("Peak signal stream closed")?;
+                let signal = signal.context("VU signal stream closed")?;
                 let args = signal.args()?;
-                if metering && *args.rate() == PEAK_RATE {
-                    sender.send(Update::Peaks(serde_json::from_str(args.frame())?)).await?;
+                if metering && *args.rate() == METER_RATE {
+                    sender.send(Update::Levels(serde_json::from_str(args.frame())?)).await?;
                 }
             },
             _ = status_timer => {

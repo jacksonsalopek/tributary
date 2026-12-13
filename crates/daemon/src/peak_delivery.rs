@@ -11,6 +11,18 @@ use zbus::{
 };
 
 #[derive(Default)]
+pub struct MeterFrames {
+    pub peaks: Peaks,
+    pub vu: tributary_sdk::metering::VuLevels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Peak,
+    Vu,
+}
+
+#[derive(Default)]
 pub struct Subscriptions {
     state: Mutex<Subscribers>,
     changed: Condvar,
@@ -18,40 +30,46 @@ pub struct Subscriptions {
 
 #[derive(Default)]
 struct Subscribers {
-    owners: HashMap<OwnedUniqueName, u8>,
-    deadlines: HashMap<u8, Instant>,
+    owners: HashMap<(OwnedUniqueName, Kind), u8>,
+    deadlines: HashMap<(Kind, u8), Instant>,
 }
 
 impl Subscriptions {
-    pub fn set(&self, name: OwnedUniqueName, rate: u8) {
+    pub fn set(&self, name: OwnedUniqueName, kind: Kind, rate: u8) {
         let mut state = self.state.lock().unwrap();
         let old = if rate == 0 {
-            state.owners.remove(&name)
+            state.owners.remove(&(name, kind))
         } else {
-            state.owners.insert(name, rate)
+            state.owners.insert((name, kind), rate)
         };
         if old.unwrap_or(0) == rate {
             return;
         }
         if let Some(old) = old
-            && !state.owners.values().any(|&other| other == old)
+            && !state
+                .owners
+                .iter()
+                .any(|((_, k), &other)| *k == kind && other == old)
         {
-            state.deadlines.remove(&old);
+            state.deadlines.remove(&(kind, old));
         }
         if rate != 0 {
-            state.deadlines.entry(rate).or_insert_with(Instant::now);
+            state
+                .deadlines
+                .entry((kind, rate))
+                .or_insert_with(Instant::now);
         }
         self.changed.notify_one();
     }
 
-    fn wait_for_rates(&self) -> Vec<u8> {
+    fn wait_for_rates(&self) -> Vec<(Kind, u8)> {
         let mut state = self.state.lock().unwrap();
         loop {
             let now = Instant::now();
             let mut due = Vec::new();
-            for (&rate, deadline) in &mut state.deadlines {
+            for (&(kind, rate), deadline) in &mut state.deadlines {
                 if *deadline <= now {
-                    due.push(rate);
+                    due.push((kind, rate));
                     let interval = Duration::from_secs_f64(1.0 / f64::from(rate));
                     *deadline += interval;
                     if *deadline <= now {
@@ -70,7 +88,11 @@ impl Subscriptions {
     }
 }
 
-pub fn start(connection: Connection, subscriptions: Arc<Subscriptions>, peaks: Arc<Mutex<Peaks>>) {
+pub fn start(
+    connection: Connection,
+    subscriptions: Arc<Subscriptions>,
+    peaks: Arc<Mutex<MeterFrames>>,
+) {
     let bus = connection.clone();
     let entries = subscriptions.clone();
     thread::spawn(move || {
@@ -81,7 +103,8 @@ pub fn start(connection: Connection, subscriptions: Arc<Subscriptions>, peaks: A
                 if args.new_owner().is_none()
                     && let BusName::Unique(name) = args.name()
                 {
-                    entries.set(name.to_owned().into(), 0);
+                    entries.set(name.to_owned().into(), Kind::Peak, 0);
+                    entries.set(name.to_owned().into(), Kind::Vu, 0);
                 }
             }
             Ok(())
@@ -93,15 +116,31 @@ pub fn start(connection: Connection, subscriptions: Arc<Subscriptions>, peaks: A
     thread::spawn(move || {
         loop {
             let rates = subscriptions.wait_for_rates();
-            let frame = serde_json::to_string(&*peaks.lock().unwrap()).expect("Finite peaks");
-            for rate in rates {
+            let mut peak_json = None;
+            let mut vu_json = None;
+            for (kind, rate) in rates {
+                let (signal, frame) = match kind {
+                    Kind::Peak => (
+                        "PeaksChanged",
+                        peak_json.get_or_insert_with(|| {
+                            serde_json::to_string(&peaks.lock().unwrap().peaks)
+                                .expect("finite peaks")
+                        }),
+                    ),
+                    Kind::Vu => (
+                        "VuChanged",
+                        vu_json.get_or_insert_with(|| {
+                            serde_json::to_string(&peaks.lock().unwrap().vu).expect("finite levels")
+                        }),
+                    ),
+                };
                 // A Flatpak can broadcast on its service interface, while the bus proxy
                 // can filter unicast signals addressed to an external client's unique name.
                 if let Err(error) = connection.emit_signal(
                     None::<&str>,
                     PATH,
                     "audio.fluid.Tributary1",
-                    "PeaksChanged",
+                    signal,
                     &(rate, frame.as_str()),
                 ) {
                     eprintln!("Sending peaks: {error}");
@@ -120,19 +159,19 @@ mod tests {
         let subscriptions = Subscriptions::default();
         let first = OwnedUniqueName::try_from(":1.42").unwrap();
         let second = OwnedUniqueName::try_from(":1.43").unwrap();
-        subscriptions.set(first.clone(), 12);
-        assert_eq!(subscriptions.wait_for_rates(), [12]);
-        let deadline = subscriptions.state.lock().unwrap().deadlines[&12];
-        subscriptions.set(second.clone(), 12);
-        subscriptions.set(first.clone(), 25);
+        subscriptions.set(first.clone(), Kind::Peak, 12);
+        assert_eq!(subscriptions.wait_for_rates(), [(Kind::Peak, 12)]);
+        let deadline = subscriptions.state.lock().unwrap().deadlines[&(Kind::Peak, 12)];
+        subscriptions.set(second.clone(), Kind::Peak, 12);
+        subscriptions.set(first.clone(), Kind::Peak, 25);
         {
             let state = subscriptions.state.lock().unwrap();
-            assert_eq!(state.deadlines[&12], deadline);
+            assert_eq!(state.deadlines[&(Kind::Peak, 12)], deadline);
             assert_eq!(state.deadlines.len(), 2);
         }
-        subscriptions.set(first, 0);
+        subscriptions.set(first, Kind::Peak, 0);
         assert_eq!(subscriptions.state.lock().unwrap().deadlines.len(), 1);
-        subscriptions.set(second, 0);
+        subscriptions.set(second, Kind::Peak, 0);
         assert!(subscriptions.state.lock().unwrap().deadlines.is_empty());
     }
 }

@@ -13,14 +13,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tributary_sdk::{PATH, Peaks, SERVICE, Snapshot, Status, model::Config};
+use tributary_sdk::{PATH, SERVICE, Snapshot, Status, model::Config};
 use zbus::{fdo, object_server::SignalEmitter};
 
 struct Router {
     path: PathBuf,
     snapshot: Arc<Mutex<Snapshot>>,
     status: Arc<Mutex<Status>>,
-    peaks: Arc<Mutex<Peaks>>,
+    peaks: Arc<Mutex<peak_delivery::MeterFrames>>,
     subscriptions: Arc<peak_delivery::Subscriptions>,
     shortcuts: Arc<shortcuts::Shortcuts>,
 }
@@ -82,7 +82,11 @@ impl Router {
     }
 
     fn peaks(&self) -> fdo::Result<String> {
-        serde_json::to_string(&*self.peaks.lock().unwrap()).map_err(failed)
+        serde_json::to_string(&self.peaks.lock().unwrap().peaks).map_err(failed)
+    }
+
+    fn vu_levels(&self) -> fdo::Result<String> {
+        serde_json::to_string(&self.peaks.lock().unwrap().vu).map_err(failed)
     }
 
     async fn configure_shortcuts(
@@ -101,21 +105,42 @@ impl Router {
         rate: u8,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
+        self.subscribe(peak_delivery::Kind::Peak, rate, header)
+    }
+
+    fn subscribe_vu(
+        &self,
+        rate: u8,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        self.subscribe(peak_delivery::Kind::Vu, rate, header)
+    }
+
+    #[zbus(signal)]
+    async fn vu_changed(emitter: &SignalEmitter<'_>, rate: u8, frame: &str) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn peaks_changed(emitter: &SignalEmitter<'_>, rate: u8, frame: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn changed(emitter: &SignalEmitter<'_>, revision: u64) -> zbus::Result<()>;
+}
+
+impl Router {
+    fn subscribe(
+        &self,
+        kind: peak_delivery::Kind,
+        rate: u8,
+        header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
         if rate > 25 {
             return Err(invalid("Maximum peak subscription rate is 25 Hz"));
         }
         let sender = header
             .sender()
             .ok_or_else(|| invalid("Missing session bus sender"))?;
-        self.subscriptions.set(sender.to_owned().into(), rate);
+        self.subscriptions.set(sender.to_owned().into(), kind, rate);
         Ok(())
     }
-
-    #[zbus(signal)]
-    async fn peaks_changed(emitter: &SignalEmitter<'_>, rate: u8, frame: &str) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    async fn changed(emitter: &SignalEmitter<'_>, revision: u64) -> zbus::Result<()>;
 }
 
 fn failed(error: impl std::fmt::Display) -> fdo::Error {
@@ -159,7 +184,7 @@ fn main() -> Result<()> {
         config,
     }));
     let status = Arc::new(Mutex::new(Status::default()));
-    let peaks = Arc::new(Mutex::new(Peaks::new()));
+    let peaks = Arc::new(Mutex::new(peak_delivery::MeterFrames::default()));
     let subscriptions = Arc::new(peak_delivery::Subscriptions::default());
     let shortcuts = Arc::new(shortcuts::Shortcuts::default());
     let connection = zbus::blocking::connection::Builder::session()?
