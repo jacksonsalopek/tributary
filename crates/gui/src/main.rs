@@ -984,7 +984,7 @@ impl gpui::Render for View {
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "tab" => {
-                        if view.cancel_volume() {
+                        if view.sidebar.cancel_resize() || view.cancel_volume() {
                             cx.notify();
                         }
                         let backwards = event.keystroke.modifiers.shift;
