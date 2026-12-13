@@ -120,7 +120,7 @@ mod tests {
 /// One completed audio block from a device or patch jack. Peaks are linear,
 /// instantaneous block maxima. VUs are calibrated linear envelopes.
 /// The sequence increments for each completed block and restarts when a tap is rebuilt.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct BlockLevels {
     pub sequence: u64,
     pub peaks: Vec<f64>,
