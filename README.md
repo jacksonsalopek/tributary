@@ -4,7 +4,7 @@ Tributary creates persistent virtual microphones and playback devices on Linux. 
 
 Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. The cable icon in a source or monitor header opens **Channel Mapping** at any window width. The adjacent trash icon removes that source or monitor.
 
-Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag.
+Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. Double-click anywhere on the slider to restore it to 100%. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag.
 
 The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bus interface. `tributaryd` owns the live PipeWire nodes and links. It restores them from `$XDG_CONFIG_HOME/tributary/config.json` (usually `~/.config/tributary/config.json`). PipeWire and WirePlumber own the graph clock and scheduling. Active paths use passive internal links where possible, and gain filters transfer controls through lock-free atomics and ramp gain on the audio thread.
 
@@ -39,6 +39,10 @@ Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWir
 ## Channel meters and the SDK
 
 Each source, virtual output and monitor has a horizontal VU meter for every channel. The line on each meter marks 0 VU, calibrated to a sine wave peaking at −18 dBFS. A steady tone reaches 99% of its settled reading in 300 ms. When a cable moves, the source meter continues to show its own channel and the destination meter follows its new mix. [Routing example](docs/screenshots/oled-routing.png)
+
+PipeWire updates the channel meters on each audio block. The editor requests fresh VU readings at 120 Hz (25 Hz with an older daemon) and interpolates between them on the display frame clock. Once the bars settle, their layer stops requesting frames.
+
+For the latest block on one device or route, open a reusable `Client::fast_meter(key)` and call `read()`. It returns the block sequence, per-channel peak amplitudes and calibrated VU values in one typed D-Bus call. The CLI equivalent is `tributaryctl levels KEY`, where a key is a device ID or `device-id/route-id`.
 
 Use `tributaryctl vu` for one reading, `tributaryctl watch-vu 12` for a 12 Hz stream, or `tributaryctl watch-peaks 12` to measure peaks. Rust clients can use `Client::vu_levels` or subscribe with `Client::watch_meters` and `MeterKind::Vu` or `MeterKind::Peak`. The SDK also provides channel labels, endpoint lookup, route constructors and port connection checks. Its four-channel cue example sends channels 3–4 to headphones. [SDK routing example](crates/sdk/src/routing.rs)
 
