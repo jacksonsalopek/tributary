@@ -5,7 +5,7 @@ use gpui::{
     point, prelude::*, px, rgb, size,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -140,7 +140,14 @@ impl Layout {
             }))
             .collect();
 
-        canvas(
+        // Only the moving cable can cross a meter. Keep its paint above the
+        // animated bars without moving the routing surface or its hitboxes.
+        let preview = drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .map(|_| Rc::new(Cell::new(None)));
+        let preview_curve = preview.clone();
+        let surface = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, surface, window, _| {
                 let ports_ref = ports.borrow();
@@ -189,8 +196,7 @@ impl Layout {
                     let pin = Bounds::centered_at(center, size(px(4.), px(4.)));
                     window.paint_quad(fill(pin, rgb(palette().accent)).corner_radii(px(2.)));
                 }
-                if let Some(drag) = &drag
-                    && drag.moved
+                if let (Some(drag), Some(preview)) = (&drag, &preview_curve)
                     && let Some(port) = ports_ref.get(&drag.anchor)
                 {
                     let mouse = window.mouse_position();
@@ -200,11 +206,12 @@ impl Layout {
                             target.is_hovered(window) && drag.anchor.connection(socket).is_some()
                         })
                         .map_or(mouse, |(_, port)| port.center());
-                    if drag.anchor.direction() == PortDirection::Output {
-                        Curve::new(port.center(), end).paint(window, true);
+                    let curve = if drag.anchor.direction() == PortDirection::Output {
+                        Curve::new(port.center(), end)
                     } else {
-                        Curve::new(end, port.center()).paint(window, true);
-                    }
+                        Curve::new(end, port.center())
+                    };
+                    preview.set(Some((curve, window.content_mask())));
                 }
                 drop(ports_ref);
                 if !interactive {
@@ -319,7 +326,29 @@ impl Layout {
         .absolute()
         .size_full()
         .top_0()
-        .left_0()
+        .left_0();
+        let Some(preview) = preview else {
+            return surface.into_any_element();
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(surface)
+            .child(gpui::deferred(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        if let Some((curve, mask)) = preview.take() {
+                            window
+                                .with_content_mask(Some(mask), |window| curve.paint(window, true));
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            ))
+            .into_any_element()
     }
 }
 
