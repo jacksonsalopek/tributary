@@ -2,7 +2,7 @@
 
 Tributary creates persistent virtual microphones and playback devices on Linux. Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Add headphones or speakers as a **Monitor** to hear the virtual device’s output.
 
-Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. In a compact window, the cable icon opens **Channel Mapping** for a source or monitor.
+Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. The cable icon in a source or monitor header opens **Channel Mapping** at any window width. The adjacent trash icon removes that source or monitor.
 
 Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag.
 
@@ -20,19 +20,11 @@ target/debug/tributary
 
 On a regular install, `make` builds the release binaries and `make install` installs the binaries, launcher, desktop files, and native user service under `/usr/local`. Set `PREFIX` and `SYSTEMD_USER_DIR` if your distribution uses other paths. D-Bus starts the installed service on demand. For login-time startup on a compositor that doesn't run XDG autostart entries, enable the installed systemd user unit with `systemctl --user enable --now tributaryd.service`.
 
-Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart. Open **Global Shortcuts** to assign device toggles and source mute controls. On desktops with a shortcut chooser, select **Open desktop settings**. **Copy command** works with custom shortcuts and uses the current install’s executable, including in a development checkout or Flatpak.
+Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart.
 
-On Hyprland, copy the desired action and replace `COMMAND` in one of the examples below. Choose a free key for each action. A binding in `hyprland.conf` looks like this.
+Open **Global Shortcuts** from the sidebar. On a native Hyprland install, **Assign automatically** finds free combinations for the listed devices and sources. To pick your own, select **Set shortcut** or click an existing combination and press the keys. Use the clear button to remove an assignment. Tributary remembers your choices in its own settings and restores them when Hyprland reloads. [Shortcut pane](docs/screenshots/global-shortcuts.png)
 
-```ini
-bind = SUPER, F9, exec, COMMAND
-```
-
-For `hyprland.lua`, use this binding.
-
-```lua
-hl.bind("SUPER + F9", hl.dsp.exec_cmd([[COMMAND]]))
-```
+On desktops that provide a shortcut chooser, select **Choose shortcuts…** and confirm the assignments there. The Flatpak uses the desktop portal. Hyprland’s portal provides no key chooser, so automatic assignment on Hyprland currently requires the native build. [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) · [Hyprland global bindings](https://github.com/hyprwm/hyprland-wiki/blob/main/content/configuring/core/binds/globals.md)
 
 ```sh
 tributaryctl list
