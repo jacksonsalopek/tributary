@@ -1404,8 +1404,9 @@ impl View {
             )
             .child(
                 panel()
-                    .when(!narrow, |panel| {
-                        panel.flex_none().w(gpui::relative(0.22)).max_w(px(320.))
+                    .when(!narrow, |mut panel| {
+                        panel.style().flex_grow = Some(0.68);
+                        panel
                     })
                     .child(
                         section("Output channels").when(device.channels.len() < 64, |header| {
