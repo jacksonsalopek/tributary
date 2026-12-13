@@ -22,7 +22,7 @@ const ICON_SIZE: f32 = 20.;
 
 #[derive(Clone, Hash)]
 pub struct Identity {
-    pub desktop_id: Option<String>,
+    desktop_id: Option<String>,
     rule: String,
     name: String,
     advertised_icon: Option<String>,
@@ -42,9 +42,13 @@ impl Identity {
     }
 
     pub fn with_endpoint(&mut self, endpoint: &Endpoint) {
-        self.desktop_id = endpoint.application_id.clone();
-        self.advertised_icon = endpoint.icon_name.clone();
+        self.set_hints(endpoint.application_id.clone(), endpoint.icon_name.clone());
         self.name.clone_from(&endpoint.name);
+    }
+
+    pub fn set_hints(&mut self, desktop_id: Option<String>, icon_name: Option<String>) {
+        self.desktop_id = desktop_id;
+        self.advertised_icon = icon_name;
     }
 
     pub fn icon(&self, enabled: bool) -> ApplicationIcon {

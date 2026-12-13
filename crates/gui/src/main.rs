@@ -1,4 +1,5 @@
 mod app_icons;
+mod app_picker;
 mod controls;
 mod input;
 mod meter_layer;
@@ -29,7 +30,7 @@ use tributary_sdk::metering::{self, VuLevels};
 use tributary_sdk::{
     Client, EndpointKind, Snapshot, Status,
     model::{
-        AppProperty, Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
+        Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
         default_channel_name,
     },
 };
@@ -571,86 +572,23 @@ impl View {
     }
 
     fn source_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mut apps = Vec::new();
-        let mut hardware = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        // Multiple streams from one application share a route. Prefer its widest stream.
-        let mut endpoints: Vec<_> = self.status.endpoints.iter().collect();
-        endpoints.sort_by_key(|e| {
-            std::cmp::Reverse(if e.kind == EndpointKind::Application {
-                e.channels
-            } else {
-                0
-            })
-        });
-        for endpoint in endpoints.into_iter().cloned() {
-            match endpoint.kind {
-                EndpointKind::Input => hardware.push(source_choice(
+        let hardware = self
+            .status
+            .endpoints
+            .iter()
+            .filter(|endpoint| endpoint.kind == EndpointKind::Input)
+            .map(|endpoint| {
+                source_choice(
                     id,
-                    endpoint.name,
+                    endpoint.name.clone(),
                     SourceKind::Hardware {
-                        node: endpoint.node,
+                        node: endpoint.node.clone(),
                     },
                     endpoint.channels,
-                )),
-                EndpointKind::Application => {
-                    if let (Some(property), Some(value)) =
-                        (endpoint.property, endpoint.value.clone())
-                        && seen.insert((property.key(), value.clone()))
-                    {
-                        let mut choice = source_choice(
-                            id,
-                            endpoint.name.clone(),
-                            SourceKind::Application {
-                                property,
-                                value,
-                                mute_when_capturing: true,
-                            },
-                            endpoint.channels,
-                        );
-                        choice.app.as_mut().unwrap().with_endpoint(&endpoint);
-                        apps.push(choice);
-                    }
-                }
-                EndpointKind::Output => {}
-            }
-        }
-        for app in gio::AppInfo::all()
-            .into_iter()
-            .filter(|app| app.should_show())
-        {
-            let Some(desktop) = app.downcast_ref::<gio::DesktopAppInfo>() else {
-                continue;
-            };
-            let Some(name) = desktop.locale_string("Name") else {
-                continue;
-            };
-            let (property, value) = if let Some(id) = desktop.string("X-Flatpak") {
-                (AppProperty::Flatpak, id.to_string())
-            } else if let Some(binary) = app_icons::desktop_binary(desktop) {
-                (AppProperty::Binary, binary)
-            } else {
-                (AppProperty::Name, name.to_string())
-            };
-            if seen.insert((property.key(), value.clone())) {
-                let mut choice = source_choice(
-                    id,
-                    desktop
-                        .locale_string("X-GNOME-FullName")
-                        .unwrap_or(name)
-                        .to_string(),
-                    SourceKind::Application {
-                        property,
-                        value,
-                        mute_when_capturing: true,
-                    },
-                    2,
-                );
-                choice.app.as_mut().unwrap().desktop_id = app.id().map(|id| id.to_string());
-                apps.push(choice);
-            }
-        }
-        apps.sort_by_key(|choice| choice.name.to_lowercase());
+                )
+            })
+            .collect();
+        let apps = app_picker::choices(id, &self.status.endpoints);
         let upstream = self
             .snapshot
             .as_ref()
