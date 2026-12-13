@@ -36,6 +36,11 @@ pub struct Endpoint {
     /// PipeWire channel positions in wire-index order. Older daemons omit this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel_positions: Vec<String>,
+    /// Desktop application ID and themed icon advertised by the stream or its client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_name: Option<String>,
     pub property: Option<model::AppProperty>,
     pub value: Option<String>,
 }
