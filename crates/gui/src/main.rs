@@ -698,6 +698,13 @@ fn patch_node() -> gpui::Div {
         .bg(rgb(CARD))
 }
 
+fn channel_bank(id: &'static str, count: usize) -> gpui::Stateful<gpui::Div> {
+    column()
+        .id(id)
+        .min_h_0()
+        .when(count > 8, |bank| bank.max_h(px(256.)).overflow_y_scroll())
+}
+
 fn channel_readout(
     label: impl IntoElement,
     levels: &[f32],
@@ -1298,6 +1305,7 @@ impl View {
                 let remove = device.id.clone();
                 patch_node()
                     .id(("pair", pair))
+                    .flex_shrink_0()
                     .child(
                         row().h(px(42.)).px_3().justify_between().border_b_1().border_color(rgb(CONTROL))
                             .child(heading(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)).text_sm())
@@ -1437,7 +1445,11 @@ impl View {
                             ))
                         }),
                     )
-                    .children(pairs),
+                    .child(
+                        channel_bank("output-banks", device.channels.len())
+                            .gap(px(10.))
+                            .children(pairs),
+                    ),
             )
             .child(
                 panel()
@@ -1480,7 +1492,7 @@ impl View {
             &route.inputs
         };
         let ports = || {
-            column()
+            channel_bank("route-channels", labels.len())
                 .gap_0()
                 .px_1()
                 .bg(rgb(PANEL))
@@ -1499,6 +1511,7 @@ impl View {
                         .truncate()
                         .child(label);
                     row()
+                        .flex_shrink_0()
                         .h(px(32.))
                         .px_1()
                         .gap_1()

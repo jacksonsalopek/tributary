@@ -16,11 +16,7 @@ pub struct MeterFrames {
     pub vu: tributary_sdk::metering::VuLevels,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
-    Peak,
-    Vu,
-}
+pub use tributary_sdk::metering::MeterKind as Kind;
 
 #[derive(Default)]
 pub struct Subscriptions {
@@ -119,20 +115,13 @@ pub fn start(
             let mut peak_json = None;
             let mut vu_json = None;
             for (kind, rate) in rates {
-                let (signal, frame) = match kind {
-                    Kind::Peak => (
-                        "PeaksChanged",
-                        peak_json.get_or_insert_with(|| {
-                            serde_json::to_string(&peaks.lock().unwrap().peaks)
-                                .expect("finite peaks")
-                        }),
-                    ),
-                    Kind::Vu => (
-                        "VuChanged",
-                        vu_json.get_or_insert_with(|| {
-                            serde_json::to_string(&peaks.lock().unwrap().vu).expect("finite levels")
-                        }),
-                    ),
+                let frame = match kind {
+                    Kind::Peak => peak_json.get_or_insert_with(|| {
+                        serde_json::to_string(&peaks.lock().unwrap().peaks).expect("finite peaks")
+                    }),
+                    Kind::Vu => vu_json.get_or_insert_with(|| {
+                        serde_json::to_string(&peaks.lock().unwrap().vu).expect("finite levels")
+                    }),
                 };
                 // A Flatpak can broadcast on its service interface, while the bus proxy
                 // can filter unicast signals addressed to an external client's unique name.
@@ -140,7 +129,7 @@ pub fn start(
                     None::<&str>,
                     PATH,
                     "audio.fluid.Tributary1",
-                    signal,
+                    kind.signal_name(),
                     &(rate, frame.as_str()),
                 ) {
                     eprintln!("Sending peaks: {error}");
@@ -173,5 +162,14 @@ mod tests {
         assert_eq!(subscriptions.state.lock().unwrap().deadlines.len(), 1);
         subscriptions.set(second, Kind::Peak, 0);
         assert!(subscriptions.state.lock().unwrap().deadlines.is_empty());
+    }
+    #[test]
+    fn stopping_one_meter_preserves_another_for_the_same_client() {
+        let subscriptions = Subscriptions::default();
+        let owner = OwnedUniqueName::try_from(":1.42").unwrap();
+        subscriptions.set(owner.clone(), Kind::Peak, 12);
+        subscriptions.set(owner.clone(), Kind::Vu, 12);
+        subscriptions.set(owner, Kind::Peak, 0);
+        assert_eq!(subscriptions.wait_for_rates(), [(Kind::Vu, 12)]);
     }
 }

@@ -7,6 +7,7 @@ import selectors
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -66,15 +67,15 @@ def expect(label, values, expected):
     assert all(abs(value - guess) < 0.025 for value, guess in zip(values, expected)), label
 
 
-def check_subscription(device):
-    with subprocess.Popen([CLI, "watch-peaks", "12"], stdout=subprocess.PIPE) as stream:
+def check_subscription(device, command):
+    with subprocess.Popen([CLI, command, "12"], stdout=subprocess.PIPE) as stream:
         try:
             with selectors.DefaultSelector() as ready:
                 ready.register(stream.stdout, selectors.EVENT_READ)
                 assert ready.select(timeout=5), "D-Bus meter subscription did not deliver a frame"
                 peaks = json.loads(stream.stdout.readline())
                 assert len(peaks[device]) == 2, "Peak frame did not report two channels"
-                print("D-Bus peak subscription: received a stereo frame")
+                print(f"D-Bus {command} subscription: received a stereo frame")
         finally:
             stream.terminate()
             stream.wait(timeout=5)
@@ -177,6 +178,55 @@ def record_stereo_peak(target, monitor=False):
     return tuple(max(abs(frame[channel]) for frame in frames) for channel in (0, 1))
 
 
+def check_channel_levels(output):
+    device = call("create", "Jack meter test")
+    try:
+        dev = next(d for d in json.loads(call("export"))["devices"] if d["id"] == device)
+        source = dev["sources"][0]["id"]
+        monitor = call("monitor", device, output)
+        def expect_levels(label, source_pair, mix_pair, monitor_pair):
+            keys = [f"{device}/{source}", device, f"{device}/{monitor}"]
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                frame = json.loads(call("vu"))
+                actual = [frame.get(key, []) for key in keys]
+                expected = [source_pair, mix_pair, monitor_pair]
+                if all(len(pair) == 2 and all(abs(a-b) < .012 for a,b in zip(pair, want))
+                       for pair,want in zip(actual, expected)):
+                    print(f"{label}: source={actual[0]}, mix={actual[1]}, monitor={actual[2]}")
+                    return
+                time.sleep(.06)
+            raise AssertionError(f"{label}: expected {expected}, got {actual}")
+
+        # Two opposite-polarity channels share a frequency. When summed onto a
+        # single monitor jack their waveform cancels partially, producing 0.18.
+        cycle = [math.sin(i * math.tau / 48) for i in range(48)]
+        period = b"".join(struct.pack("<ff", .18*v, -.36*v) for v in cycle)
+        with tempfile.TemporaryFile() as tone:
+            tone.write(period * 30000); tone.seek(0)
+            with subprocess.Popen(["pw-cat", "--playback", "--target", f"tributary.{device}.sink", *PCM, "-"], stdin=tone) as player:
+                try:
+                    expect_levels("VU stereo jack order", (.18,.36), (.18,.36), (.18,.36))
+                    call("wire", device, source, "remove", "1", "1")
+                    call("wire", device, source, "remove", "2", "2")
+                    call("wire", device, source, "add", "1", "2")
+                    call("wire", device, source, "add", "2", "1")
+                    expect_levels("VU on swapped source wires", (.18,.36), (.36,.18), (.36,.18))
+                    call("wire", device, monitor, "remove", "2", "2")
+                    call("wire", device, monitor, "add", "2", "1")
+                    expect_levels("VU on summed monitor jack", (.18,.36), (.36,.18), (.18,0.))
+                    recording = record_stereo_peak(output, monitor=True)
+                    assert abs(recording[0] - .18) < .012 and recording[1] < .001, recording
+                    call("control", device, source, "gain", "0.5")
+                    expect_levels("VU after route gain", (.09,.18), (.18,.09), (.09,0.))
+                    call("control", device, monitor, "mute")
+                    expect_levels("VU on muted monitor", (.09,.18), (.18,.09), (0.,0.))
+                finally:
+                    player.terminate()
+    finally:
+        call("delete", device)
+
+
 def check_mono_monitor():
     mic = "tributary-test-mono-mic"
     output = "tributary-test-headphones"
@@ -233,6 +283,8 @@ def check_mono_monitor():
             print(f"Mono mic via stereo monitor at {gain:.0%}: {measured[0]:.4f}, {measured[1]:.4f}")
     finally:
         call("delete", device)
+
+    check_channel_levels(output)
 
 
 def check_latency(stereo, quantum):
@@ -293,7 +345,8 @@ def main():
         device = next(item for item in json.loads(call("export"))["devices"] if item["id"] == stereo)
         route = device["sources"][0]["id"]
         expect("Stereo pass-through", capture(stereo), (0.25, 0.0, 0.25))
-        check_subscription(stereo)
+        for command in ("watch-peaks", "watch-vu"):
+            check_subscription(stereo, command)
         call("wire", stereo, route, "remove", "1", "1")
         call("wire", stereo, route, "add", "1", "2")
         expect("Remapped channel", capture(stereo), (0.0, 0.25, 0.25))

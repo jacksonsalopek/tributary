@@ -190,11 +190,10 @@ impl Layout {
                     let Some((output, input)) = ports_ref.get(&from).zip(ports_ref.get(&to)) else {
                         continue;
                     };
-                    // The dialog's two channel lists scroll independently.
-                    if modal
-                        && [output, input]
-                            .iter()
-                            .any(|port| !port.content_mask.bounds.contains(&port.center()))
+                    // Banks in the editor and wiring dialog scroll independently.
+                    if [output, input]
+                        .iter()
+                        .any(|port| !port.content_mask.bounds.contains(&port.center()))
                     {
                         continue;
                     }

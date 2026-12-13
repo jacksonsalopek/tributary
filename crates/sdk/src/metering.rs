@@ -4,6 +4,22 @@ use std::{collections::BTreeMap, time::Duration};
 /// Linear sine-equivalent amplitudes. Each device or route has one entry per channel.
 pub type VuLevels = BTreeMap<String, Vec<f32>>;
 
+/// Selects the measurement streamed by a meter subscription.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MeterKind {
+    Peak,
+    Vu,
+}
+
+impl MeterKind {
+    pub fn signal_name(self) -> &'static str {
+        match self {
+            Self::Peak => "PeaksChanged",
+            Self::Vu => "VuChanged",
+        }
+    }
+}
+
 pub fn route_key(device: &str, route: &str) -> String {
     format!("{device}/{route}")
 }
