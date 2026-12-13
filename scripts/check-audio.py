@@ -311,10 +311,10 @@ def record_stereo(target, monitor=False, during=None):
     # The measuring client has an explicitly negotiated stereo format. Give its
     # adapter DSP ports at creation, including when WirePlumber is enumerating
     # hundreds of unrelated ports from the 64-channel device.
-    properties = "{ adapter.auto-port-config = { mode = dsp monitor = false position = preserve }"
+    stream_options = "{ adapter.auto-port-config = { mode = dsp monitor = false position = preserve }"
     if monitor:
-        properties += " stream.capture.sink = true"
-    args = ["pw-cat", "--record", "--target", target, *PCM, "--properties", properties + " }"]
+        stream_options += " stream.capture.sink = true"
+    args = ["pw-cat", "--record", "--target", target, *PCM, "--properties", stream_options + " }"]
     for attempt in range(2):
         with running([*args, "-"], stdout=subprocess.PIPE) as recorder:
             samples = bytearray()
