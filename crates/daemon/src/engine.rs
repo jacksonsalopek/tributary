@@ -1,4 +1,4 @@
-use crate::{gain::GainFilter, meter::Meter};
+use crate::{gain::GainFilter, meter::Meter, peak_delivery::MeterFrames};
 use anyhow::{Result, anyhow};
 use pipewire as pw;
 use pw::{properties::properties, types::ObjectType};
@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tributary_sdk::{
     Endpoint, EndpointKind, Snapshot, Status,
@@ -284,6 +284,7 @@ struct Router {
     links: HashMap<Connection, pw::link::Link>,
     pending_links: HashSet<Connection>,
     meters: HashMap<String, Meter>,
+    jack_meters: HashMap<String, Meter>,
     live_routes: BTreeSet<String>,
 }
 
@@ -342,6 +343,53 @@ fn patch(graph: &Graph, from: u32, to: u32, wires: &[Wire], desired: &mut HashSe
     }
 }
 
+struct MeterPlan {
+    width: usize,
+    sources: Vec<u32>,
+    wires: Vec<Wire>,
+    vu_gain: Option<f32>,
+}
+
+impl MeterPlan {
+    fn direct(source: Option<u32>, width: usize) -> Self {
+        Self {
+            width,
+            sources: source.into_iter().collect(),
+            wires: tributary_sdk::model::identity(width),
+            vu_gain: Some(1.),
+        }
+    }
+}
+
+fn attach_meters(
+    core: &pw::core::CoreRc,
+    graph: &Graph,
+    plans: HashMap<String, MeterPlan>,
+    meters: &mut HashMap<String, Meter>,
+    bank: &str,
+    desired: &mut HashSet<Connection>,
+) -> Result<()> {
+    meters.retain(|id, meter| {
+        plans
+            .get(id)
+            .is_some_and(|plan| plan.width == meter.channels())
+    });
+    for (id, plan) in plans {
+        let name = format!("tributary.{bank}.{}", id.replace('/', "."));
+        let meter = match meters.entry(id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Meter::new(core, &name, plan.width)?)
+            }
+        };
+        meter.vu_gain = plan.vu_gain;
+        for from in plan.sources {
+            patch(graph, from, meter.stream.node_id(), &plan.wires, desired);
+        }
+    }
+    Ok(())
+}
+
 struct Reconciled {
     warning: Option<String>,
     // PipeWire object creation and metadata writes complete asynchronously.
@@ -362,6 +410,7 @@ impl Router {
         let mut wanted = HashMap::new();
         let mut desired = HashSet::new();
         let mut requested_meters = HashMap::new();
+        let mut jack_plans = HashMap::new();
         let mut active_links = HashSet::new();
         let mut muted_apps = HashSet::new();
         for device in config.devices.iter().filter(|device| device.enabled) {
@@ -390,17 +439,16 @@ impl Router {
                     None,
                 ),
             );
-            requested_meters.insert(device.id.clone(), (output.clone(), count));
+            requested_meters.insert(
+                device.id.clone(),
+                MeterPlan::direct(graph.node(&output), count),
+            );
             for source in device
                 .sources
                 .iter()
                 .filter(|source| source.controls.enabled)
             {
                 let name = route_name(&device.id, &source.id);
-                requested_meters.insert(
-                    format!("{}/{}", device.id, source.id),
-                    (name.clone(), count),
-                );
                 let channels = source
                     .wires
                     .iter()
@@ -449,6 +497,29 @@ impl Router {
                         })
                         .collect(),
                 };
+                let key = tributary_sdk::metering::route_key(&device.id, &source.id);
+                let width = inputs
+                    .iter()
+                    .map(|&input| graph.ports(input, "out").len())
+                    .max()
+                    .unwrap_or(0)
+                    .min(64);
+                let mut legacy = MeterPlan::direct(Some(route), count);
+                if width != count || source.wires != legacy.wires {
+                    legacy.vu_gain = None;
+                    if width > 0 {
+                        jack_plans.insert(
+                            key.clone(),
+                            MeterPlan {
+                                width,
+                                sources: inputs.clone(),
+                                wires: identity(width),
+                                vu_gain: Some(route_gain(&source.controls)),
+                            },
+                        );
+                    }
+                }
+                requested_meters.insert(key, legacy);
                 if !source.wires.is_empty()
                     && graph.capture_active(destination)
                     && matches!(
@@ -487,10 +558,10 @@ impl Router {
                         Some(route_gain(&monitor.controls)),
                     ),
                 );
-                requested_meters.insert(
-                    format!("{}/{}", device.id, monitor.id),
-                    (name.clone(), count),
-                );
+                let key = tributary_sdk::metering::route_key(&device.id, &monitor.id);
+                let mut legacy = MeterPlan::direct(graph.node(&name), count);
+                legacy.vu_gain = None;
+                requested_meters.insert(key.clone(), legacy);
                 let (Some(from), Some(route), Some(to)) = (
                     graph.node(&output),
                     graph.node(&name),
@@ -504,6 +575,21 @@ impl Router {
                 }
                 self.live_routes
                     .insert(format!("{}/{}", device.id, monitor.id));
+                let width = graph.ports(to, "in").len().min(64);
+                if width == count && monitor.wires == identity(count) {
+                    requested_meters.get_mut(&key).unwrap().vu_gain = Some(1.);
+                } else if width > 0 {
+                    // Let PipeWire sum the actual waveforms addressed to each monitor jack.
+                    jack_plans.insert(
+                        key,
+                        MeterPlan {
+                            width,
+                            sources: vec![route],
+                            wires: monitor.wires.clone(),
+                            vu_gain: Some(1.),
+                        },
+                    );
+                }
                 patch(graph, from, route, &identity(count), &mut desired);
                 patch(graph, route, to, &monitor.wires, &mut active_links);
             }
@@ -524,30 +610,22 @@ impl Router {
                 );
             }
         }
-        self.meters.retain(|id, meter| {
-            requested_meters
-                .get(id)
-                .is_some_and(|(_, count)| *count == meter.channels())
-        });
-        for (id, (node, count)) in requested_meters {
-            if !self.meters.contains_key(&id) {
-                let meter = Meter::new(
-                    core,
-                    &format!("tributary.meter.{}", id.replace('/', ".")),
-                    count,
-                )?;
-                self.meters.insert(id.clone(), meter);
-            }
-            if let (Some(from), Some(meter)) = (graph.node(&node), self.meters.get(&id)) {
-                patch(
-                    graph,
-                    from,
-                    meter.stream.node_id(),
-                    &identity(count),
-                    &mut desired,
-                );
-            }
-        }
+        attach_meters(
+            core,
+            graph,
+            requested_meters,
+            &mut self.meters,
+            "meter",
+            &mut desired,
+        )?;
+        attach_meters(
+            core,
+            graph,
+            jack_plans,
+            &mut self.jack_meters,
+            "jack-meter",
+            &mut desired,
+        )?;
         desired.extend(active_links.iter().copied());
         let mut removed = HashSet::new();
         self.nodes.retain(|name, node| {
@@ -658,11 +736,14 @@ impl Router {
     }
 }
 
-pub fn run(
-    snapshot: Shared<Snapshot>,
-    status: Shared<Status>,
-    peaks: Shared<tributary_sdk::Peaks>,
-) {
+fn channel_buffer<'a>(frame: &'a mut tributary_sdk::Peaks, key: &str) -> &'a mut Vec<f32> {
+    if !frame.contains_key(key) {
+        frame.insert(key.to_owned(), Vec::new());
+    }
+    frame.get_mut(key).unwrap()
+}
+
+pub fn run(snapshot: Shared<Snapshot>, status: Shared<Status>, peaks: Shared<MeterFrames>) {
     pw::init();
     loop {
         let error = match session(snapshot.clone(), status.clone(), peaks.clone()) {
@@ -673,7 +754,7 @@ pub fn run(
             error,
             ..Status::default()
         };
-        peaks.lock().unwrap().clear();
+        *peaks.lock().unwrap() = MeterFrames::default();
         thread::sleep(Duration::from_secs(1));
     }
 }
@@ -681,7 +762,7 @@ pub fn run(
 fn session(
     snapshot: Shared<Snapshot>,
     status: Shared<Status>,
-    peaks: Shared<tributary_sdk::Peaks>,
+    peaks: Shared<MeterFrames>,
 ) -> Result<()> {
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
@@ -824,18 +905,22 @@ fn session(
         }
     });
     let meter_rate = Duration::from_millis(40);
-    let next_peaks = RefCell::new(tributary_sdk::Peaks::new());
+    let next_peaks = RefCell::new(MeterFrames::default());
     let meter_timer = mainloop.loop_().add_timer(move |_| {
         let router = meter_router.borrow();
         let mut next = next_peaks.borrow_mut();
-        next.retain(|id, _| router.meters.contains_key(id));
+        let now = Instant::now();
+        next.peaks.retain(|id, _| router.meters.contains_key(id));
+        next.vu.retain(|id, _| {
+            router.meters.get(id).is_some_and(|m| m.vu_gain.is_some())
+                || router.jack_meters.contains_key(id)
+        });
         for (id, meter) in &router.meters {
-            if let Some(values) = next.get_mut(id) {
-                meter.read_into(values);
-            } else {
-                let mut values = Vec::with_capacity(meter.channels());
-                meter.read_into(&mut values);
-                next.insert(id.clone(), values);
+            meter.read_into(channel_buffer(&mut next.peaks, id));
+        }
+        for (id, meter) in router.meters.iter().chain(&router.jack_meters) {
+            if let Some(gain) = meter.vu_gain {
+                meter.vu_into(channel_buffer(&mut next.vu, id), gain, now);
             }
         }
         std::mem::swap(&mut *peaks.lock().unwrap(), &mut *next);

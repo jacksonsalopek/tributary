@@ -1,3 +1,4 @@
+pub mod metering;
 pub mod model;
 
 use anyhow::Result;
@@ -57,6 +58,10 @@ pub trait Router {
     fn replace_configuration(&self, revision: u64, configuration: &str) -> zbus::Result<u64>;
     fn audio_status(&self) -> zbus::Result<String>;
     fn peaks(&self) -> zbus::Result<String>;
+    fn vu_levels(&self) -> zbus::Result<String>;
+    fn subscribe_vu(&self, rate: u8) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn vu_changed(&self, rate: u8, frame: &str) -> zbus::Result<()>;
     fn configure_shortcuts(&self) -> zbus::Result<()>;
     fn subscribe_peaks(&self, rate: u8) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -67,6 +72,22 @@ pub trait Router {
 
 pub async fn connect_router() -> zbus::Result<AsyncRouterProxy<'static>> {
     AsyncRouterProxy::new(&zbus::Connection::session().await?).await
+}
+
+/// Returns false when talking to a daemon predating per-channel VU metering.
+pub async fn subscribe_vu_if_supported(
+    proxy: &AsyncRouterProxy<'_>,
+    rate: u8,
+) -> zbus::Result<bool> {
+    match proxy.subscribe_vu(rate).await {
+        Ok(()) => Ok(true),
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub struct Client {
@@ -113,6 +134,12 @@ impl Client {
     pub fn peaks(&self) -> Result<Peaks> {
         Ok(serde_json::from_str(
             &RouterProxy::new(&self.connection)?.peaks()?,
+        )?)
+    }
+
+    pub fn vu_levels(&self) -> Result<metering::VuLevels> {
+        Ok(serde_json::from_str(
+            &RouterProxy::new(&self.connection)?.vu_levels()?,
         )?)
     }
 

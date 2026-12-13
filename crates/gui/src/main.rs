@@ -15,8 +15,9 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use tributary_sdk::metering::{self, VuLevels};
 use tributary_sdk::{
-    Client, Endpoint, EndpointKind, Peaks, Snapshot, Status,
+    Client, Endpoint, EndpointKind, Snapshot, Status,
     model::{
         AppProperty, Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
         default_channel_name, identity,
@@ -125,7 +126,7 @@ struct View {
     snapshot: Option<Snapshot>,
     selected: Option<String>,
     status: Status,
-    peaks: Peaks,
+    levels: VuLevels,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     cable_drag: Option<wiring::CableDrag>,
@@ -176,7 +177,7 @@ impl View {
             snapshot: None,
             selected: None,
             status: Status::default(),
-            peaks: Peaks::new(),
+            levels: VuLevels::new(),
             dialog: None,
             notice: None,
             cable_drag: None,
@@ -213,17 +214,17 @@ impl View {
                 self.status = status;
                 changed
             }
-            service::Update::Peaks(peaks) => {
-                let changed = self.peaks != peaks;
-                self.peaks = peaks;
+            service::Update::Levels(levels) => {
+                let changed = self.levels != levels;
+                self.levels = levels;
                 changed
             }
             service::Update::Disconnected => {
                 let changed = self.snapshot.take().is_some()
                     || self.status.connected
-                    || !self.peaks.is_empty();
+                    || !self.levels.is_empty();
                 self.status = Status::default();
-                self.peaks.clear();
+                self.levels.clear();
                 self.client = None;
                 changed
             }
@@ -483,13 +484,6 @@ impl View {
         }
     }
 
-    fn peak(&self, key: &str) -> f32 {
-        self.peaks
-            .get(key)
-            .map(|values| values.iter().copied().fold(0., f32::max))
-            .unwrap_or(0.)
-    }
-
     fn selected(&self) -> Option<&Device> {
         self.snapshot
             .as_ref()?
@@ -704,37 +698,44 @@ fn patch_node() -> gpui::Div {
         .bg(rgb(CARD))
 }
 
-fn level_meter(peak: f32) -> impl IntoElement {
-    // Each segment spans 3 dB. Reserve the last segment for full scale.
-    let db = 20. * peak.log10();
-    gpui::canvas(
+fn channel_readout(
+    label: impl IntoElement,
+    levels: &[f32],
+    channel: usize,
+    mirrored: bool,
+) -> gpui::Div {
+    let vu = metering::volume_units(levels.get(channel).copied().unwrap_or_default());
+    // -42 to +18 VU corresponds to -60 to 0 dBFS. The hairline marks nominal level (0 VU).
+    let fraction = ((vu + 42.) / 60.).clamp(0., 1.);
+    let track = gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let segments = 20;
-            let gap = px(2.);
-            let stride = (bounds.size.width + gap) / segments as f32;
-            if stride <= gap {
-                return;
+            window.paint_quad(gpui::fill(bounds, rgb(CONTROL)).corner_radii(px(2.)));
+            if fraction > 0. {
+                let bar = Bounds::new(
+                    bounds.origin,
+                    size(bounds.size.width * fraction, bounds.size.height),
+                );
+                window.paint_quad(gpui::fill(bar, rgb(ACCENT)).corner_radii(px(2.)));
             }
-            for index in 0..segments {
-                let threshold = -3. * (segments - 1 - index) as f32;
-                let color = if db < threshold || !peak.is_finite() {
-                    CONTROL
-                } else if threshold == 0. {
-                    0xef8877
-                } else if threshold >= -6. {
-                    0xe4bb7e
-                } else {
-                    ACCENT
-                };
-                let origin = gpui::point(bounds.origin.x + stride * index as f32, bounds.origin.y);
-                let segment = Bounds::new(origin, size(stride - gap, bounds.size.height));
-                window.paint_quad(gpui::fill(segment, rgb(color)));
-            }
+            let nominal = gpui::point(bounds.left() + bounds.size.width * 0.7, bounds.top());
+            window.paint_quad(gpui::fill(
+                Bounds::new(nominal, size(px(1.), bounds.size.height)),
+                rgb(MUTED),
+            ));
         },
     )
-    .w_full()
-    .h(px(4.))
+    .h(px(7.))
+    .flex_1()
+    .min_w(px(12.))
+    .max_w(px(86.));
+    row()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .when(mirrored, |r| r.flex_row_reverse())
+        .child(label)
+        .child(track)
 }
 
 fn button(
@@ -990,7 +991,10 @@ impl View {
                 let selected = Some(&device.id) == self.selected.as_ref();
                 let select_id = device.id.clone();
                 let toggle_id = device.id.clone();
-                let peak = self.peak(&device.id);
+                let level = metering::channels(&self.levels, &device.id)
+                    .iter()
+                    .copied()
+                    .fold(0., f32::max);
                 row()
                     .id(gpui::SharedString::from(device.id.clone()))
                     .h(px(44.))
@@ -1012,7 +1016,7 @@ impl View {
                         .gap(px(11.))
                         .px_3()
                         .hover(|style| style.bg(rgb(HOVER)))
-                        .child(glyph("device.svg").text_color(rgb(if peak > 0.002 {
+                        .child(glyph("device.svg").text_color(rgb(if level > 0.002 {
                             ACCENT
                         } else {
                             MUTED
@@ -1294,24 +1298,18 @@ impl View {
                 let remove = device.id.clone();
                 patch_node()
                     .id(("pair", pair))
-                    .px_1()
-                    .py_1()
-                    .when(device.channels.len() > 2, |card| {
-                        card.child(
-                            row()
-                                .justify_between()
-                                .px_2()
-                                .child(subdued(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)).text_xs())
-                                .child(icon_button("remove", icons::TRASH, "Remove channel pair", self.show_workspace_hints(), cx, move |view, window, _| {
+                    .child(
+                        row().h(px(42.)).px_3().justify_between().border_b_1().border_color(rgb(CONTROL))
+                            .child(heading(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)).text_sm())
+                            .when(device.channels.len() > 2, |header| header.child(icon_button("remove", icons::TRASH, "Remove channel pair", self.show_workspace_hints(), cx, move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_pair(&remove, pair),
                                         Some("Channel pair deleted"),
                                     ) {
                                         window.focus(&view.focus);
                                     }
-                                })),
-                        )
-                    })
+                                }))),
+                    )
                     .children(names.iter().enumerate().map(|(index, name)| {
                         let channel = pair * 2 + index;
                         let id = device.id.clone();
@@ -1343,7 +1341,6 @@ impl View {
                         let rename = rename
                             .h(px(32.))
                             .flex().items_center()
-                            .when(!narrow, |name| name.justify_center())
                             .px_2()
                             .rounded_md()
                             .hover(|style| style.bg(rgb(HOVER)))
@@ -1352,7 +1349,7 @@ impl View {
                                 name.tooltip(hint(format!("Rename {label}")))
                             });
                         row()
-                            .h(px(42.))
+                            .h(px(32.))
                             .px_1()
                             .gap_1()
                             .when(index > 0, |r| r.border_t_1().border_color(rgb(CONTROL)))
@@ -1360,7 +1357,7 @@ impl View {
                                 wiring::Socket::Input(channel as u8), format!("Receive · {label}").into(),
                                 &device.id, self, cx,
                             )))
-                            .child(rename.flex_1().min_w_0().overflow_hidden())
+                            .child(channel_readout(rename.flex_1().min_w_0().overflow_hidden(), metering::channels(&self.levels, &device.id), channel, false))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Send(channel as u8), format!("Send · {label}").into(),
                                 &device.id, self, cx,
@@ -1470,8 +1467,8 @@ impl View {
         narrow: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let key = format!("{}/{}", device.id, route.id);
-        let meter = self.peak(&key);
+        let key = metering::route_key(&device.id, &route.id);
+        let levels = metering::channels(&self.levels, &key);
         let toggle_id = (device.id.clone(), route.id.clone());
         let delete_id = (device.id.clone(), route.id.clone());
         let edit_id = (device.id.clone(), route.id.clone());
@@ -1482,24 +1479,11 @@ impl View {
         } else {
             &route.inputs
         };
-        let side_jacks = !narrow
-            && labels.len() <= 2
-            && labels
-                .iter()
-                .all(|name| matches!(name.as_str(), "Left" | "Right" | "L" | "R" | "Mono"));
         let ports = || {
             column()
                 .gap_0()
-                .py_1()
+                .px_1()
                 .bg(rgb(PANEL))
-                .border_color(rgb(CONTROL))
-                .when(side_jacks, |bank| {
-                    bank.flex_shrink_0()
-                        .px_1()
-                        .when(monitor, |bank| bank.border_r_1().rounded_l_lg())
-                        .when(!monitor, |bank| bank.border_l_1().rounded_r_lg())
-                })
-                .when(!side_jacks, |bank| bank.px_2().border_t_1().rounded_b_lg())
                 .children(labels.iter().enumerate().map(|(index, label)| {
                     let socket = if monitor {
                         wiring::Socket::Monitor(route.id.clone(), index as u8)
@@ -1509,29 +1493,32 @@ impl View {
                     let label = channel_label(index, label);
                     let jack = layout.port(socket, label.clone().into(), &device.id, self, cx);
                     let name = div()
+                        .flex_1()
                         .min_w_0()
                         .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(TEXT))
                         .truncate()
                         .child(label);
-                    let channel = row().gap_1().w_full().when(side_jacks, |r| r.h(px(42.)));
-                    if monitor {
-                        channel.child(jack).child(name)
-                    } else {
-                        channel.justify_end().child(name).child(jack)
-                    }
+                    row()
+                        .h(px(32.))
+                        .px_1()
+                        .gap_1()
+                        .when(monitor, |r| r.flex_row_reverse())
+                        .child(channel_readout(name, levels, index, monitor))
+                        .when(!narrow, |r| r.child(jack))
                 }))
         };
         let capture = (device.id.clone(), route.id.clone());
         let wire_count = route.wires.len();
         let waiting = device.enabled && route.dynamic && !self.status.live_routes.contains(&key);
         let enabled = route.controls.enabled;
-        let body = column()
-            .gap_2()
-            .p_3()
+        patch_node()
+            .id(gpui::SharedString::from(route.id.clone()))
             .child(
                 row()
+                    .h(px(42.))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(CONTROL))
                     .justify_between()
                     .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
                         ACCENT
@@ -1560,11 +1547,15 @@ impl View {
                     )),
             )
             .when(waiting, |card| {
-                card.child(subdued("Waiting for audio endpoint"))
+                card.child(subdued("Waiting for audio endpoint").px_2())
             })
-            .child(level_meter(meter))
+            .child(ports())
             .child(
                 controls
+                    .px_2()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(rgb(CONTROL))
                     .child(div().flex_1())
                     .child(icon_button(
                         "wires",
@@ -1651,15 +1642,7 @@ impl View {
                             },
                         )),
                 )
-            });
-        patch_node()
-            .id(gpui::SharedString::from(route.id.clone()))
-            .when(side_jacks, |node| {
-                node.flex_row()
-                    .when(monitor, |node| node.flex_row_reverse())
             })
-            .child(body.when(side_jacks, |body| body.flex_1()))
-            .when(!narrow, |node| node.child(ports()))
     }
 
     fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {

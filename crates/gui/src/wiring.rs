@@ -579,7 +579,16 @@ impl Editor {
             modal: true,
             ..Default::default()
         };
+        let route_key = tributary_sdk::metering::route_key(&device.id, &route.id);
         let group = |left: bool| {
+            let levels = tributary_sdk::metering::channels(
+                &view.levels,
+                if left == self.monitor {
+                    &device.id
+                } else {
+                    &route_key
+                },
+            );
             let names = if left { &route.inputs } else { &route.outputs };
             let title = if left == self.monitor {
                 device.name.clone()
@@ -629,14 +638,17 @@ impl Editor {
                                 .gap_1()
                                 .when(left, |r| r.pl_3().pr_1())
                                 .when(!left, |r| r.flex_row_reverse().pl_1().pr_3())
-                                .child(
+                                .child(super::channel_readout(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_color(rgb(MUTED))
                                         .child(label),
-                                )
+                                    levels,
+                                    usize::from(index),
+                                    !left,
+                                ))
                                 .child(jack)
                         })),
                 )
