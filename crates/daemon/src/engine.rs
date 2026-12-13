@@ -605,12 +605,8 @@ impl Router {
                         &mut desired,
                         &existing,
                     );
-<<<<<<< HEAD
                     connected |= source_connected;
                     if capture_mute && device_connected && source_connected {
-=======
-                    if capture_mute && device_connected && source_connected {
->>>>>>> 208d4d8
                         muted_apps.insert(input);
                     }
                 }
