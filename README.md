@@ -48,13 +48,13 @@ Use `tributaryctl vu` for one reading, `tributaryctl watch-vu 12` for a 12 Hz st
 
 For frequency analysis, `tributaryctl spectrum "$DEVICE" 1` captures a fresh spectrum of channel 1. Use `"$DEVICE/$ROUTE"` for a source or monitor. Each request collects 1,024 signed samples at 48 kHz and returns 513 Hann-windowed magnitudes from DC through 24 kHz in 46.875 Hz steps. Magnitudes use linear peak amplitude. A bin-centred sine at 0 dBFS reads 1. An inactive graph with no complete PCM window has a 350 ms capture timeout. The audio thread copies samples only while a client is waiting.
 
-A Rust client can request the next window as soon as it finishes displaying the previous one. SDK channel indices start at zero.
+Run spectrum requests on an analysis worker so the UI can keep drawing and reading its fast meters while a window fills. SDK channel indices start at zero.
 
 ```rust
 let client = tributary_sdk::Client::connect()?;
 loop {
     let frame = client.spectrum(&device_id, 0)?;
-    draw_spectrum(&frame.magnitudes, frame.sample_rate, frame.fft_size);
+    spectrum_updates.send(frame)?;
 }
 ```
 

@@ -1,6 +1,6 @@
 # Linux audio routing and EQ audit
 
-December 12, 2026 · Native GPUI editor, Rust SDK and CLI, D-Bus daemon, and PipeWire graph.
+Updated December 13, 2026 · Native GPUI editor, Rust SDK and CLI, D-Bus daemon, and PipeWire graph.
 
 A broadcaster can mix application playback and a mono microphone, expose the mix as a stereo input, and listen on a hardware monitor. That workflow is implemented and has signal-level regression coverage. System-wide output equalization is the largest gap against the product target.
 
@@ -9,10 +9,10 @@ A broadcaster can mix application playback and a mono microphone, expose the mix
 | Workflow | Current outcome | Verification or remaining gap |
 | --- | --- | --- |
 | Loopback virtual devices | Stereo pass-through, persistent device definitions, custom channel wiring, nested sources and up to 64 output channels | Recorded pass-through and remapped audio. Counted 64 capture and playback ports. Rejected a device cycle. |
-| Loopback application capture | Application matching, route gain and mute, capture-time redirection of default playback | Recorded an application by match rule. Checked that its default playback target was restored after capture. |
+| Loopback application capture | Application matching, route gain and mute, and capture-time redirection of default and explicitly selected playback outputs | Recorded the direct output and virtual input independently, including nested devices. An application that locks its playback route can keep direct audio audible. |
 | Loopback microphone and monitor mix | A new known-mono hardware source feeds the first stereo pair. Source and monitor each have gain, mute and live meters. | Recorded equal left and right output from a synthetic one-port microphone. Separately recorded its headphone monitor at unity, half gain and mute. |
 | eqMac volume mixing | A captured application's level can be adjusted inside each Tributary mix. | A global application mixer still needs ownership of normal desktop playback, device handoff and restoration. |
-| eqMac equalization and presets | The engine has a ramped scalar gain filter and peak metering. | There is no frequency-selective EQ, balance control, preset binding or spectrum analysis. |
+| eqMac equalization and presets | The SDK exposes calibrated per-channel spectra and fast peak/VU readings. | Frequency-selective EQ, balance controls and per-output preset binding remain open. |
 
 The routing reference covers application sources, automatic channel mapping, capture mute and optional monitoring. The mono microphone default follows Loopback’s dual-mono behavior. [Loopback manual](https://rogueamoeba.com/support/manuals/loopback/?print=true) · [Loopback channel controls](https://rogueamoeba.com/support/knowledgebase/?showArticle=Loopback-VoiceOver)
 
