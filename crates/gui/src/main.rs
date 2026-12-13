@@ -1841,7 +1841,7 @@ impl View {
                         .text_color(rgb(palette().accent_text))
                 }),
             )
-            .child(self.volume_slider(&device.id, route, cx))
+            .child(self.volume_slider(device, route, cx))
     }
 
     fn submit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -84,7 +84,46 @@ fn is_light(color: u32) -> bool {
     ink(color) == 0
 }
 
+/// Ink for the gain slider in the route card, including its keyboard focus ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GainColors {
+    pub rail: u32,
+    pub fill: u32,
+    pub thumb: u32,
+    pub detail: u32,
+    pub hover: u32,
+    pub focus: u32,
+}
+
 impl Palette {
+    pub(crate) fn gain_colors(self, subdued: bool) -> GainColors {
+        if !subdued {
+            return GainColors {
+                rail: self.border,
+                fill: self.accent,
+                thumb: self.text,
+                detail: self.muted,
+                hover: self.hover,
+                focus: self.accent,
+            };
+        }
+
+        let surface = gray(self.card);
+        let rail = gray(self.border);
+        let hover = gray(self.hover);
+        let ink = gray(self.text);
+        let dim = mix(surface, ink, 0.36);
+        let thumb = readable(gray(self.muted), hover, 4.5);
+        GainColors {
+            rail,
+            fill: readable(dim, rail, 3.),
+            thumb,
+            detail: readable(dim, surface, 4.5),
+            hover,
+            focus: thumb,
+        }
+    }
+
     fn minimal(self) -> Self {
         // Desaturate the actual surfaces and derive every control from a
         // neutral primary. Warning and error colors retain their meaning.
@@ -126,6 +165,40 @@ fn gray(color: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn muted_gain_stays_neutral_readable_and_distinct_in_minimal_color() {
+        for background in [0x000000, 0xffffff, 0x321544, 0xffe8b1] {
+            let theme = Palette::resolve(
+                Colors {
+                    background: Some(background),
+                    accent: Some(0xf46120),
+                    ..Colors::default()
+                },
+                Appearance::default(),
+            );
+            for palette in [theme, theme.minimal()] {
+                let active = palette.gain_colors(false);
+                let muted = palette.gain_colors(true);
+                assert_eq!(active.fill, palette.accent);
+                assert_ne!(muted.fill, active.fill);
+                for color in [
+                    muted.fill,
+                    muted.rail,
+                    muted.thumb,
+                    muted.detail,
+                    muted.focus,
+                    muted.hover,
+                ] {
+                    let [_, r, g, b] = color.to_be_bytes();
+                    assert_eq!((r, g), (g, b));
+                }
+                assert!(contrast(muted.fill, muted.rail) >= 3.);
+                assert!(contrast(muted.detail, palette.card) >= 4.5);
+                assert!(contrast(muted.thumb, muted.hover) >= 4.5);
+            }
+        }
+    }
 
     fn desktop() -> ThemeState {
         ThemeState {
