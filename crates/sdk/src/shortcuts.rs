@@ -1,5 +1,126 @@
 //! User-assignable actions for virtual audio devices.
 use crate::model::Config;
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt, str::FromStr};
+use xkbcommon::xkb;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutBackend {
+    Hyprland,
+    Portal,
+    Unavailable,
+}
+
+/// Labels are keyed by stable action ID. A desktop portal supplies its own localized labels.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShortcutSettings {
+    pub backend: ShortcutBackend,
+    pub bindings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub issues: BTreeMap<String, String>,
+}
+
+impl ShortcutSettings {
+    pub fn new(backend: ShortcutBackend) -> Self {
+        Self {
+            backend,
+            bindings: BTreeMap::new(),
+            issues: BTreeMap::new(),
+        }
+    }
+}
+
+/// A recorded combination using a canonical XKB keysym. Display and parsing round-trip.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShortcutChord {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub super_key: bool,
+    pub key: String,
+}
+
+impl ShortcutChord {
+    pub fn new(ctrl: bool, alt: bool, shift: bool, super_key: bool, key: &str) -> Result<Self> {
+        ensure!(
+            !key.is_empty() && key.len() <= 64 && !key.contains('\0'),
+            "Choose a valid key."
+        );
+        let sym = match key.to_ascii_lowercase().as_str() {
+            "enter" => xkb::Keysym::Return,
+            "pageup" => xkb::Keysym::Prior,
+            "pagedown" => xkb::Keysym::Next,
+            _ if key.chars().count() == 1 => {
+                let c = key.chars().next().unwrap().to_ascii_lowercase();
+                xkb::utf32_to_keysym(c.into())
+            }
+            _ => xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE),
+        };
+        let key = xkb::keysym_get_name(sym);
+        ensure!(
+            sym != xkb::Keysym::NoSymbol
+                && !sym.is_modifier_key()
+                && !key.is_empty()
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "Press a key such as M or F9 with your modifiers."
+        );
+        ensure!(
+            ctrl || alt || super_key || sym.is_function_key() || key.starts_with("XF86"),
+            "Include Ctrl, Alt or Super, or choose a function key."
+        );
+        Ok(Self {
+            ctrl,
+            alt,
+            shift,
+            super_key,
+            key,
+        })
+    }
+}
+
+impl FromStr for ShortcutChord {
+    type Err = anyhow::Error;
+
+    fn from_str(chord: &str) -> Result<Self> {
+        let mut parts = chord.rsplit('+');
+        let key = parts.next().unwrap_or_default();
+        let (mut ctrl, mut alt, mut shift, mut super_key) = (false, false, false, false);
+        for modifier in parts {
+            let flag = match modifier.to_ascii_lowercase().as_str() {
+                "ctrl" => &mut ctrl,
+                "alt" => &mut alt,
+                "shift" => &mut shift,
+                "super" => &mut super_key,
+                _ => bail!("Choose a valid shortcut combination."),
+            };
+            ensure!(!*flag, "Choose each modifier only once.");
+            *flag = true;
+        }
+        Self::new(ctrl, alt, shift, super_key, key)
+    }
+}
+
+impl fmt::Display for ShortcutChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (set, label) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.super_key, "Super"),
+        ] {
+            if set {
+                write!(f, "{label}+")?;
+            }
+        }
+        if self.key.len() == 1 {
+            f.write_str(&self.key.to_ascii_uppercase())
+        } else {
+            f.write_str(&self.key)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutAction<'a> {
@@ -80,6 +201,35 @@ pub fn actions(config: &Config) -> impl Iterator<Item = (ShortcutAction<'_>, Str
 mod tests {
     use super::*;
     use crate::model::Device;
+
+    #[test]
+    fn shortcut_chords_round_trip_key_events_and_reject_incomplete_combinations() {
+        for (input, display, keysym) in [
+            ("alt+ctrl+m", "Ctrl+Alt+M", "m"),
+            ("Shift+F9", "Shift+F9", "F9"),
+            ("F12", "F12", "F12"),
+            ("Super+enter", "Super+Return", "Return"),
+            ("Ctrl+,", "Ctrl+comma", "comma"),
+            ("Ctrl+plus", "Ctrl+plus", "plus"),
+        ] {
+            let chord: ShortcutChord = input.parse().unwrap();
+            assert_eq!(chord.to_string(), display);
+            assert_eq!(chord.key, keysym);
+            assert_eq!(display.parse::<ShortcutChord>().unwrap(), chord);
+        }
+        for key in [
+            "",
+            "x",
+            "Shift+x",
+            "Alt+",
+            "Ctrl+Ctrl+q",
+            "Alt+Super_L",
+            "Alt+not a key",
+            "Ctrl+a\0",
+        ] {
+            assert!(key.parse::<ShortcutChord>().is_err(), "{key}");
+        }
+    }
 
     #[test]
     fn portal_and_command_bindings_identify_the_same_actions_after_rename() {
