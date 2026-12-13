@@ -83,7 +83,11 @@ pub fn action(
 }
 
 pub fn glyph(path: &'static str) -> gpui::Svg {
-    gpui::svg().path(path).size(px(16.)).flex_shrink_0()
+    gpui::svg()
+        .path(path)
+        .text_color(rgb(MUTED))
+        .size(px(16.))
+        .flex_shrink_0()
 }
 
 pub fn icon_button(
@@ -95,6 +99,7 @@ pub fn icon_button(
     callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
 ) -> Stateful<Div> {
     action(id, cx, callback)
+        .group("icon-button")
         .size(px(30.))
         .flex_shrink_0()
         .rounded_md()
@@ -103,7 +108,7 @@ pub fn icon_button(
         .justify_center()
         .text_color(rgb(MUTED))
         .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-        .child(glyph(icon))
+        .child(glyph(icon).group_hover("icon-button", |style| style.text_color(rgb(TEXT))))
         .when(show_hint && !cx.has_active_drag(), |control| {
             control.tooltip(hint(description))
         })
