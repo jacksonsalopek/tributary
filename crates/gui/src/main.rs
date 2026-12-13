@@ -1,5 +1,6 @@
 mod app_icons;
 mod app_picker;
+mod appearance_settings;
 mod controls;
 mod input;
 mod meter_layer;
@@ -123,7 +124,7 @@ enum Dialog {
         search: Entity<TextInput>,
         sections: Sections,
     },
-    Preferences(Preferences),
+    Settings(appearance_settings::Settings),
     Wires(wiring::Editor),
     Shortcuts(shortcuts::Setup),
 }
@@ -242,6 +243,11 @@ impl View {
                 }
                 if let Some(Dialog::Shortcuts(setup)) = &mut self.dialog {
                     setup.configuration_changed(&snapshot.config);
+                }
+                if let Some(Dialog::Settings(settings)) = &mut self.dialog {
+                    settings
+                        .general
+                        .get_or_insert_with(|| snapshot.config.preferences.clone());
                 }
                 self.snapshot = Some(snapshot);
                 self.fix_selection();
@@ -504,7 +510,10 @@ impl View {
                         }
                     };
                     if !saved && view.dialog.is_none() {
-                        view.dialog = Some(Dialog::Preferences(preferences));
+                        view.dialog = Some(Dialog::Settings(appearance_settings::Settings::new(
+                            Some(preferences),
+                            cx,
+                        )));
                     }
                     cx.notify();
                 });
@@ -772,6 +781,23 @@ fn button(
         .bg(rgb(palette().control))
         .hover(|style| style.bg(rgb(palette().hover)))
         .child(label.into())
+}
+
+fn primary(button: gpui::Stateful<gpui::Div>) -> gpui::Div {
+    row().justify_end().pt_1().child(
+        button
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(34.))
+            .px_4()
+            .rounded_md()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(palette().on_accent))
+            .bg(rgb(palette().accent))
+            .hover(|style| style.bg(rgb(palette().accent_hover)))
+            .focus(|style| style.border_color(rgb(palette().text))),
+    )
 }
 
 fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
@@ -1238,20 +1264,21 @@ impl View {
                         cx,
                         |view, window, cx| view.open_shortcuts(window, cx),
                     ))
-                    .when_some(self.snapshot.as_ref(), |bar, snapshot| {
-                        let preferences = snapshot.config.preferences.clone();
-                        bar.child(icon_button(
-                            "preferences",
-                            icons::SETTINGS,
-                            "Settings",
-                            self.show_workspace_hints(),
-                            cx,
-                            move |view, window, _| {
-                                view.dialog = Some(Dialog::Preferences(preferences.clone()));
-                                window.focus(&view.dialog_focus);
-                            },
-                        ))
-                    }),
+                    .child(icon_button(
+                        "preferences",
+                        icons::SETTINGS,
+                        "Settings",
+                        self.show_workspace_hints(),
+                        cx,
+                        |view, window, cx| {
+                            let general =
+                                view.snapshot.as_ref().map(|s| s.config.preferences.clone());
+                            view.dialog = Some(Dialog::Settings(
+                                appearance_settings::Settings::new(general, cx),
+                            ));
+                            window.focus(&view.dialog_focus);
+                        },
+                    )),
             )
     }
 
@@ -1836,22 +1863,6 @@ impl View {
 
     fn dialog(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let dialog = self.dialog.as_ref().unwrap();
-        let primary = |button: gpui::Stateful<gpui::Div>| {
-            row().justify_end().pt_1().child(
-                button
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(34.))
-                    .px_4()
-                    .rounded_md()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette().on_accent))
-                    .bg(rgb(palette().accent))
-                    .hover(|style| style.bg(rgb(palette().accent_hover)))
-                    .focus(|style| style.border_color(rgb(palette().text))),
-            )
-        };
         let (title, body, width) = match dialog {
             Dialog::Text { title, input, .. } => (
                 *title,
@@ -1959,113 +1970,7 @@ impl View {
                     448.,
                 )
             }
-            Dialog::Preferences(preferences) => {
-                let saved = preferences.clone();
-                let setting_row = |label: &'static str| {
-                    row()
-                        .gap_3()
-                        .min_h(px(44.))
-                        .justify_between()
-                        .child(div().flex_1().child(label))
-                };
-                let divider = || div().h(px(1.)).bg(rgb(palette().border));
-                let step = |increase: bool| {
-                    let (id, label, description, next) = if increase {
-                        (
-                            "more",
-                            "+",
-                            "More channels",
-                            preferences.default_channels.saturating_add(2).min(64),
-                        )
-                    } else {
-                        (
-                            "fewer",
-                            "−",
-                            "Fewer channels",
-                            preferences.default_channels.saturating_sub(2).max(2),
-                        )
-                    };
-                    let enabled = next != preferences.default_channels;
-                    let control = if enabled {
-                        controls::action(id, cx, move |view, _, _| {
-                            if let Some(Dialog::Preferences(item)) = &mut view.dialog {
-                                item.default_channels = next;
-                            }
-                        })
-                        .hover(|style| style.bg(rgb(palette().hover)))
-                        .tooltip(hint(description))
-                    } else {
-                        div().id(id).text_color(rgb(palette().muted)).opacity(0.45)
-                    };
-                    control
-                        .size(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_sm()
-                        .child(label)
-                };
-                (
-                    "Settings",
-                    column()
-                        .gap_3()
-                        .child(
-                            column()
-                                .gap_0()
-                                .child(setting_row("Open at Login").child(switch(
-                                    "login",
-                                    preferences.start_at_login,
-                                    "Open at Login",
-                                    true,
-                                    cx,
-                                    |view, _, _| {
-                                        if let Some(Dialog::Preferences(item)) = &mut view.dialog {
-                                            item.start_at_login = !item.start_at_login;
-                                        }
-                                    },
-                                )))
-                                .child(divider())
-                                .child(setting_row("Show system tray icon").child(switch(
-                                    "tray",
-                                    preferences.show_tray,
-                                    "Show system tray icon",
-                                    true,
-                                    cx,
-                                    |view, _, _| {
-                                        if let Some(Dialog::Preferences(item)) = &mut view.dialog {
-                                            item.show_tray = !item.show_tray;
-                                        }
-                                    },
-                                )))
-                                .child(divider())
-                                .child(
-                                    setting_row("Default output channels").child(
-                                        row()
-                                            .gap_0()
-                                            .rounded_md()
-                                            .bg(rgb(palette().control))
-                                            .child(step(false))
-                                            .child(
-                                                div().w(px(26.)).text_center().child(
-                                                    preferences.default_channels.to_string(),
-                                                ),
-                                            )
-                                            .child(step(true)),
-                                    ),
-                                ),
-                        )
-                        .child(primary(
-                            controls::action("save-preferences", cx, move |view, window, cx| {
-                                if view.save_preferences(saved.clone(), cx) {
-                                    view.dialog = None;
-                                    window.focus(&view.focus);
-                                }
-                            })
-                            .child("Save"),
-                        )),
-                    400.,
-                )
-            }
+            Dialog::Settings(settings) => ("Settings", settings.render(self, cx), 448.),
             Dialog::Shortcuts(setup) => ("Global Shortcuts", setup.render(self, cx), 480.),
             Dialog::Wires(editor) => ("Channel Mapping", editor.render(self, window, cx), 576.),
         };

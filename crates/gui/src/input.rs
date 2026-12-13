@@ -266,6 +266,15 @@ impl TextInput {
         }
     }
 
+    pub(super) fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.content = value.to_owned().into();
+        self.selected_range = 0..value.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.scroll_x = px(0.);
+        cx.notify();
+    }
+
     pub fn value(&self) -> &str {
         &self.content
     }
