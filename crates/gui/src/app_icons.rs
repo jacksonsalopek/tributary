@@ -146,6 +146,7 @@ impl Icon {
 struct Catalog {
     apps: HashMap<String, Icon>,
     theme: String,
+    exported: Vec<(Option<u16>, PathBuf)>,
 }
 
 /// A D-Bus-activatable desktop entry can omit Exec. GIO's AppInfo::executable
@@ -196,7 +197,17 @@ impl Catalog {
                     .to_string()
             })
             .unwrap_or_else(|| "hicolor".into());
-        Self { apps, theme }
+        // Hicolor overlays (including Flatpak's host mounts) can lack their own index.theme.
+        let roots = [gio::glib::user_data_dir()]
+            .into_iter()
+            .chain(gio::glib::system_data_dirs())
+            .chain(["/run/host/user-share".into(), "/run/host/share".into()]);
+        let exported = exported_icon_dirs(roots, &theme);
+        Self {
+            apps,
+            theme,
+            exported,
+        }
     }
 
     fn load_icon(&self, app: &Identity, pixels: u16) -> Option<RenderImage> {
@@ -215,6 +226,7 @@ impl Catalog {
                 .find()
                 .filter(|p| p.is_absolute())
                 .and_then(|path| read_art(&path, pixels))
+                .or_else(|| self.load_exported(name, pixels))
         };
         let load = |icon: &Icon| match icon {
             Icon::File(path) => read_art(path, pixels),
@@ -238,6 +250,65 @@ impl Catalog {
                 .find_map(|id| themed(id).or_else(|| themed(&id.to_lowercase())))
             })
     }
+
+    fn load_exported(&self, name: &str, pixels: u16) -> Option<RenderImage> {
+        let mut dirs = self.exported.iter().collect::<Vec<_>>();
+        dirs.sort_by_key(|(size, _)| {
+            // At equal coverage prefer scalable artwork and downsampling.
+            let size = size.unwrap_or(pixels);
+            (size < pixels, size.abs_diff(pixels))
+        });
+        dirs.into_iter().find_map(|(_, dir)| {
+            ["svg", "png"].into_iter().find_map(|ext| {
+                let path = dir.join(format!("{name}.{ext}"));
+                read_art(&path, pixels)
+            })
+        })
+    }
+}
+
+fn exported_icon_dirs(
+    roots: impl IntoIterator<Item = PathBuf>,
+    theme: &str,
+) -> Vec<(Option<u16>, PathBuf)> {
+    let mut dirs = Vec::new();
+    for root in roots {
+        let themes = Some(theme)
+            .filter(|t| *t != "hicolor" && valid_theme_name(t))
+            .into_iter()
+            .chain(["hicolor"]);
+        for theme in themes {
+            let Ok(entries) = std::fs::read_dir(root.join("icons").join(theme)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let dirname = entry.file_name();
+                let name = dirname.to_string_lossy();
+                let pixels = if name == "scalable" {
+                    None
+                } else if let Some(size) = directory_pixel_size(&name) {
+                    Some(size)
+                } else {
+                    continue;
+                };
+                let dir = entry.path().join("apps");
+                if dir.is_dir() {
+                    dirs.push((pixels, dir));
+                }
+            }
+        }
+    }
+    dirs
+}
+
+fn directory_pixel_size(name: &str) -> Option<u16> {
+    let (size, scale) = name.split_once('@').unwrap_or((name, "1"));
+    let (width, height) = size.split_once('x')?;
+    let width = width.parse::<u16>().ok()?;
+    if width != height.parse::<u16>().ok()? {
+        return None;
+    }
+    width.checked_mul(scale.parse().ok()?).filter(|&p| p > 0)
 }
 
 fn valid_theme_name(name: &str) -> bool {
@@ -282,15 +353,23 @@ fn read_art(path: &Path, pixels: u16) -> Option<RenderImage> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
-    let image = match path.extension().and_then(OsStr::to_str) {
-        Some("svg" | "svgz") => {
+    let ext = path
+        .extension()
+        .and_then(OsStr::to_str)?
+        .to_ascii_lowercase();
+    decode_art(&bytes, &ext, pixels)
+}
+
+fn decode_art(bytes: &[u8], extension: &str, pixels: u16) -> Option<RenderImage> {
+    let image = match extension {
+        "svg" | "svgz" => {
             use resvg::{
                 tiny_skia::{Pixmap, Transform},
                 usvg,
             };
             let mut options = usvg::Options::default();
             options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-            let tree = usvg::Tree::from_data(&bytes, &options).ok()?;
+            let tree = usvg::Tree::from_data(bytes, &options).ok()?;
             let size = tree.size();
             let scale = f32::from(pixels) * 3. / size.width().max(size.height());
             let mut raster = Pixmap::new(
@@ -306,7 +385,7 @@ fn read_art(path: &Path, pixels: u16) -> Option<RenderImage> {
         }
         _ => {
             let reader = || {
-                image::ImageReader::new(std::io::Cursor::new(&bytes))
+                image::ImageReader::new(std::io::Cursor::new(bytes))
                     .with_guessed_format()
                     .ok()
             };
@@ -342,7 +421,8 @@ fn frame(image: RgbaImage, size: u32) -> Option<RgbaImage> {
         return None;
     }
     let bounds = imageops::crop_imm(&image, x0, y0, x1 - x0, y1 - y0);
-    let side = size.saturating_sub(2).max(1);
+    let margin = (size as f32 / ICON_SIZE).round() as u32;
+    let side = size.saturating_sub(2 * margin).max(1);
     let scale = side as f32 / bounds.width().max(bounds.height()) as f32;
     let (w, h) = (
         (bounds.width() as f32 * scale).round().max(1.) as u32,
@@ -360,4 +440,102 @@ fn frame(image: RgbaImage, size: u32) -> Option<RgbaImage> {
         );
     }
     Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gio::glib::{KeyFile, KeyFileFlags};
+    use std::io::Cursor;
+
+    const RED_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect x="16" y="16" width="64" height="32" fill="#ff0000" fill-opacity=".5"/></svg>"##;
+
+    fn assert_red_frame(image: &RenderImage, scale: u32) {
+        let size = 20 * scale;
+        let bytes = image.as_bytes(0).unwrap();
+        assert_eq!(bytes.len(), (size * size * 4) as usize);
+        let mut coords = Vec::new();
+        for (i, bgra) in bytes.chunks_exact(4).enumerate() {
+            if bgra[3] > 0 {
+                // Straight BGRA after filtering retains red even at translucent edges.
+                assert_eq!(&bgra[..3], &[0, 0, 255]);
+                coords.push((i as u32 % size, i as u32 / size));
+            } else {
+                assert_eq!(bgra, [0, 0, 0, 0]);
+            }
+        }
+        let width = 18 * scale;
+        let height = 9 * scale;
+        assert_eq!(coords.iter().map(|p| p.0).min(), Some(scale));
+        assert_eq!(coords.iter().map(|p| p.0).max(), Some(size - scale - 1));
+        assert_eq!(coords.iter().map(|p| p.1).min(), Some((size - height) / 2));
+        assert_eq!(coords.len() as u32, width * height);
+        let center_alpha = bytes[((size / 2 * size + size / 2) * 4 + 3) as usize];
+        assert!(center_alpha.abs_diff(128) <= 1);
+    }
+
+    #[test]
+    fn svg_and_raster_icons_fit_the_same_physical_frame_and_preserve_alpha() {
+        // Invisible blue around a red image must never leak into the resampled artwork.
+        let png = RgbaImage::from_fn(96, 64, |x, y| {
+            if (16..80).contains(&x) && (16..48).contains(&y) {
+                image::Rgba([255, 0, 0, 128])
+            } else {
+                image::Rgba([0, 0, 255, 0])
+            }
+        });
+        let mut buffer = Cursor::new(Vec::new());
+        png.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
+        for scale in [1, 2] {
+            let pixels = (20 * scale) as u16;
+            assert_red_frame(&decode_art(RED_SVG, "svg", pixels).unwrap(), scale);
+            assert_red_frame(&decode_art(buffer.get_ref(), "png", pixels).unwrap(), scale);
+        }
+    }
+
+    #[test]
+    fn incomplete_entries_and_invalid_art_have_a_fallback() {
+        let entry = KeyFile::new();
+        entry.load_from_data(
+            "[Desktop Entry]\nType=Application\nName=DBus App\nDBusActivatable=true\nIcon=example\n",
+            KeyFileFlags::NONE,
+        ).unwrap();
+        let app = gio::DesktopAppInfo::from_keyfile(&entry).unwrap();
+        assert_eq!(desktop_binary(&app), None);
+        assert!(decode_art(b"broken", "png", 20).is_none());
+        assert!(decode_art(b"<svg/>", "svg", 20).is_none());
+        assert!(frame(RgbaImage::new(24, 24), 20).is_none());
+        assert_eq!(directory_pixel_size("48x48@2"), Some(96));
+        assert_eq!(directory_pixel_size("4096x4096@100"), None);
+        for name in [
+            "",
+            "../image",
+            "/tmp/icon.svg",
+            "file:///tmp/image",
+            "app\nname",
+        ] {
+            assert!(!valid_theme_name(name));
+        }
+        assert!(valid_theme_name("org.example.Audio"));
+    }
+
+    #[test]
+    fn finds_flatpak_or_per_user_artwork_without_a_local_theme_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("org.example.FramingTest.svg"), RED_SVG).unwrap();
+        let catalog = Catalog {
+            apps: HashMap::new(),
+            theme: "hicolor".into(),
+            exported: exported_icon_dirs([temp.path().to_owned()], "hicolor"),
+        };
+        let app = Identity {
+            desktop_id: None,
+            rule: "electron".into(),
+            name: "Example".into(),
+            advertised_icon: Some("org.example.FramingTest".into()),
+        };
+        assert_red_frame(&catalog.load_icon(&app, 20).unwrap(), 1);
+    }
 }
