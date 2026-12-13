@@ -7,7 +7,11 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString, canvas, div, fill,
     point, prelude::*, px, rgb, size,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use tributary_sdk::model::{Device, Wire};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -181,6 +185,7 @@ impl Layout {
             move |_, surface, window, _| {
                 let ports_ref = ports.borrow();
                 let mut curves = Vec::new();
+                let mut plugged = HashSet::new();
                 for (from, to) in connections {
                     let Some((output, input)) = ports_ref.get(&from).zip(ports_ref.get(&to)) else {
                         continue;
@@ -199,23 +204,17 @@ impl Layout {
                     });
                     if !moving {
                         curve.paint(window, false);
+                        plugged.extend([curve.from, curve.to]);
                     }
                     curves.push((from, to, curve));
                 }
                 // Seat each cable in the jack. A connected jack has a solid contact,
                 // while an available one retains its hollow center.
-                for (from, to, curve) in &curves {
-                    if drag.as_ref().is_some_and(|drag| {
-                        drag.moving_wire() && from.connection(to) == drag.previous
-                    }) {
-                        continue;
-                    }
-                    for center in [curve.from, curve.to] {
-                        let cap = Bounds::centered_at(center, size(px(8.), px(8.)));
-                        window.paint_quad(fill(cap, rgb(BACKGROUND)).corner_radii(px(4.)));
-                        let pin = Bounds::centered_at(center, size(px(4.), px(4.)));
-                        window.paint_quad(fill(pin, rgb(ACCENT)).corner_radii(px(2.)));
-                    }
+                for center in plugged {
+                    let cap = Bounds::centered_at(center, size(px(8.), px(8.)));
+                    window.paint_quad(fill(cap, rgb(BACKGROUND)).corner_radii(px(4.)));
+                    let pin = Bounds::centered_at(center, size(px(4.), px(4.)));
+                    window.paint_quad(fill(pin, rgb(ACCENT)).corner_radii(px(2.)));
                 }
                 if let Some(drag) = &drag
                     && drag.moved
