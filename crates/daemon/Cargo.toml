@@ -16,6 +16,7 @@ ksni = { version = "0.3", features = ["blocking"] }
 async-io = "2"
 futures-lite = "2"
 async-lock = "3"
+signal-hook-registry = "1"
 
 [build-dependencies]
 cc = "1"

@@ -6,7 +6,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,11 +23,14 @@ type Properties = HashMap<String, String>;
 type Connection = (u32, u32);
 const SILENT_SINK: &str = "tributary.internal.capture-mute";
 
+// Keep the original WirePlumber target on the stream, so reconnection or a
+// daemon restart can still restore its exact type and value.
+const RESTORE_TARGET: &str = "tributary.capture-mute.restore-target";
+
 #[derive(Default)]
 struct MetadataState {
-    default_sink: String,
-    target_objects: HashMap<u32, String>,
-    targets: HashMap<u32, String>,
+    targets: HashMap<u32, (String, String)>,
+    restore: HashMap<u32, (String, String)>,
 }
 
 struct Metadata {
@@ -39,23 +45,24 @@ impl Metadata {
         let event_state = state.clone();
         let listener = proxy
             .add_listener_local()
-            .property(move |id, key, _, value| {
+            .property(move |id, key, kind, value| {
                 let mut state = event_state.borrow_mut();
                 match key {
-                    Some("default.audio.sink") if id == 0 => {
-                        state.default_sink = value
-                            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                            .and_then(|value| value["name"].as_str().map(str::to_owned))
-                            .unwrap_or_default();
-                    }
-                    Some("target.object") => update_target(&mut state.target_objects, id, value),
-                    Some("target.node") => update_target(&mut state.targets, id, value),
-                    None => {
-                        state.target_objects.remove(&id);
-                        state.targets.remove(&id);
-                        if id == 0 {
-                            state.default_sink.clear();
+                    Some("target.object") | Some(RESTORE_TARGET) => {
+                        let entries = if key == Some(RESTORE_TARGET) {
+                            &mut state.restore
+                        } else {
+                            &mut state.targets
+                        };
+                        if let Some(value) = value {
+                            entries.insert(id, (kind.unwrap_or("Spa:String").into(), value.into()));
+                        } else {
+                            entries.remove(&id);
                         }
+                    }
+                    None => {
+                        state.targets.remove(&id);
+                        state.restore.remove(&id);
                     }
                     _ => return 0,
                 }
@@ -70,53 +77,70 @@ impl Metadata {
         }
     }
 
-    fn redirect(&self, apps: &HashSet<u32>, graph: &Graph) -> bool {
-        let mut pending = false;
+    fn redirect(&self, apps: &HashSet<u32>, graph: &Graph) -> Reconciled {
+        let mut result = Reconciled::default();
         let state = self.state.borrow();
-        for (&app, target) in &state.target_objects {
+        for (&app, (_, target)) in &state.targets {
             if target == SILENT_SINK && !apps.contains(&app) && graph.nodes.contains_key(&app) {
-                self.proxy.set_property(app, "target.object", None, None);
-                pending = true;
-            }
-        }
-        let Some(default) = graph.node(&state.default_sink) else {
-            return pending;
-        };
-        if graph.node(SILENT_SINK).is_none() {
-            return pending;
-        }
-        for &app in apps {
-            let current = &graph.nodes[&app];
-            if state.target_objects.contains_key(&app)
-                || state.targets.contains_key(&app)
-                || current.contains_key("target.object")
-                || current.contains_key("node.target")
-                || prop(current, "node.dont-move") == "true"
-            {
-                continue;
-            }
-            if graph.links.values().any(|link| {
-                number(link, "link.output.node") == Some(app)
-                    && number(link, "link.input.node") == Some(default)
-            }) {
+                let previous = state.restore.get(&app);
                 self.proxy.set_property(
                     app,
                     "target.object",
-                    Some("Spa:String"),
-                    Some(SILENT_SINK),
+                    previous.map(|(kind, _)| kind.as_str()),
+                    previous.map(|(_, value)| value.as_str()),
                 );
-                pending = true;
+                result.pending = true;
             }
         }
-        pending
-    }
-}
-
-fn update_target(targets: &mut HashMap<u32, String>, id: u32, value: Option<&str>) {
-    if let Some(value) = value {
-        targets.insert(id, value.to_owned());
-    } else {
-        targets.remove(&id);
+        for app in state.restore.keys() {
+            if !apps.contains(app) && graph.nodes.contains_key(app) {
+                self.proxy.set_property(*app, RESTORE_TARGET, None, None);
+                result.pending = true;
+            }
+        }
+        if apps.is_empty() || graph.node(SILENT_SINK).is_none() {
+            return result;
+        }
+        let audible: HashSet<_> = graph
+            .linked_nodes()
+            .filter_map(|(app, sink)| {
+                (apps.contains(&app) && graph.external_sink(sink)).then_some(app)
+            })
+            .collect();
+        for app in audible {
+            let Some(stream) = graph.nodes.get(&app) else {
+                continue;
+            };
+            // WirePlumber gives target.object metadata precedence over an
+            // explicit node target, a legacy target.node or the system default.
+            // Leave those lower-priority selections in place for restoration.
+            let previous = state.targets.get(&app);
+            if previous.is_some_and(|(_, target)| target == SILENT_SINK)
+                || prop(stream, "node.dont-move") == "true"
+                || prop(stream, "node.dont-reconnect") == "true"
+            {
+                let name = graph.application(stream, AppProperty::Name);
+                let label = if name.is_empty() {
+                    "this application"
+                } else {
+                    name
+                };
+                result.warning = Some(format!(
+                    "The audio session is keeping {label} connected to its playback output during capture."
+                ));
+                continue;
+            }
+            if let Some((kind, value)) = previous {
+                self.proxy
+                    .set_property(app, RESTORE_TARGET, Some(kind), Some(value));
+            } else if state.restore.contains_key(&app) {
+                self.proxy.set_property(app, RESTORE_TARGET, None, None);
+            }
+            self.proxy
+                .set_property(app, "target.object", Some("Spa:String"), Some(SILENT_SINK));
+            result.pending = true;
+        }
+        result
     }
 }
 
@@ -219,16 +243,48 @@ impl Graph {
         endpoints
     }
 
-    fn capture_active(&self, node: u32) -> bool {
-        self.links
-            .values()
-            .filter(|link| number(link, "link.output.node") == Some(node))
-            .filter_map(|link| number(link, "link.input.node"))
-            .filter_map(|id| self.nodes.get(&id))
-            .any(|props| {
-                prop(props, "media.class") == "Stream/Input/Audio"
-                    && !prop(props, "node.name").starts_with("tributary.")
-            })
+    fn linked_nodes(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.links.values().filter_map(|link| {
+            Some((
+                number(link, "link.output.node")?,
+                number(link, "link.input.node")?,
+            ))
+        })
+    }
+
+    fn external_sink(&self, node: u32) -> bool {
+        self.nodes.get(&node).is_some_and(|props| {
+            prop(props, "media.class").starts_with("Audio/Sink")
+                && !prop(props, "node.name").starts_with("tributary.")
+        })
+    }
+
+    fn captured_nodes(&self) -> HashSet<u32> {
+        // Follow actual connections upstream from recorders and monitor outputs.
+        // Tributary's own meter taps must never activate capture mute by themselves.
+        let mut upstream: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut consumers = Vec::new();
+        for (source, target) in self.linked_nodes() {
+            let Some(props) = self.nodes.get(&target) else {
+                continue;
+            };
+            if prop(props, "node.name").starts_with("tributary.") {
+                upstream.entry(target).or_default().push(source);
+            } else if prop(props, "media.class") == "Stream/Input/Audio"
+                || self.external_sink(target)
+            {
+                consumers.push(source);
+            }
+        }
+        let mut captured = HashSet::new();
+        while let Some(node) = consumers.pop() {
+            if captured.insert(node)
+                && let Some(inputs) = upstream.remove(&node)
+            {
+                consumers.extend(inputs);
+            }
+        }
+        captured
     }
 
     fn node_for_port(&self, port: u32) -> Option<u32> {
@@ -390,6 +446,7 @@ fn attach_meters(
     Ok(())
 }
 
+#[derive(Default)]
 struct Reconciled {
     warning: Option<String>,
     // PipeWire object creation and metadata writes complete asynchronously.
@@ -413,6 +470,7 @@ impl Router {
         let mut jack_plans = HashMap::new();
         let mut active_links = HashSet::new();
         let mut muted_apps = HashSet::new();
+        let captured = graph.captured_nodes();
         for device in config.devices.iter().filter(|device| device.enabled) {
             let count = device.channels.len();
             let sink = sink_name(&device.id);
@@ -521,7 +579,7 @@ impl Router {
                 }
                 requested_meters.insert(key, legacy);
                 if !source.wires.is_empty()
-                    && graph.capture_active(destination)
+                    && captured.contains(&destination)
                     && matches!(
                         source.kind,
                         SourceKind::Application {
@@ -594,8 +652,11 @@ impl Router {
                 patch(graph, route, to, &monitor.wires, &mut active_links);
             }
         }
+        let mut warning = None;
         if let Some(metadata) = metadata {
-            pending |= metadata.redirect(&muted_apps, graph);
+            let redirect = metadata.redirect(&muted_apps, graph);
+            warning = redirect.warning;
+            pending |= redirect.pending;
             if !muted_apps.is_empty() {
                 wanted.insert(
                     SILENT_SINK.into(),
@@ -609,6 +670,10 @@ impl Router {
                     ),
                 );
             }
+        } else if !muted_apps.is_empty() {
+            warning = Some(
+                "Capture mute requires a session manager that supports stream routing.".into(),
+            );
         }
         attach_meters(
             core,
@@ -701,7 +766,6 @@ impl Router {
                 edges.entry(from).or_default().insert(to);
             }
         }
-        let mut warning = None;
         let mut desired: Vec<_> = desired.into_iter().collect();
         desired.sort_unstable();
         for key @ (output, input) in desired {
@@ -743,11 +807,26 @@ fn channel_buffer<'a>(frame: &'a mut tributary_sdk::Peaks, key: &str) -> &'a mut
     frame.get_mut(key).unwrap()
 }
 
-pub fn run(snapshot: Shared<Snapshot>, status: Shared<Status>, peaks: Shared<MeterFrames>) {
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+pub fn run(
+    snapshot: Shared<Snapshot>,
+    status: Shared<Status>,
+    peaks: Shared<MeterFrames>,
+) -> Result<()> {
+    // D-Bus and audio worker threads may receive process-directed signals.
+    // SAFETY: the handler performs only a lock-free atomic store.
+    for signal in [pw::loop_::Signal::TERM, pw::loop_::Signal::INT] {
+        unsafe {
+            signal_hook_registry::register(signal.as_raw(), || {
+                STOPPING.store(true, Ordering::Relaxed)
+            })?
+        };
+    }
     pw::init();
-    loop {
+    while !STOPPING.load(Ordering::Relaxed) {
         let error = match session(snapshot.clone(), status.clone(), peaks.clone()) {
-            Ok(()) => return,
+            Ok(()) => return Ok(()),
             Err(error) => Some(error.to_string()),
         };
         *status.lock().unwrap() = Status {
@@ -757,6 +836,7 @@ pub fn run(snapshot: Shared<Snapshot>, status: Shared<Status>, peaks: Shared<Met
         *peaks.lock().unwrap() = MeterFrames::default();
         thread::sleep(Duration::from_secs(1));
     }
+    Ok(())
 }
 
 fn session(
@@ -831,8 +911,16 @@ fn session(
         })
         .register();
     let quit = mainloop.clone();
+    let shutdown_sync = Rc::new(Cell::new(None));
+    let requested_sync = shutdown_sync.clone();
+    let synced_loop = mainloop.clone();
     let _core_events = core
         .add_listener_local()
+        .done(move |id, seq| {
+            if id == pw::core::PW_ID_CORE && requested_sync.get() == Some(seq) {
+                synced_loop.quit();
+            }
+        })
         .error(move |id, _, result, message| {
             eprintln!("PipeWire {id} ({result}): {message}");
             if id == pw::core::PW_ID_CORE && result == -32 {
@@ -840,27 +928,27 @@ fn session(
             }
         })
         .register();
-    let shutting_down = Rc::new(Cell::new(false));
-    let _terminate = mainloop.loop_().add_signal_local(pw::loop_::Signal::TERM, {
-        let mainloop = mainloop.clone();
-        let shutting_down = shutting_down.clone();
-        let metadata = metadata.clone();
-        let graph = graph.clone();
-        move || {
-            shutting_down.set(true);
-            if let Some((_, metadata)) = metadata.borrow().as_ref() {
-                metadata.redirect(&HashSet::new(), &graph.borrow());
-            }
-            mainloop.quit();
-        }
-    });
     let router = Rc::new(RefCell::new(Router::default()));
     let meter_router = router.clone();
     let rate = Duration::from_millis(200);
     let _timer = mainloop.loop_().add_timer({
         let core = core.clone();
         let cached = RefCell::new(None::<Snapshot>);
+        let mainloop = mainloop.clone();
         move |_| {
+            if STOPPING.load(Ordering::Relaxed) {
+                if shutdown_sync.get().is_none() {
+                    if let Some((_, metadata)) = metadata.borrow().as_ref()
+                        && metadata.redirect(&HashSet::new(), &graph.borrow()).pending
+                        && let Ok(seq) = core.sync(0)
+                    {
+                        shutdown_sync.set(Some(seq));
+                    } else {
+                        mainloop.quit();
+                    }
+                }
+                return;
+            }
             let mut cached = cached.borrow_mut();
             {
                 let Ok(latest) = snapshot.try_lock() else {
@@ -930,7 +1018,7 @@ fn session(
         .into_result()?;
     _timer.update_timer(Some(rate), Some(rate)).into_result()?;
     mainloop.run();
-    if shutting_down.get() {
+    if STOPPING.load(Ordering::Relaxed) {
         Ok(())
     } else {
         Err(anyhow!("PipeWire disconnected. Reconnecting…"))

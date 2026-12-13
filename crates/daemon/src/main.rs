@@ -240,6 +240,5 @@ fn main() -> Result<()> {
     shortcuts::listen(connection.clone(), shortcuts);
     peak_delivery::start(connection, subscriptions, peaks.clone());
     tray::start(snapshot.clone());
-    engine::run(snapshot, status, peaks);
-    Ok(())
+    engine::run(snapshot, status, peaks)
 }

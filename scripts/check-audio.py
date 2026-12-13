@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Tributary through D-Bus and the active PipeWire graph."""
 import json
+from contextlib import contextmanager
 import math
 import os
 import selectors
@@ -110,50 +111,109 @@ def await_graph(description, predicate):
     raise AssertionError(description)
 
 
-def check_capture_mute(stereo):
-    subprocess.run(
-        ["pw-cli", "create-node", "adapter",
-         '{ factory.name=support.null-audio-sink node.name=tributary-test-hardware media.class=Audio/Sink'
-         ' audio.position=[ FL FR ] object.linger=true priority.session=2000 }'],
-        check=True, stdout=subprocess.DEVNULL, timeout=5,
-    )
-    default = await_graph("Test sink did not appear", lambda objects: next(
-        (item["id"] for item in objects if properties(item).get("node.name") == "tributary-test-hardware"), None))
-    subprocess.run(["wpctl", "set-default", str(default)], check=True, timeout=5)
-    call("source", stereo, "app", "name", "Tributary mute probe")
-    with open("/dev/zero", "rb") as audio:
-        playback = subprocess.Popen(
-            ["pw-cat", "--playback", *PCM, "--properties",
-             '{ application.name = "Tributary mute probe" node.name = "tributary-test-playback" }', "-"],
-            stdin=audio,
-        )
+@contextmanager
+def running(command, **kwargs):
+    with subprocess.Popen(command, **kwargs) as process:
         try:
-            def links_to(objects, target):
-                nodes = {properties(item).get("node.name"): item["id"] for item in objects
-                         if item["type"] == "PipeWire:Interface:Node"}
-                stream = nodes.get("tributary-test-playback")
-                destination = nodes.get(target)
-                if stream is None or destination is None:
-                    return False
-                return any(props.get("link.output.node") == stream and props.get("link.input.node") == destination
-                           for item in objects if (props := properties(item)))
-
-            await_graph("Playback did not connect to the test default", lambda objects: links_to(objects, "tributary-test-hardware"))
-            recorder = subprocess.Popen(
-                ["pw-cat", "--record", "--target", f"tributary.{stereo}.source", *PCM, "-"],
-                stdout=subprocess.DEVNULL,
-            )
-            try:
-                await_graph("Playback was not muted during capture", lambda objects:
-                            links_to(objects, "tributary.internal.capture-mute") and not links_to(objects, "tributary-test-hardware"))
-            finally:
-                recorder.terminate()
-                recorder.wait(timeout=5)
-            await_graph("Playback was not restored after capture", lambda objects: links_to(objects, "tributary-test-hardware"))
-            print("Capture mute: redirected default playback during capture and restored it afterward")
+            yield process
         finally:
-            playback.terminate()
-            playback.wait(timeout=5)
+            process.terminate()
+            process.wait(timeout=5)
+
+
+def check_capture_mute(stereo):
+    speakers = "tributary-test-speakers"
+    headphones = "tributary-test-headphones-mute"
+
+    def node(objects, name):
+        return next((item for item in objects if properties(item).get("node.name") == name), None)
+
+    for name in (speakers, headphones):
+        subprocess.run(
+            ["pw-cli", "create-node", "adapter",
+             f"{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink"
+             " device.id=9001 audio.position=[ FL FR ] object.linger=true }"],
+            check=True, stdout=subprocess.DEVNULL, timeout=5,
+        )
+    default = await_graph("Speakers missing", lambda objects: node(objects, speakers))
+    other = await_graph("Headphones missing", lambda objects: node(objects, headphones))
+    subprocess.run(["wpctl", "set-default", str(default["id"])], check=True, timeout=5)
+
+    def expect_signal(label, target, signal, monitor=True):
+        left, right = record_stereo_peak(target, monitor)
+        assert abs(left - signal) < 0.012 and right < 0.001, f"{label}: {(left, right)}"
+        print(f"{label}: L={left:.4f} R={right:.4f}")
+
+    def choose_output(player, sink):
+        subprocess.run(["pw-metadata", "-n", "default", str(player["id"]), "target.object",
+                        str(properties(sink)["object.serial"]), "Spa:Id"], check=True, timeout=5,
+                       stdout=subprocess.DEVNULL)
+
+    route = call("source", stereo, "app", "name", "Tributary mute probe")
+    virtual = f"tributary.{stereo}.source"
+    record = ["pw-cat", "--record", "--target"]
+    nested = call("create", "Nested capture mute")
+    try:
+        call("source", nested, "device", stereo)
+        # Each playback stream starts before the recorder, as with a browser
+        # playing a video when a call starts. Use only private synthetic sinks.
+        for mode in ("default", "explicit", "metadata"):
+            playback = ["pw-cat", "--playback", *PCM, "--properties",
+                        '{ application.name="Tributary mute probe" node.name="tributary-test-player" }']
+            if mode == "explicit":
+                playback += ["--target", headphones]
+            target = speakers if mode == "default" else headphones
+            with tempfile.TemporaryFile() as audio:
+                audio.write(TONE * 70)
+                audio.seek(0)
+                with running([*playback, "-"], stdin=audio):
+                    player = await_graph("Player missing", lambda objects: node(objects, "tributary-test-player"))
+                    if mode == "metadata":
+                        choose_output(player, other)
+                    expect_signal(f"{mode} playback before capture", target, 0.25)
+                    with running([*record, virtual, *PCM, "-"], stdout=subprocess.DEVNULL):
+                        expect_signal(f"{mode} playback during capture", target, 0.)
+                        expect_signal(f"{mode} captured signal", virtual, 0.25, monitor=False)
+                        if mode == "explicit":
+                            call("control", stereo, route, "capture-mute", "false")
+                            expect_signal("Capture mute switched off", target, 0.25)
+                            call("control", stereo, route, "capture-mute", "true")
+                            with running([*record, f"tributary.{nested}.source", *PCM, "-"],
+                                         stdout=subprocess.DEVNULL):
+                                expect_signal("Two active recorders", target, 0.)
+                    expect_signal(f"{mode} playback after capture", target, 0.25)
+                    if mode == "metadata":
+                        expect_signal("Default output after restoring the selected output", speakers, 0.)
+                        with running([*record, virtual, *PCM, "-"], stdout=subprocess.DEVNULL):
+                            expect_signal("Selected output before changing target during capture", headphones, 0.)
+                            choose_output(player, default)
+                            expect_signal("New output during capture", speakers, 0.)
+                        expect_signal("Newly selected output after capture", speakers, 0.25)
+                    if mode == "default":
+                        with running([*record, f"tributary.{nested}.source", *PCM, "-"],
+                                     stdout=subprocess.DEVNULL):
+                            expect_signal("Only the nested device in use", speakers, 0.)
+                        monitor = call("monitor", stereo, headphones)
+                        expect_signal("Live monitor without recorder", headphones, 0.25)
+                        expect_signal("Direct speakers with monitor only", speakers, 0.)
+                        call("control", stereo, monitor, "disable")
+                        expect_signal("Direct speakers after disabling monitor", speakers, 0.25)
+        # Some clients deliberately prohibit session-manager moves. Preserve
+        # that policy and expose the limitation in the same status the GUI uses.
+        locked = ['pw-cat', '--playback', '--target', headphones, *PCM, '--properties',
+                  '{ application.name="Tributary mute probe" node.dont-move=true }', '-']
+        with tempfile.TemporaryFile() as audio:
+            audio.write(TONE * 20)
+            audio.seek(0)
+            with running([*record, virtual, *PCM, "-"], stdout=subprocess.DEVNULL):
+                with running(locked, stdin=audio):
+                    expect_signal("Locked playback remains connected", headphones, 0.25)
+                    expect_signal("Locked playback still captured", virtual, 0.25, monitor=False)
+                    error = json.loads(call("status")).get("error") or ""
+                    assert "playback output during capture" in error, error
+    finally:
+        call("delete", nested)
+
 
 def record_stereo_peak(target, monitor=False):
     args = ["pw-cat", "--record", "--target", target, *PCM]

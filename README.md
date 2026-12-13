@@ -2,6 +2,8 @@
 
 Tributary creates persistent virtual microphones and playback devices on Linux. Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Add headphones or speakers as a **Monitor** to hear the virtual device’s output.
 
+**Mute when capturing** silences an application's direct playback while a recorder or connected monitor uses the virtual device, including through a nested device. The virtual microphone and its monitors continue receiving audio. When the last consumer disconnects, WirePlumber restores the application's selected output or follows the system default. Tributary reports when a locked stream or manually wired connection keeps direct playback audible.
+
 Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. The cable icon in a source or monitor header opens **Channel Mapping** at any window width. The adjacent trash icon removes that source or monitor.
 
 Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag.

@@ -5936,6 +5936,7 @@ dependencies = [
  "pkg-config",
  "serde",
  "serde_json",
+ "signal-hook-registry",
  "tributary-sdk",
  "xkbcommon",
  "zbus",
