@@ -53,6 +53,10 @@ Over two seconds on a 256-frame graph, a persistent SDK fast-meter reader measur
 
 Application capture tests recorded a peak of 0.2500 in the virtual input and 0.0000 on the direct speaker route while capture mute was active. The earlier consumer-activated policy restored the selected output to 0.2500 after the last consumer disconnected. The current switch keeps direct playback muted for the lifetime of the wired source, including when all monitors and recorders are off. The suite covers explicit output targets, nested devices, monitor-only capture and simultaneous recorders. Locked playback can remain audible and surfaces a route warning. The running editor also passed gain-reset checks for Pass-Thru, hardware sources and monitors.
 
+### Direct playback and S/PDIF monitoring
+
+With S/PDIF as both the system output and the monitor, the editor was exercised through all four combinations of **Mute direct playback** and the monitor switch. The test used a 0.18 left / 0.09 right peak signal. With direct playback muted and the monitor off, S/PDIF measured silence while the virtual output delivered 0.18 / 0.09. Enabling the monitor delivered that same signal to S/PDIF. With both paths audible, their aligned copies summed to 0.36 / 0.18 in this fixture. Disabling the monitor returned the physical output to a single copy. No application was recording the virtual device during these checks. [Running editor with local playback muted](../screenshots/direct-playback-muted.png)
+
 ## December 13 follow-up
 
 | Area | Change | Acceptance check |
