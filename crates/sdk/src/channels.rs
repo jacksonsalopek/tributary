@@ -96,6 +96,17 @@ mod channel_tests {
                 .channels,
             6
         );
+        let status = Status {
+            endpoints: vec![app(8, AppProperty::Binary)],
+            ..Default::default()
+        };
+        assert_eq!(
+            status
+                .application_endpoint(AppProperty::Name, "Player")
+                .unwrap()
+                .channels,
+            8
+        );
         assert!(
             status
                 .application_endpoint(AppProperty::Name, "player")
