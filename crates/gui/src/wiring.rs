@@ -501,7 +501,7 @@ impl Editor {
         }
     }
 
-    pub fn render(&self, view: &View, cx: &Context<View>) -> gpui::Div {
+    pub fn render(&self, view: &View, window: &gpui::Window, cx: &Context<View>) -> gpui::Div {
         let Some(snapshot) = &view.snapshot else {
             return column().child(subdued("Route unavailable"));
         };
@@ -539,6 +539,7 @@ impl Editor {
                 },
             );
             let names = if left { &route.inputs } else { &route.outputs };
+            let (labels, label_width) = super::channel_labels(names, 0, window);
             let title = if left == self.monitor {
                 device.name.clone()
             } else {
@@ -570,8 +571,7 @@ impl Editor {
                         .py_1()
                         .max_h(px(232.))
                         .overflow_y_scroll()
-                        .children(names.iter().enumerate().map(|(index, name)| {
-                            let label = super::channel_label(index, name);
+                        .children(labels.into_iter().enumerate().map(|(index, label)| {
                             let index = index as u8;
                             let socket = match (self.monitor, left) {
                                 (false, true) => Socket::Source(route.id.clone(), index),
@@ -586,15 +586,14 @@ impl Editor {
                                 .when(!left, |r| r.flex_row_reverse().pl_1().pr_3())
                                 .child(super::channel_readout(
                                     div()
-                                        .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_color(rgb(palette().muted))
-                                        .when(left, |label| label.text_right())
                                         .child(label),
+                                    label_width,
                                     levels,
                                     usize::from(index),
-                                    !left,
+                                    !left && self.monitor,
                                 ))
                                 .child(jack)
                         })),
