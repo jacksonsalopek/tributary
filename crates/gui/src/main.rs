@@ -4,6 +4,7 @@ mod portal;
 mod service;
 mod shortcuts;
 mod theme;
+mod volume;
 mod wiring;
 use theme::palette;
 
@@ -125,6 +126,7 @@ struct View {
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     cable_drag: Option<wiring::CableDrag>,
+    volume_drag: Option<volume::Drag>,
     narrow_editor: bool,
     shortcut_setup_pending: bool,
     focus: gpui::FocusHandle,
@@ -140,6 +142,12 @@ impl View {
                 &view.focus
             };
             window.focus(anchor);
+        })
+        .detach();
+        cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() && view.cancel_volume() {
+                cx.notify();
+            }
         })
         .detach();
         let (sender, receiver) = async_channel::bounded(1);
@@ -177,6 +185,7 @@ impl View {
             dialog: None,
             notice: None,
             cable_drag: None,
+            volume_drag: None,
             narrow_editor: false,
             shortcut_setup_pending: false,
             focus: cx.focus_handle(),
@@ -194,6 +203,13 @@ impl View {
                     .is_some_and(|old| old.revision >= snapshot.revision)
                 {
                     return false;
+                }
+                if self
+                    .volume_drag
+                    .as_ref()
+                    .is_some_and(|drag| !drag.still_current(&snapshot.config))
+                {
+                    self.volume_drag = None;
                 }
                 self.snapshot = Some(snapshot);
                 self.fix_selection();
@@ -222,6 +238,7 @@ impl View {
                     || !self.levels.is_empty();
                 self.status = Status::default();
                 self.levels.clear();
+                self.volume_drag = None;
                 self.client = None;
                 changed
             }
@@ -907,9 +924,15 @@ impl gpui::Render for View {
             .text_color(rgb(palette().text))
             .text_sm()
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(Self::move_volume))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_volume))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_volume))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "tab" => {
+                        if view.cancel_volume() {
+                            cx.notify();
+                        }
                         let backwards = event.keystroke.modifiers.shift;
                         if backwards {
                             window.focus_prev();
@@ -926,6 +949,10 @@ impl gpui::Render for View {
                                 window.focus_next();
                             }
                         }
+                        cx.stop_propagation();
+                    }
+                    "escape" if view.cancel_volume() => {
+                        cx.notify();
                         cx.stop_propagation();
                     }
                     "escape" if view.cable_drag.take().is_some() => {
@@ -981,7 +1008,7 @@ impl gpui::Render for View {
 impl View {
     fn show_workspace_hints(&self) -> bool {
         // GPUI can keep an already-visible tooltip over an occluding element.
-        self.dialog.is_none() && self.cable_drag.is_none()
+        self.dialog.is_none() && self.cable_drag.is_none() && self.volume_drag.is_none()
     }
 
     fn connection_status(&self) -> gpui::Div {
@@ -1611,7 +1638,6 @@ impl View {
                     .py_1()
                     .border_t_1()
                     .border_color(rgb(palette().control))
-                    .child(div().flex_1())
                     .child(icon_button(
                         "wires",
                         icons::WIRING,
@@ -1701,52 +1727,10 @@ impl View {
     }
 
     fn route_controls(&self, device: &Device, route: &Route, cx: &Context<Self>) -> gpui::Div {
-        let id = (device.id.clone(), route.id.clone());
-        let mute = id.clone();
-        let gain = id;
-        let volume = format!("{}", (route.controls.gain * 100.).round());
+        let mute = (device.id.clone(), route.id.clone());
         let muted = route.controls.mute;
-        let gain_label = format!("{volume}%");
         row()
             .gap_1()
-            .child(
-                controls::action("volume", cx, move |view, window, cx| {
-                    let id = gain.clone();
-                    view.text_dialog(
-                        "Volume (0–400%)",
-                        &volume,
-                        move |view, value| match value.parse::<f32>() {
-                            Ok(value) if (0.0..=400.0).contains(&value) => view.edit_route(
-                                &id.0,
-                                &id.1,
-                                |controls, _| controls.gain = value / 100.,
-                                None,
-                            ),
-                            _ => {
-                                view.notice("Enter a volume from 0 to 400", None);
-                                false
-                            }
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                .h(px(30.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_1()
-                .rounded_md()
-                .bg(rgb(palette().control))
-                .hover(|s| s.bg(rgb(palette().hover)))
-                .text_xs()
-                .child(glyph(icons::GAIN).text_color(rgb(palette().muted)))
-                .child(gain_label)
-                .when(
-                    self.show_workspace_hints() && !cx.has_active_drag(),
-                    |gain| gain.tooltip(hint(format!("Adjust {} volume", route.name))),
-                ),
-            )
             .child(
                 icon_button(
                     "mute",
@@ -1769,6 +1753,7 @@ impl View {
                         .text_color(rgb(palette().accent_text))
                 }),
             )
+            .child(self.volume_slider(&device.id, route, cx))
     }
 
     fn submit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
