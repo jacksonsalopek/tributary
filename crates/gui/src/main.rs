@@ -1562,7 +1562,7 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let key = metering::route_key(&device.id, &route.id);
-        let monitor = route.monitor;
+        let monitor = route.monitor.is_some();
         let controls = self.route_controls(device, &route, cx);
         let labels = if monitor {
             &route.outputs
@@ -1602,19 +1602,12 @@ impl View {
                 }))
         };
         let capture = (device.id.clone(), route.id.clone());
-        let waiting = device.enabled
-            && route.controls.enabled
-            && route.dynamic
-            && !route.wires.is_empty()
-            && !self.status.live_routes.contains(&key);
         patch_node()
             .id(gpui::SharedString::from(route.id.clone()))
             .child(self.route_header(device, &route, cx))
-            .when(waiting, |card| {
+            .when(route.source_waiting, |card| {
                 card.child(
-                    subdued(if monitor {
-                        "Waiting for output device"
-                    } else if route.capture_mute.is_some() {
+                    subdued(if route.capture_mute.is_some() {
                         "Waiting for application audio"
                     } else {
                         "Waiting for input device"
@@ -1678,26 +1671,33 @@ impl View {
         let delete_id = (device.id.clone(), route.id.clone());
         let edit_id = (device.id.clone(), route.id.clone());
         let enabled = route.controls.enabled;
-        let monitor = route.monitor;
+        let monitor = route.monitor.is_some();
         let wire_count = route.wires.len();
         row()
             .h(px(42.))
             .px_3()
             .border_b_1()
             .border_color(rgb(palette().control))
-            .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
-                palette().accent
-            } else {
-                palette().muted
-            })))
             .child(
-                heading(route.name.clone())
+                row()
                     .id("route-name")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .child(
+                        glyph(route.icon)
+                            .size(px(20.))
+                            .text_color(rgb(match route.monitor {
+                                Some(state) => state.color(),
+                                None if enabled => palette().accent,
+                                None => palette().muted,
+                            })),
+                    )
+                    .child(heading(route.name.clone()).min_w_0().truncate())
                     .when(self.show_workspace_hints(), |name| {
-                        name.tooltip(hint(route.name.clone()))
+                        name.tooltip(controls::tooltip(
+                            route.name.clone(),
+                            route.monitor.map(MonitorConnection::description),
+                        ))
                     }),
             )
             .child(
@@ -2117,6 +2117,52 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MonitorConnection {
+    Connected,
+    WaitingForDevice,
+    Connecting,
+    Unwired,
+    Disabled,
+    DeviceDisabled,
+    ServiceUnavailable,
+}
+
+impl MonitorConnection {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Connected => icons::OUTPUT,
+            Self::Disabled | Self::DeviceDisabled => icons::OUTPUT_OFF,
+            Self::Unwired => icons::WIRING,
+            Self::WaitingForDevice | Self::Connecting | Self::ServiceUnavailable => {
+                icons::UNPLUGGED
+            }
+        }
+    }
+
+    fn color(self) -> u32 {
+        match self {
+            Self::Connected => palette().accent,
+            Self::Disabled | Self::DeviceDisabled | Self::Unwired => palette().muted,
+            Self::WaitingForDevice | Self::Connecting | Self::ServiceUnavailable => {
+                palette().meter_warning
+            }
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Connected => "Output connected",
+            Self::WaitingForDevice => "Waiting for output device",
+            Self::Connecting => "Output available · waiting for channel connection",
+            Self::Unwired => "Output available · no channels routed to this monitor",
+            Self::Disabled => "Monitor off",
+            Self::DeviceDisabled => "Virtual device off",
+            Self::ServiceUnavailable => "Audio service unavailable",
+        }
+    }
+}
+
 struct Route {
     id: String,
     icon: &'static str,
@@ -2125,8 +2171,8 @@ struct Route {
     wires: Vec<Wire>,
     inputs: Vec<String>,
     outputs: Vec<String>,
-    monitor: bool,
-    dynamic: bool,
+    monitor: Option<MonitorConnection>,
+    source_waiting: bool,
     capture_mute: Option<bool>,
 }
 
@@ -2176,14 +2222,38 @@ impl Route {
             wires: source.wires.clone(),
             inputs,
             outputs: device.channels.clone(),
-            monitor: false,
-            dynamic: source.controls.enabled && !matches!(source.kind, SourceKind::PassThru),
+            monitor: None,
+            source_waiting: device.enabled
+                && source.controls.enabled
+                && !matches!(source.kind, SourceKind::PassThru)
+                && !source.wires.is_empty()
+                && !status
+                    .live_routes
+                    .contains(&metering::route_key(&device.id, &source.id)),
             capture_mute,
         }
     }
 
     fn monitor(monitor: &Monitor, device: &Device, status: &Status) -> Self {
         let endpoint = status.endpoint(EndpointKind::Output, &monitor.node);
+        let connection = if !monitor.controls.enabled {
+            MonitorConnection::Disabled
+        } else if !device.enabled {
+            MonitorConnection::DeviceDisabled
+        } else if !status.connected {
+            MonitorConnection::ServiceUnavailable
+        } else if endpoint.is_none() {
+            MonitorConnection::WaitingForDevice
+        } else if monitor.wires.is_empty() {
+            MonitorConnection::Unwired
+        } else if status
+            .live_routes
+            .contains(&metering::route_key(&device.id, &monitor.id))
+        {
+            MonitorConnection::Connected
+        } else {
+            MonitorConnection::Connecting
+        };
         let wired = monitor
             .wires
             .iter()
@@ -2192,15 +2262,80 @@ impl Route {
             .unwrap_or(0);
         Self {
             id: monitor.id.clone(),
-            icon: icons::OUTPUT,
+            icon: connection.icon(),
             name: monitor.name.clone(),
             controls: monitor.controls.clone(),
             wires: monitor.wires.clone(),
             inputs: device.channels.clone(),
             outputs: endpoint_labels(endpoint, wired),
-            monitor: true,
-            dynamic: monitor.controls.enabled,
+            monitor: Some(connection),
+            source_waiting: false,
             capture_mute: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_connection_follows_routing_and_hardware_independently_of_signal() {
+        let mut device = Device::new("Mix", 2);
+        let mut monitor = Monitor::new("Headphones", "usb", 2, 2);
+        let mut status = Status::default();
+        let state = |device: &Device, monitor: &Monitor, status: &Status| {
+            Route::monitor(monitor, device, status).monitor.unwrap()
+        };
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::ServiceUnavailable
+        );
+        status.connected = true;
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::WaitingForDevice
+        );
+        status.endpoints.push(
+            serde_json::from_value(serde_json::json!({
+                "node": monitor.node,
+                "name": monitor.name,
+                "kind": "output",
+                "channels": 2
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::Connecting
+        );
+        status
+            .live_routes
+            .insert(metering::route_key(&device.id, &monitor.id));
+        monitor.controls.mute = true;
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::Connected
+        );
+        monitor.wires.clear();
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::Unwired
+        );
+        status.endpoints.clear();
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::WaitingForDevice
+        );
+        device.enabled = false;
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::DeviceDisabled
+        );
+        monitor.controls.enabled = false;
+        assert_eq!(
+            state(&device, &monitor, &status),
+            MonitorConnection::Disabled
+        );
     }
 }

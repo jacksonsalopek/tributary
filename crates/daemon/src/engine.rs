@@ -383,7 +383,7 @@ fn patch<'a>(
 }
 
 /// Request all mapped links and report whether PipeWire has connected any of them.
-fn patch_source(
+fn request_links(
     links: impl Iterator<Item = Connection>,
     desired: &mut HashSet<Connection>,
     existing: &HashSet<Connection>,
@@ -594,14 +594,14 @@ impl Router {
                     }
                 }
                 requested_meters.insert(key, legacy);
-                let device_connected = patch_source(
+                let device_connected = request_links(
                     patch(graph, route, destination, &identity(count)),
                     &mut desired,
                     &existing,
                 );
                 let mut connected = false;
                 for input in inputs {
-                    let source_connected = patch_source(
+                    let source_connected = request_links(
                         patch(graph, input, route, &source.wires),
                         &mut desired,
                         &existing,
@@ -648,8 +648,19 @@ impl Router {
                 if prop(props, "media.class") != "Audio/Sink" || !props.contains_key("device.id") {
                     continue;
                 }
-                self.live_routes
-                    .insert(format!("{}/{}", device.id, monitor.id));
+                let mix_connected = request_links(
+                    patch(graph, from, route, &identity(count)),
+                    &mut desired,
+                    &existing,
+                );
+                let output_connected = request_links(
+                    patch(graph, route, to, &monitor.wires),
+                    &mut active_links,
+                    &existing,
+                );
+                if mix_connected && output_connected {
+                    self.live_routes.insert(key.clone());
+                }
                 let width = graph.ports(to, "in").len().min(64);
                 if width == count && monitor.wires == identity(count) {
                     requested_meters.get_mut(&key).unwrap().vu_gain = Some(1.);
@@ -665,8 +676,6 @@ impl Router {
                         },
                     );
                 }
-                desired.extend(patch(graph, from, route, &identity(count)));
-                active_links.extend(patch(graph, route, to, &monitor.wires));
             }
         }
         let mut warning = None;
@@ -1085,13 +1094,13 @@ mod tests {
         let mut desired = HashSet::new();
         // The app still has an obsolete or manually patched channel. Its new
         // mapping must actually connect before its normal output is silenced.
-        assert!(!patch_source(
+        assert!(!request_links(
             [(11, 21)].into_iter(),
             &mut desired,
             &existing
         ));
-        assert!(!patch_source(std::iter::empty(), &mut desired, &existing));
-        assert!(patch_source(
+        assert!(!request_links(std::iter::empty(), &mut desired, &existing));
+        assert!(request_links(
             [(30, 21), (31, 20)].into_iter(),
             &mut desired,
             &existing

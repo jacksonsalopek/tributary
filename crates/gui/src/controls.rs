@@ -25,6 +25,8 @@ pub mod icons {
     pub const APP: &str = "app.svg";
     pub const INPUT: &str = "input.svg";
     pub const OUTPUT: &str = "output.svg";
+    pub const OUTPUT_OFF: &str = "output-off.svg";
+    pub const UNPLUGGED: &str = "unplugged.svg";
     pub const PASS_THRU: &str = "pass-thru.svg";
     pub const ADD: &str = "add.svg";
     pub const BACK: &str = "back.svg";
