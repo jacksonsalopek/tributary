@@ -208,6 +208,20 @@ impl Layout {
                     }
                     curves.push((from, to, curve));
                 }
+                let curves = Rc::new(curves);
+                let hovered = if interactive
+                    && drag.is_none()
+                    && surface.is_hovered(window)
+                    && !ports_ref.values().any(|port| port.is_hovered(window))
+                {
+                    cable_at(&curves, window.mouse_position())
+                } else {
+                    None
+                };
+                if let Some(index) = hovered {
+                    curves[index].2.paint(window, true);
+                    window.set_cursor_style(CursorStyle::OpenHand, &surface);
+                }
                 // Seat each cable in the jack. A connected jack has a solid contact,
                 // while an available one retains its hollow center.
                 for center in plugged {
@@ -237,6 +251,9 @@ impl Layout {
                 if !interactive {
                     return;
                 }
+                let hover_curves = curves.clone();
+                let hover_surface = surface.clone();
+                let hover_ports = ports.clone();
                 let start_ports = ports.clone();
                 let start_entity = entity.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -251,16 +268,10 @@ impl Layout {
                     let (anchor, previous) = if let Some((socket, _)) = hit {
                         (socket.clone(), None)
                     } else {
-                        let Some((_, from, to, curve)) = curves
-                            .iter()
-                            .filter_map(|(from, to, curve)| {
-                                let distance = curve.distance_squared(e.position);
-                                (distance < 36.).then_some((distance, from, to, curve))
-                            })
-                            .min_by(|a, b| a.0.total_cmp(&b.0))
-                        else {
+                        let Some(index) = cable_at(&curves, e.position) else {
                             return;
                         };
+                        let (from, to, curve) = &curves[index];
                         let anchor = if (curve.from - e.position).magnitude()
                             < (curve.to - e.position).magnitude()
                         {
@@ -292,12 +303,25 @@ impl Layout {
                 });
 
                 let moving_entity = entity.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if !phase.capture() {
                         return;
                     }
                     let _ = moving_entity.update(cx, |view, cx| {
                         let Some(drag) = view.cable_drag.as_mut() else {
+                            let next = if hover_surface.is_hovered(window)
+                                && !hover_ports
+                                    .borrow()
+                                    .values()
+                                    .any(|port| port.is_hovered(window))
+                            {
+                                cable_at(&hover_curves, e.position)
+                            } else {
+                                None
+                            };
+                            if hovered != next {
+                                cx.notify();
+                            }
                             return;
                         };
                         if !e.dragging() {
@@ -440,6 +464,27 @@ struct Curve {
     a: Point<Pixels>,
     b: Point<Pixels>,
     to: Point<Pixels>,
+}
+
+fn cable_at(curves: &[(Socket, Socket, Curve)], pointer: Point<Pixels>) -> Option<usize> {
+    curves
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, _, curve))| {
+            // Both Bézier control points lie inside the endpoint rectangle.
+            let radius = px(6.);
+            if pointer.x < curve.from.x.min(curve.to.x) - radius
+                || pointer.x > curve.from.x.max(curve.to.x) + radius
+                || pointer.y < curve.from.y.min(curve.to.y) - radius
+                || pointer.y > curve.from.y.max(curve.to.y) + radius
+            {
+                return None;
+            }
+            let distance = curve.distance_squared(pointer);
+            (distance < 36.).then_some((index, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
 }
 
 impl Curve {
