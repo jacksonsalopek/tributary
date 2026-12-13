@@ -6,7 +6,7 @@ Tributary creates persistent virtual microphones and playback devices on Linux. 
 
 Drag from an **Output** port to an **Input** port to connect channels. To move one end of an existing cable, grab the line near that end and drop it on another jack. Drop it on **Drop to disconnect** to remove it, or press Escape to cancel the drag. The cable icon in a source or monitor header opens **Channel Mapping** at any window width. The adjacent trash icon removes that source or monitor.
 
-Use the sidebar button or **Ctrl+B** to give the routing editor more room. Drag the sidebar’s right edge to resize it. With the edge focused, use the arrow keys for smaller adjustments. The editor remembers your layout the next time you open it. [Collapsed sidebar](docs/screenshots/sidebar-collapsed.png)
+Use the button in the lower-left corner or press **Ctrl+B** to hide or show the sidebar. Drag the sidebar’s right edge to resize it. With the edge focused, use the arrow keys for smaller adjustments. The editor remembers your layout the next time you open it. [Collapsed sidebar](docs/screenshots/sidebar-collapsed.png)
 
 Application sources show their installed desktop icons when available. In a monitor header, an accented speaker means the output is connected, even during silence. An amber broken plug signals an unavailable output or a pending connection. Hover over the icon or name for details. [Disconnected monitor](docs/screenshots/monitor-disconnected.png)
 

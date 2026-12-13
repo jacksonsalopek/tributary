@@ -125,7 +125,9 @@ impl View {
         narrow: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let (icon, label) = if visible {
+        let (icon, label) = if narrow && visible {
+            ("sidebar-close.svg", "Show routing editor (Ctrl+B)")
+        } else if visible {
             ("sidebar-close.svg", "Hide device sidebar (Ctrl+B)")
         } else if narrow {
             (controls::icons::BACK, "Back to devices (Ctrl+B)")
@@ -140,6 +142,10 @@ impl View {
             cx,
             |view, window, _| view.toggle_sidebar(window),
         )
+        .size(px(32.))
+        .bg(rgb(palette().card))
+        .border_color(rgb(palette().border))
+        .when(!visible, |button| button.shadow_sm())
     }
 
     pub(super) fn sidebar_divider(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {

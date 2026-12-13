@@ -874,6 +874,11 @@ impl gpui::Render for View {
         if narrow {
             self.sidebar.cancel_resize();
         }
+        let sidebar_open = if narrow {
+            !self.narrow_editor
+        } else {
+            !self.sidebar.collapsed
+        };
         let sidebar_width = self.sidebar.visible_width(width);
         let editor_width = if narrow { width } else { width - sidebar_width };
         let stacked = editor_width < px(840.);
@@ -892,19 +897,23 @@ impl gpui::Render for View {
             .size_full()
             .gap_0()
             .items_start()
-            .when(
-                if narrow {
-                    !self.narrow_editor
-                } else {
-                    !self.sidebar.collapsed
-                },
-                |body| body.child(self.sidebar(narrow, sidebar_width, !client_decorations, cx)),
-            )
+            .when(sidebar_open, |body| {
+                body.child(self.sidebar(narrow, sidebar_width, !client_decorations, cx))
+            })
             .when(!narrow || self.narrow_editor, |body| {
                 body.child(self.workspace(narrow, stacked, window, cx))
             })
             .when(!narrow && !self.sidebar.collapsed && !dialog_open, |body| {
                 body.child(self.sidebar_divider(sidebar_width, cx))
+            })
+            .when(!sidebar_open && !dialog_open, |body| {
+                body.child(gpui::deferred(
+                    self.sidebar_toggle(false, narrow, cx)
+                        .absolute()
+                        .bottom_3()
+                        .left_3()
+                        .occlude(),
+                ))
             });
         column()
             .gap_0()
@@ -987,7 +996,7 @@ impl gpui::Render for View {
                         .bottom_4()
                         .right_4()
                         .w(px(300.))
-                        .max_w(gpui::relative(0.9))
+                        .max_w((width - px(76.)).max(px(0.)))
                         .rounded_lg()
                         .shadow_md()
                         .border_1()
@@ -1013,17 +1022,18 @@ impl View {
             && !self.sidebar.resizing()
     }
 
-    fn connection_status(&self) -> gpui::Div {
-        let (status, color) = if self.snapshot.is_none() {
-            ("Waiting for service", palette().muted)
+    fn connection_status(&self, concise: bool) -> gpui::Stateful<gpui::Div> {
+        let (status, short, color) = if self.snapshot.is_none() {
+            ("Waiting for service", "Waiting", palette().muted)
         } else if let Some(error) = &self.status.error {
-            (error.as_str(), palette().muted)
+            (error.as_str(), "Audio error", palette().muted)
         } else if self.status.connected {
-            ("PipeWire connected", palette().accent)
+            ("PipeWire connected", "Connected", palette().accent)
         } else {
-            ("Connecting to PipeWire…", palette().muted)
+            ("Connecting to PipeWire…", "Connecting…", palette().muted)
         };
         row()
+            .id("connection-status")
             .gap(px(7.))
             .child(
                 div()
@@ -1032,7 +1042,15 @@ impl View {
                     .flex_shrink_0()
                     .bg(rgb(color)),
             )
-            .child(subdued(status.to_owned()).text_xs())
+            .child(
+                subdued(if concise { short } else { status }.to_owned())
+                    .text_xs()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(self.show_workspace_hints(), |row| {
+                row.tooltip(hint(status.to_owned()))
+            })
     }
 
     fn sidebar(
@@ -1137,8 +1155,7 @@ impl View {
                                 .size(px(25.))
                                 .text_color(rgb(palette().accent_text)),
                         )
-                        .child(heading("Tributary").flex_1().text_lg())
-                        .child(self.sidebar_toggle(true, narrow, cx)),
+                        .child(heading("Tributary").text_lg()),
                 )
             })
             .child(
@@ -1155,9 +1172,6 @@ impl View {
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM),
                     )
-                    .when(!show_brand, |bar| {
-                        bar.child(self.sidebar_toggle(true, narrow, cx))
-                    })
                     .when(self.snapshot.is_some(), |bar| {
                         bar.child(icon_button(
                             "add-device",
@@ -1201,7 +1215,12 @@ impl View {
                     .border_t_1()
                     .border_color(rgb(palette().border))
                     .flex_shrink_0()
-                    .child(self.connection_status().flex_1())
+                    .child(self.sidebar_toggle(true, narrow, cx))
+                    .child(
+                        self.connection_status(!narrow && width < px(240.))
+                            .ml_2()
+                            .flex_1(),
+                    )
                     .child(icon_button(
                         "shortcuts",
                         icons::KEYBOARD,
@@ -1251,14 +1270,18 @@ impl View {
             })
             .when(selected.is_none(), |editor| {
                 editor
-                    .when(narrow || self.sidebar.collapsed, |editor| editor.child(row().justify_between().px_3().py_2()
-                        .child(self.sidebar_toggle(false, narrow, cx)).child(self.connection_status())))
+                    .when(narrow || self.sidebar.collapsed, |editor| editor.child(row().justify_end().px_3().py_2()
+                        .child(self.connection_status(false))))
                     .when(self.snapshot.is_some(), |editor| editor.child(
                         column().p_5().gap_2().items_start()
                             .child(heading("Create a virtual device").text_xl())
                             .child(subdued("Combine applications and input devices into a device other apps can use."))
                             .child(button("create-device", "Create device", cx, |view, window, cx| view.name_dialog(None, window, cx)).mt_2())
                     ))
+            })
+            // Leave room to scroll the final control above the floating sidebar button.
+            .when(narrow || self.sidebar.collapsed, |editor| {
+                editor.child(div().h(px(56.)).flex_shrink_0())
             })
     }
 
@@ -1275,9 +1298,6 @@ impl View {
             .child(
                 row()
                     .gap_2()
-                    .when(narrow || self.sidebar.collapsed, |header| {
-                        header.child(self.sidebar_toggle(false, narrow, cx))
-                    })
                     .child(
                         heading(device.name.clone())
                             .flex_1()
@@ -1317,15 +1337,13 @@ impl View {
             .child(
                 row()
                     .gap_3()
-                    .when(narrow || self.sidebar.collapsed, |meta| {
-                        meta.pl(px(38.)).flex_wrap()
-                    })
+                    .when(narrow, |meta| meta.flex_wrap())
                     .child(
                         subdued(format!("{} output channels", device.channels.len()))
                             .text_xs()
                             .flex_shrink_0(),
                     )
-                    .when(narrow, |meta| meta.child(self.connection_status())),
+                    .when(narrow, |meta| meta.child(self.connection_status(false))),
             )
     }
 
