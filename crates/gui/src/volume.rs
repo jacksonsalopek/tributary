@@ -6,7 +6,7 @@ use gpui::{
     fill, point, prelude::*, px, rgb, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
-use tributary_sdk::model::Config;
+use tributary_sdk::model::{Config, Device};
 
 const MAX_GAIN: f32 = 4.;
 const UNITY_POSITION: f32 = 2. / 3.;
@@ -196,8 +196,10 @@ impl View {
         }
     }
 
-    pub(super) fn volume_slider(&self, device: &str, route: &Route, cx: &Context<Self>) -> Div {
-        let device = device.to_owned();
+    pub(super) fn volume_slider(&self, device: &Device, route: &Route, cx: &Context<Self>) -> Div {
+        let colors = palette()
+            .gain_colors(route.controls.mute || !device.enabled || !route.controls.enabled);
+        let device = device.id.clone();
         let route_id = route.id.clone();
         let saved = route.controls.gain;
         let active = self
@@ -217,14 +219,14 @@ impl View {
                     point(track.left, center - px(2.)),
                     size(track.width, px(4.)),
                 );
-                window.paint_quad(fill(rail, rgb(palette().border)).corner_radii(px(2.)));
+                window.paint_quad(fill(rail, rgb(colors.rail)).corner_radii(px(2.)));
                 let x = track.x(value);
                 let filled = Bounds::new(rail.origin, size(x - track.left, rail.size.height));
-                window.paint_quad(fill(filled, rgb(palette().accent)).corner_radii(px(2.)));
+                window.paint_quad(fill(filled, rgb(colors.fill)).corner_radii(px(2.)));
                 let unity = Bounds::new(point(track.x(1.), center - px(4.)), size(px(1.), px(8.)));
-                window.paint_quad(fill(unity, rgb(palette().muted)));
+                window.paint_quad(fill(unity, rgb(colors.detail)));
                 let thumb = Bounds::centered_at(point(x, center), size(px(THUMB), px(THUMB)));
-                window.paint_quad(fill(thumb, rgb(palette().text)).corner_radii(px(THUMB / 2.)));
+                window.paint_quad(fill(thumb, rgb(colors.thumb)).corner_radii(px(THUMB / 2.)));
             },
         )
         .size_full();
@@ -246,8 +248,8 @@ impl View {
                     .cursor_pointer()
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus(|s| s.border_color(rgb(palette().accent)))
-                    .hover(|s| s.bg(rgb(palette().hover)))
+                    .focus(move |s| s.border_color(rgb(colors.focus)))
+                    .hover(move |s| s.bg(rgb(colors.hover)))
                     .when(self.show_workspace_hints(), |d| {
                         d.tooltip(hint(format!(
                             "{} volume · Double-click to reset to 100%",
@@ -329,7 +331,7 @@ impl View {
                     .w(px(36.))
                     .text_right()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(colors.detail))
                     .child(format!("{:.0}%", value * 100.)),
             )
     }
