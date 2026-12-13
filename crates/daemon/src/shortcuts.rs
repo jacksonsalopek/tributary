@@ -7,7 +7,7 @@ use std::{
 };
 use tributary_sdk::{
     Client, Snapshot, new_id,
-    shortcuts::{ShortcutAction, ShortcutBackend, ShortcutSettings, actions},
+    shortcuts::{ShortcutAction, ShortcutBackend, ShortcutSettings, actions, suggested_chords},
 };
 use zbus::{
     Connection, Proxy,
@@ -60,7 +60,7 @@ impl Shortcuts {
             }
             // A restarted portal no longer knows the old session. Rebind below.
         }
-        self.bind(conn, &portal, bindings).await
+        self.bind(conn, &portal, bindings, true).await
     }
 
     async fn bind(
@@ -68,17 +68,31 @@ impl Shortcuts {
         conn: &Connection,
         portal: &Proxy<'_>,
         bindings: Vec<(String, String)>,
+        suggest: bool,
     ) -> Result<()> {
+        let session = create_session(conn, portal).await?;
+        let assigned = if suggest {
+            list_bindings(conn, portal, &session)
+                .await
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        let mut suggestions = suggested_chords();
         let shortcuts: Vec<_> = bindings
             .iter()
             .map(|(id, description)| {
-                (
-                    id.as_str(),
-                    HashMap::from([("description", Value::from(description.as_str()))]),
-                )
+                let mut options =
+                    HashMap::from([("description", Value::from(description.as_str()))]);
+                if suggest
+                    && !assigned.contains_key(id)
+                    && let Some(chord) = suggestions.next()
+                {
+                    options.insert("preferred_trigger", Value::from(chord.portal_trigger()));
+                }
+                (id.as_str(), options)
             })
             .collect();
-        let session = create_session(conn, portal).await?;
         let bound = request(conn, portal, "BindShortcuts", |options| {
             (&session, &shortcuts, "", std::mem::take(options))
         })
@@ -164,7 +178,8 @@ impl Shortcuts {
             {
                 return Ok(());
             }
-            self.bind(conn, &portal(conn).await?, bindings).await?;
+            self.bind(conn, &portal(conn).await?, bindings, false)
+                .await?;
         }
         Ok(())
     }
