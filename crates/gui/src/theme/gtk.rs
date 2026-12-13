@@ -56,7 +56,15 @@ fn gsettings(gnome_session: bool) -> Option<Appearance> {
     let schema =
         gio::SettingsSchemaSource::default()?.lookup("org.gnome.desktop.interface", true)?;
     let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
-    let value = |name| {
+    Some(interface_appearance(&settings, &schema, gnome_session))
+}
+
+fn interface_appearance(
+    settings: &gio::Settings,
+    schema: &gio::SettingsSchema,
+    gnome_session: bool,
+) -> Appearance {
+    interface_values(|name| {
         // Installing GTK applications also installs the schema on other desktops.
         // There we only use values the user has actually configured.
         if !schema.has_key(name) {
@@ -66,13 +74,16 @@ fn gsettings(gnome_session: bool) -> Option<Appearance> {
         } else {
             settings.user_value(name)
         }
-    };
-    Some(Appearance {
+    })
+}
+
+pub(super) fn interface_values(value: impl Fn(&str) -> Option<glib::Variant>) -> Appearance {
+    Appearance {
         light: value("color-scheme")
             .and_then(|v| scheme(v.str()?))
             .or_else(|| value("gtk-theme").and_then(|v| theme_variant(v.str()?))),
         accent: value("accent-color").and_then(|v| gnome_accent(v.str()?)),
-    })
+    }
 }
 
 pub(super) fn read(config_dir: &Path, gnome_session: bool) -> Option<Appearance> {
@@ -138,6 +149,31 @@ mod tests {
         fs::remove_file(v3.join("settings.ini")).unwrap();
         assert_eq!(read(), gnome);
         assert_eq!(from_ini(root.path(), Appearance::default()), None);
+    }
+
+    #[test]
+    fn installed_gnome_schemas_only_supply_explicit_settings_on_other_desktops() {
+        let Some(schema) = gio::SettingsSchemaSource::default()
+            .and_then(|s| s.lookup("org.gnome.desktop.interface", true))
+            .filter(|s| s.has_key("accent-color") && s.has_key("color-scheme"))
+        else {
+            return;
+        };
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        let read = || interface_appearance(&settings, &schema, false);
+        assert_eq!(read(), Appearance::default());
+        settings.set_string("accent-color", "pink").unwrap();
+        settings.set_string("color-scheme", "prefer-light").unwrap();
+        assert_eq!(
+            read(),
+            Appearance {
+                light: Some(true),
+                accent: Some(0xd56199)
+            }
+        );
+        settings.reset("accent-color");
+        assert_eq!(read().accent, None);
     }
 
     #[test]

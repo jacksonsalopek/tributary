@@ -420,10 +420,32 @@ impl NativeSources {
 
 enum Change {
     Native(NativeColors),
-    Desktop(Appearance),
+    Desktop(PortalColors),
 }
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
+const GTK_INTERFACE: &str = "org.gnome.desktop.interface";
+const PORTAL_NAMESPACES: [&str; 2] = [APPEARANCE, GTK_INTERFACE];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PortalColors {
+    appearance: Appearance,
+    gtk: Option<Appearance>,
+}
+
+type PortalSettings = HashMap<String, HashMap<String, glib::Variant>>;
+
+impl PortalColors {
+    fn from_settings(values: &PortalSettings) -> Self {
+        Self {
+            appearance: values.get(APPEARANCE).map(appearance).unwrap_or_default(),
+            gtk: values
+                .get(GTK_INTERFACE)
+                .map(|settings| gtk::interface_values(|name| settings.get(name).cloned()))
+                .filter(|gtk| gtk != &Appearance::default()),
+        }
+    }
+}
 
 fn appearance(settings: &HashMap<String, glib::Variant>) -> Appearance {
     let accent = settings
@@ -449,12 +471,27 @@ async fn watch_portal(updates: async_channel::Sender<Change>) {
         return;
     };
     let (changed, refresh) = async_channel::bounded(1);
-    let _subscription = bus.subscribe_to_signal(
-        Some("org.freedesktop.portal.Desktop"),
-        Some("org.freedesktop.portal.Settings"),
-        Some("SettingChanged"),
-        Some("/org/freedesktop/portal/desktop"),
-        Some(APPEARANCE),
+    let _settings = PORTAL_NAMESPACES.map(|namespace| {
+        let changed = changed.clone();
+        bus.subscribe_to_signal(
+            Some("org.freedesktop.portal.Desktop"),
+            Some("org.freedesktop.portal.Settings"),
+            Some("SettingChanged"),
+            Some("/org/freedesktop/portal/desktop"),
+            Some(namespace),
+            gio::DBusSignalFlags::NONE,
+            move |_| {
+                let _ = changed.try_send(());
+            },
+        )
+    });
+    let portal = "org.freedesktop.portal.Desktop";
+    let _owner = bus.subscribe_to_signal(
+        Some("org.freedesktop.DBus"),
+        Some("org.freedesktop.DBus"),
+        Some("NameOwnerChanged"),
+        Some("/org/freedesktop/DBus"),
+        Some(portal),
         gio::DBusSignalFlags::NONE,
         move |_| {
             let _ = changed.try_send(());
@@ -467,21 +504,18 @@ async fn watch_portal(updates: async_channel::Sender<Change>) {
                 "/org/freedesktop/portal/desktop",
                 "org.freedesktop.portal.Settings",
                 "ReadAll",
-                Some(&(vec![APPEARANCE],).to_variant()),
+                Some(&(PORTAL_NAMESPACES.as_slice(),).to_variant()),
                 None,
                 gio::DBusCallFlags::NONE,
                 2000,
             )
             .await;
-        type Settings = HashMap<String, HashMap<String, glib::Variant>>;
-        if let Some((values,)) = result.ok().and_then(|v| v.get::<(Settings,)>())
-            && updates
-                .send(Change::Desktop(
-                    values.get(APPEARANCE).map(appearance).unwrap_or_default(),
-                ))
-                .await
-                .is_err()
-        {
+        let portal = result
+            .ok()
+            .and_then(|v| v.get::<(PortalSettings,)>())
+            .map(|(values,)| PortalColors::from_settings(&values))
+            .unwrap_or_default();
+        if updates.send(Change::Desktop(portal)).await.is_err() {
             break;
         }
         if refresh.recv().await.is_err() {
@@ -521,9 +555,7 @@ pub fn start(cx: &mut App) {
             let mut state = STATE.get();
             match change {
                 Change::Native(colors) if state.native != colors => state.native = colors,
-                Change::Desktop(appearance) if state.desktop != appearance => {
-                    state.desktop = appearance
-                }
+                Change::Desktop(portal) if state.portal != portal => state.portal = portal,
                 _ => continue,
             }
             // Source availability can change while the resulting palette stays identical.
@@ -664,6 +696,53 @@ mod tests {
             Palette::resolve(Colors::default(), Appearance::default()),
             OLED
         );
+    }
+
+    #[test]
+    fn gtk_portal_follows_its_own_namespace_and_resets_when_withdrawn() {
+        let mut values = PortalSettings::from([(
+            APPEARANCE.into(),
+            HashMap::from([
+                ("color-scheme".into(), 1u32.to_variant()),
+                ("accent-color".into(), (0.9, 0.8, 0.7).to_variant()),
+            ]),
+        )]);
+        let mut state = ThemeState::default();
+        state.prefs.source = ThemeSource::Gtk;
+        state.portal = PortalColors::from_settings(&values);
+        assert!(!state.available(ThemeSource::Gtk));
+        assert_eq!(state.resolve(), OLED);
+
+        values.insert(
+            GTK_INTERFACE.into(),
+            HashMap::from([
+                ("accent-color".into(), "purple".to_variant()),
+                ("color-scheme".into(), "prefer-light".to_variant()),
+            ]),
+        );
+        state.portal = PortalColors::from_settings(&values);
+        assert!(state.available(ThemeSource::Gtk));
+        let light = state.resolve();
+        assert_eq!(light.background, 0xf6f6f5);
+        assert_eq!(light.accent, readable(0x9141ac, light.control, 3.));
+
+        // The native GTK file defines only the scheme; its portal still has the accent.
+        state.native.gtk = Some(Appearance {
+            light: Some(false),
+            accent: None,
+        });
+        let dark = state.resolve();
+        assert_eq!(dark.background, OLED.background);
+        assert_eq!(dark.accent, readable(0x9141ac, dark.control, 3.));
+        state.native.gtk = None;
+
+        values.insert(
+            GTK_INTERFACE.into(),
+            HashMap::from([("icon-theme".into(), "Adwaita".to_variant())]),
+        );
+        state.portal = PortalColors::from_settings(&values);
+        assert!(!state.available(ThemeSource::Gtk));
+        assert_eq!(state.resolve(), OLED);
     }
 
     #[test]
