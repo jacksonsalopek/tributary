@@ -1404,6 +1404,9 @@ impl View {
             )
             .child(
                 panel()
+                    .when(!narrow, |panel| {
+                        panel.flex_none().w(gpui::relative(0.22)).max_w(px(320.))
+                    })
                     .child(
                         section("Output channels").when(device.channels.len() < 64, |header| {
                             header.child(icon_button(
@@ -1506,8 +1509,9 @@ impl View {
                     let jack = layout.port(socket, label.clone().into(), &device.id, self, cx);
                     let name = div()
                         .min_w_0()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT))
                         .truncate()
                         .child(label);
                     let channel = row().gap_1().w_full().when(side_jacks, |r| r.h(px(42.)));
