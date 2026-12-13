@@ -743,6 +743,7 @@ fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
 fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoElement {
     let controls = window.window_controls();
     row()
+        .gap_0()
         .h(px(36.))
         .flex_shrink_0()
         .px_2()
@@ -754,7 +755,13 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
                 .h_full()
                 .flex_1()
                 .px_2()
-                .child(heading("Tributary"))
+                .gap_2()
+                .child(
+                    glyph("tributary-mark.svg")
+                        .size(px(18.))
+                        .text_color(rgb(ACCENT)),
+                )
+                .child(heading("Tributary").text_sm())
                 .on_mouse_down(gpui::MouseButton::Left, move |event, window, _| {
                     if event.click_count == 2 && controls.maximize {
                         window.zoom_window();
@@ -769,14 +776,26 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
                 }),
         )
         .when(controls.minimize, |bar| {
-            bar.child(button("minimize", "−", cx, |_, window, _| {
-                window.minimize_window()
-            }))
+            bar.child(icon_button(
+                "minimize",
+                "minimize.svg",
+                "Minimize window",
+                show_hint,
+                cx,
+                |_, window, _| window.minimize_window(),
+            ))
         })
         .when(controls.maximize, |bar| {
-            bar.child(button(
+            let (icon, label) = if window.is_maximized() {
+                ("restore.svg", "Restore window")
+            } else {
+                ("maximize.svg", "Maximize window")
+            };
+            bar.child(icon_button(
                 "maximize",
-                if window.is_maximized() { "❐" } else { "□" },
+                icon,
+                label,
+                show_hint,
                 cx,
                 |_, window, _| window.zoom_window(),
             ))
@@ -812,7 +831,7 @@ impl gpui::Render for View {
             .gap_0()
             .items_start()
             .when(!narrow || !self.narrow_editor, |body| {
-                body.child(self.sidebar(narrow, cx))
+                body.child(self.sidebar(narrow, !client_decorations, cx))
             })
             .when(!narrow || self.narrow_editor, |body| {
                 body.child(self.workspace(narrow, stacked, cx))
@@ -902,116 +921,177 @@ impl View {
         self.dialog.is_none() && self.cable_drag.is_none()
     }
 
-    fn sidebar(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn connection_status(&self) -> gpui::Div {
+        let (status, color) = if self.snapshot.is_none() {
+            ("Waiting for service", MUTED)
+        } else if let Some(error) = &self.status.error {
+            (error.as_str(), MUTED)
+        } else if self.status.connected {
+            ("PipeWire connected", ACCENT)
+        } else {
+            ("Connecting to PipeWire…", MUTED)
+        };
+        row()
+            .gap(px(7.))
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(rgb(color)),
+            )
+            .child(subdued(status.to_owned()).text_xs())
+    }
+
+    fn sidebar(&self, narrow: bool, show_brand: bool, cx: &Context<Self>) -> impl IntoElement {
         let devices = self
             .snapshot
             .iter()
             .flat_map(|snapshot| &snapshot.config.devices)
             .map(|device| {
+                let selected = Some(&device.id) == self.selected.as_ref();
                 let select_id = device.id.clone();
                 let toggle_id = device.id.clone();
-                column()
+                let peak = self.peak(&device.id);
+                row()
                     .id(gpui::SharedString::from(device.id.clone()))
-                    .p_2()
+                    .h(px(44.))
+                    .gap_0()
+                    .pr_2()
+                    .flex_shrink_0()
                     .rounded_md()
-                    .when(Some(&device.id) == self.selected.as_ref(), |item| {
-                        item.bg(rgb(SELECTED))
-                            .border_l_2()
-                            .border_color(rgb(ACCENT))
-                    })
+                    .when(selected, |item| item.bg(rgb(SELECTED)))
                     .child(
-                        row()
-                            .child(
-                                div()
-                                    .text_color(rgb(if self.peak(&device.id) > 0.002 {
-                                        ACCENT
-                                    } else {
-                                        0x66716f
-                                    }))
-                                    .child("●"),
-                            )
-                            .child(
-                                button("select", device.name.clone(), cx, move |view, _, _| {
-                                    view.select(Some(select_id.clone()))
-                                })
+                        controls::action("select", cx, move |view, _, _| {
+                            view.select(Some(select_id.clone()))
+                        })
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .gap(px(11.))
+                        .px_3()
+                        .hover(|style| style.bg(rgb(HOVER)))
+                        .child(glyph("device.svg").text_color(rgb(if peak > 0.002 {
+                            ACCENT
+                        } else {
+                            MUTED
+                        })))
+                        .child(
+                            div()
                                 .flex_1()
-                                .bg(rgb(PANEL))
                                 .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap(),
-                            )
-                            .child(switch(
-                                "enable",
-                                device.enabled,
-                                format!(
-                                    "{} {}",
-                                    if device.enabled { "Disable" } else { "Enable" },
-                                    device.name
-                                ),
-                                self.show_workspace_hints(),
-                                cx,
-                                move |view, _, _| {
-                                    view.edit_device(
-                                        &toggle_id,
-                                        |device| device.enabled = !device.enabled,
-                                        None,
-                                    );
-                                },
-                            )),
+                                .truncate()
+                                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                                .when(selected, |name| name.font_weight(gpui::FontWeight::MEDIUM))
+                                .child(device.name.clone()),
+                        )
+                        .when(self.show_workspace_hints(), |item| {
+                            item.tooltip(hint(device.name.clone()))
+                        }),
                     )
+                    .child(switch(
+                        "enable",
+                        device.enabled,
+                        format!(
+                            "{} {}",
+                            if device.enabled { "Disable" } else { "Enable" },
+                            device.name
+                        ),
+                        self.show_workspace_hints(),
+                        cx,
+                        move |view, _, _| {
+                            view.edit_device(
+                                &toggle_id,
+                                |device| device.enabled = !device.enabled,
+                                None,
+                            );
+                        },
+                    ))
             });
         column()
             .h_full()
+            .gap_0()
             .flex_shrink_0()
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(BORDER))
-            .p_3()
             .when(narrow, |sidebar| sidebar.w_full())
             .when(!narrow, |sidebar| sidebar.w(px(240.)))
-            .child(heading("Tributary").text_xl())
+            .when(show_brand, |sidebar| {
+                sidebar.child(
+                    row()
+                        .h(px(68.))
+                        .px_5()
+                        .flex_shrink_0()
+                        .gap(px(11.))
+                        .child(
+                            glyph("tributary-mark.svg")
+                                .size(px(25.))
+                                .text_color(rgb(ACCENT)),
+                        )
+                        .child(heading("Tributary").text_lg()),
+                )
+            })
             .child(
                 row()
+                    .pl_5()
+                    .pr_3()
+                    .pt_3()
+                    .pb_2()
+                    .flex_shrink_0()
                     .justify_between()
-                    .child(subdued("Virtual Devices"))
+                    .child(
+                        subdued("Virtual devices")
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM),
+                    )
                     .when(self.snapshot.is_some(), |bar| {
-                        bar.child(
-                            icon_button(
-                                "add-device",
-                                icons::ADD,
-                                "Create device",
-                                self.show_workspace_hints(),
-                                cx,
-                                |view, window, cx| view.name_dialog(None, window, cx),
-                            )
-                            .bg(rgb(SELECTED))
-                            .text_color(rgb(ACCENT)),
-                        )
+                        bar.child(icon_button(
+                            "add-device",
+                            icons::ADD,
+                            "Create device",
+                            self.show_workspace_hints(),
+                            cx,
+                            |view, window, cx| view.name_dialog(None, window, cx),
+                        ))
                     }),
             )
             .child(
                 column()
                     .id("device-list")
+                    .px_2()
+                    .gap(px(3.))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(devices)
-                    .when(narrow && self.snapshot.is_none(), |list| {
-                        list.child(subdued("Waiting for the Tributary service"))
-                    })
                     .when(
                         narrow
                             && self
                                 .snapshot
                                 .as_ref()
                                 .is_some_and(|s| s.config.devices.is_empty()),
-                        |list| list.child(subdued("Create a device to start routing audio.")),
+                        |list| {
+                            list.child(
+                                subdued("Create a device to start routing audio.")
+                                    .px_3()
+                                    .py_2(),
+                            )
+                        },
                     ),
             )
             .child(
                 row()
-                    .gap_1()
+                    .px_3()
+                    .py_3()
+                    .gap_0()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .flex_shrink_0()
+                    .child(self.connection_status().flex_1())
                     .child(icon_button(
                         "shortcuts",
                         icons::KEYBOARD,
@@ -1038,50 +1118,105 @@ impl View {
     }
 
     fn workspace(&self, narrow: bool, stacked: bool, cx: &Context<Self>) -> impl IntoElement {
-        let (status, color) = if self.snapshot.is_none() {
-            ("Waiting for the Tributary service", MUTED)
-        } else if let Some(error) = &self.status.error {
-            (error.as_str(), MUTED)
-        } else if self.status.connected {
-            ("PipeWire connected", ACCENT)
-        } else {
-            ("Connecting to PipeWire…", MUTED)
-        };
-        let header = row()
-            .justify_between()
-            .when(narrow, |header| {
-                header.child(icon_button(
-                    "back",
-                    icons::BACK,
-                    "Back to devices",
-                    self.show_workspace_hints(),
-                    cx,
-                    |view, _, _| {
-                        view.narrow_editor = false;
-                    },
-                ))
+        let selected = self.selected().zip(self.snapshot.as_ref());
+        column()
+            .id("workspace")
+            .flex_1()
+            .h_full()
+            .gap_0()
+            .overflow_y_scroll()
+            .when_some(selected, |editor, (device, snapshot)| {
+                editor
+                    .child(self.device_header(device, narrow, cx))
+                    .child(div().p(if narrow { px(14.) } else { px(22.) }).child(
+                        self.device_editor(device, &snapshot.config, stacked, cx)
+                    ))
             })
+            .when(selected.is_none(), |editor| {
+                editor
+                    .when(narrow, |editor| editor.child(row().justify_between().px_3().py_2()
+                        .child(self.back_to_devices(cx)).child(self.connection_status())))
+                    .when(self.snapshot.is_some(), |editor| editor.child(
+                        column().p_5().gap_2().items_start()
+                            .child(heading("Create a virtual device").text_xl())
+                            .child(subdued("Combine app audio and hardware inputs into a device other apps can use."))
+                            .child(button("create-device", "Create device", cx, |view, window, cx| view.name_dialog(None, window, cx)).mt_2())
+                    ))
+            })
+    }
+
+    fn back_to_devices(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        icon_button(
+            "back",
+            icons::BACK,
+            "Back to devices",
+            self.show_workspace_hints(),
+            cx,
+            |view, _, _| view.narrow_editor = false,
+        )
+    }
+
+    fn device_header(&self, device: &Device, narrow: bool, cx: &Context<Self>) -> gpui::Div {
+        let rename = device.clone();
+        let delete = device.id.clone();
+        column()
+            .gap_1()
+            .px(if narrow { px(14.) } else { px(22.) })
+            .py(if narrow { px(12.) } else { px(18.) })
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(BORDER))
             .child(
                 row()
+                    .gap_2()
+                    .when(narrow, |header| header.child(self.back_to_devices(cx)))
                     .child(
-                        div()
-                            .size(px(7.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb(color)),
+                        heading(device.name.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(if narrow { px(22.) } else { px(28.) }),
                     )
-                    .child(subdued(status.to_owned())),
-            );
-        column().id("workspace").flex_1().h_full().p_4().gap_4().overflow_y_scroll()
-            .child(header)
-            .when_some(self.selected().zip(self.snapshot.as_ref()), |editor, (device, snapshot)| {
-                editor.child(self.device_editor(device, &snapshot.config, stacked, cx))
-            })
-            .when(self.selected().is_none() && self.snapshot.is_some(), |editor| {
-                editor.child(heading("Create a virtual device").text_xl())
-                    .child(subdued("Combine app audio and hardware inputs into a device other apps can use."))
-                    .child(button("create-device", "Create Device", cx, |view, window, cx| view.name_dialog(None, window, cx)))
-            })
+                    .child(
+                        row()
+                            .gap_0()
+                            .child(icon_button(
+                                "rename-device",
+                                icons::EDIT,
+                                "Rename device",
+                                self.show_workspace_hints(),
+                                cx,
+                                move |view, window, cx| view.name_dialog(Some(&rename), window, cx),
+                            ))
+                            .child(icon_button(
+                                "delete-device",
+                                icons::TRASH,
+                                "Delete device",
+                                self.show_workspace_hints(),
+                                cx,
+                                move |view, window, _| {
+                                    if view.commit(
+                                        |config| config.remove_device(&delete),
+                                        Some("Device deleted"),
+                                    ) {
+                                        view.narrow_editor = false;
+                                        window.focus(&view.focus);
+                                    }
+                                },
+                            )),
+                    ),
+            )
+            .child(
+                row()
+                    .gap_3()
+                    .when(narrow, |meta| meta.pl(px(38.)).flex_wrap())
+                    .child(
+                        subdued(format!("{} output channels", device.channels.len()))
+                            .text_xs()
+                            .flex_shrink_0(),
+                    )
+                    .when(narrow, |meta| meta.child(self.connection_status())),
+            )
     }
 
     fn device_editor(
@@ -1091,8 +1226,6 @@ impl View {
         narrow: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let rename = device.clone();
-        let delete = device.id.clone();
         let add_pair = device.id.clone();
         let source_picker = device.id.clone();
         let monitor_picker = device.id.clone();
@@ -1272,54 +1405,9 @@ impl View {
                         })
                         .children(monitors),
                 );
-        column()
-            .gap_4()
-            .child(
-                row()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(
-                        column()
-                            .gap_0()
-                            .flex_1()
-                            .min_w(px(145.))
-                            .child(heading(device.name.clone()).text_2xl().truncate())
-                            .child(subdued(format!(
-                                "{} output channels",
-                                device.channels.len()
-                            ))),
-                    )
-                    .child(
-                        row()
-                            .child(icon_button(
-                                "rename-device",
-                                icons::EDIT,
-                                "Rename device",
-                                self.show_workspace_hints(),
-                                cx,
-                                move |view, window, cx| view.name_dialog(Some(&rename), window, cx),
-                            ))
-                            .child(icon_button(
-                                "delete-device",
-                                icons::TRASH,
-                                "Delete device",
-                                self.show_workspace_hints(),
-                                cx,
-                                move |view, window, _| {
-                                    if view.commit(
-                                        |config| config.remove_device(&delete),
-                                        Some("Device deleted"),
-                                    ) {
-                                        view.narrow_editor = false;
-                                        window.focus(&view.focus);
-                                    }
-                                },
-                            )),
-                    ),
-            )
-            .child(diagram.when(!narrow, |diagram| {
-                diagram.child(layout.canvas(device, self, cx))
-            }))
+        diagram.when(!narrow, |diagram| {
+            diagram.child(layout.canvas(device, self, cx))
+        })
     }
 
     fn route_card(
