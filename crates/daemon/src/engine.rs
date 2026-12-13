@@ -318,6 +318,7 @@ struct Router {
     nodes: HashMap<String, OwnedNode>,
     links: HashMap<Connection, pw::link::Link>,
     pending_links: HashSet<Connection>,
+    link_sync: Option<pw::spa::utils::result::AsyncSeq>,
     meters: HashMap<String, Meter>,
     jack_meters: HashMap<String, Meter>,
     live_routes: BTreeSet<String>,
@@ -755,10 +756,11 @@ impl Router {
                 }
             }
         }
+        self.pending_links
+            .retain(|key| desired.contains(key) && !existing.contains(key));
         self.links.retain(|key, _| {
             desired.contains(key) && (existing.contains(key) || self.pending_links.contains(key))
         });
-        self.pending_links.clear();
         // All channels between a pair of nodes have the same feedback risk.
         // Include edges still awaiting a registry announcement.
         let mut edges: HashMap<u32, HashSet<u32>> = HashMap::new();
@@ -777,6 +779,7 @@ impl Router {
         }
         let mut desired: Vec<_> = desired.into_iter().collect();
         desired.sort_unstable();
+        let mut created_links = false;
         for key @ (output, input) in desired {
             if existing.contains(&key) || self.links.contains_key(&key) {
                 continue;
@@ -803,8 +806,14 @@ impl Router {
             edges.entry(from).or_default().insert(to);
             self.pending_links.insert(key);
             self.links.insert(key, link);
+            created_links = true;
         }
-        pending |= self.links.keys().any(|key| !existing.contains(key));
+        if created_links || (self.link_sync.is_none() && !self.pending_links.is_empty()) {
+            // Registry notifications for this batch may span several graph ticks.
+            // Only a server acknowledgement settles creations we haven't seen yet.
+            self.link_sync = Some(core.sync(0)?);
+        }
+        pending |= !self.pending_links.is_empty();
         Ok(Reconciled { warning, pending })
     }
 }
@@ -919,6 +928,8 @@ fn session(
             }
         })
         .register();
+    let router = Rc::new(RefCell::new(Router::default()));
+    let synced_router = router.clone();
     let quit = mainloop.clone();
     let shutdown_sync = Rc::new(Cell::new(None));
     let shutdown_started = Cell::new(None::<Instant>);
@@ -927,8 +938,15 @@ fn session(
     let _core_events = core
         .add_listener_local()
         .done(move |id, seq| {
-            if id == pw::core::PW_ID_CORE && requested_sync.get() == Some(seq) {
-                synced_loop.quit();
+            if id == pw::core::PW_ID_CORE {
+                let mut router = synced_router.borrow_mut();
+                if router.link_sync == Some(seq) {
+                    router.link_sync = None;
+                    router.pending_links.clear();
+                }
+                if requested_sync.get() == Some(seq) {
+                    synced_loop.quit();
+                }
             }
         })
         .error(move |id, _, result, message| {
@@ -938,7 +956,6 @@ fn session(
             }
         })
         .register();
-    let router = Rc::new(RefCell::new(Router::default()));
     let meter_router = router.clone();
     let poll_interval = Duration::from_millis(200);
     let reconcile = {
