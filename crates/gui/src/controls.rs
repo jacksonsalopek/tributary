@@ -167,6 +167,15 @@ pub fn switch(
         } else {
             palette().control
         }))
+        .group_hover("switch", |style| {
+            if enabled {
+                style
+                    .bg(rgb(palette().accent_hover))
+                    .border_color(rgb(palette().accent_hover))
+            } else {
+                style.border_color(rgb(palette().text))
+            }
+        })
         .when(enabled, |track| track.justify_end())
         .child(div().size(px(12.)).rounded_full().bg(rgb(if enabled {
             palette().on_accent
@@ -174,14 +183,14 @@ pub fn switch(
             palette().muted
         })));
     action(id, cx, callback)
+        .group("switch")
         .w(px(36.))
         .h(px(30.))
         .flex_shrink_0()
-        .rounded_md()
+        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .hover(|style| style.bg(rgb(palette().hover)))
         .child(track)
         .when(show_hint && !cx.has_active_drag(), |control| {
             control.tooltip(hint(description))
