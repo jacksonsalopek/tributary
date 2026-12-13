@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tributary_sdk::{
     Endpoint, EndpointKind, Snapshot, Status,
@@ -589,19 +589,21 @@ impl Router {
                             ..
                         }
                     );
-                if !inputs.is_empty() {
-                    self.live_routes
-                        .insert(format!("{}/{}", device.id, source.id));
-                }
+                let mut connected = false;
                 for input in inputs {
                     let source_connected = patch_source(
                         patch(graph, input, route, &source.wires),
                         &mut desired,
                         &existing,
                     );
+                    connected |= source_connected;
                     if mute_direct && source_connected {
                         muted_apps.insert(input);
                     }
+                }
+                if device_connected && connected {
+                    self.live_routes
+                        .insert(tributary_sdk::metering::route_key(&device.id, &source.id));
                 }
             }
             for monitor in device
@@ -925,12 +927,14 @@ fn session(
         .register();
     let router = Rc::new(RefCell::new(Router::default()));
     let meter_router = router.clone();
-    let rate = Duration::from_millis(200);
-    let _timer = mainloop.loop_().add_timer({
+    let poll_interval = Duration::from_millis(200);
+    let reconcile = {
+        let dirty = dirty.clone();
+        let retry = Cell::new(false);
         let core = core.clone();
         let cached = RefCell::new(None::<Snapshot>);
         let mainloop = mainloop.clone();
-        move |_| {
+        move || {
             if STOPPING.load(Ordering::Relaxed) {
                 if shutdown_sync.get().is_none() {
                     if let Some((_, metadata)) = metadata.borrow().as_ref()
@@ -952,7 +956,7 @@ fn session(
                 let changed = cached
                     .as_ref()
                     .is_none_or(|old| old.revision != latest.revision);
-                if !changed && !dirty.get() {
+                if !changed && !dirty.get() && !retry.get() {
                     return;
                 }
                 if changed {
@@ -969,13 +973,11 @@ fn session(
             );
             let warning = match result {
                 Ok(result) => {
-                    if result.pending {
-                        dirty.set(true);
-                    }
+                    retry.set(result.pending);
                     result.warning
                 }
                 Err(error) => {
-                    dirty.set(true);
+                    retry.set(true);
                     Some(error.to_string())
                 }
             };
@@ -987,10 +989,18 @@ fn session(
                 meter_block_ns: Default::default(),
             };
         }
-    });
+    };
+    let last_poll = Cell::new(Instant::now());
     let meter_rate = tributary_sdk::metering::METER_INTERVAL;
     let next_peaks = RefCell::new(MeterFrames::default());
     let meter_timer = mainloop.loop_().add_timer(move |_| {
+        // Coalesce PipeWire registry bursts on an existing tick. Without a graph
+        // change, config polling and retrying pending operations keep their slower cadence.
+        let now = Instant::now();
+        if dirty.get() || now.duration_since(last_poll.get()) >= poll_interval {
+            last_poll.set(now);
+            reconcile();
+        }
         let router = meter_router.borrow();
         let mut next = next_peaks.borrow_mut();
         next.peaks.retain(|id, _| router.meters.contains_key(id));
@@ -1015,7 +1025,7 @@ fn session(
     meter_timer
         .update_timer(Some(meter_rate), Some(meter_rate))
         .into_result()?;
-    _timer.update_timer(Some(rate), Some(rate)).into_result()?;
+
     mainloop.run();
     if STOPPING.load(Ordering::Relaxed) {
         Ok(())

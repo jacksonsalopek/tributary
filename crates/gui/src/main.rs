@@ -1602,7 +1602,11 @@ impl View {
                 }))
         };
         let capture = (device.id.clone(), route.id.clone());
-        let waiting = device.enabled && route.dynamic && !self.status.live_routes.contains(&key);
+        let waiting = device.enabled
+            && route.controls.enabled
+            && route.dynamic
+            && !route.wires.is_empty()
+            && !self.status.live_routes.contains(&key);
         patch_node()
             .id(gpui::SharedString::from(route.id.clone()))
             .child(self.route_header(device, &route, cx))
