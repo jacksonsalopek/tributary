@@ -12,7 +12,8 @@ pub enum Update {
     Disconnected,
 }
 
-const METER_RATE: u8 = 12;
+use tributary_sdk::metering::MAX_METER_RATE as METER_RATE;
+pub(super) use tributary_sdk::metering::METER_INTERVAL;
 const STATUS_INTERVAL: Duration = Duration::from_millis(550);
 
 pub async fn watch(sender: Sender<Update>) {
@@ -51,6 +52,7 @@ async fn session(sender: &Sender<Update>) -> Result<()> {
     let mut owners = proxy.inner().receive_owner_changed().await?;
     let mut changes = proxy.receive_changed().await?;
     let mut frames = proxy.receive_vu_changed().await?;
+    let mut last_frame = String::new();
     let mut metering = false;
     let mut revision = configuration(&proxy, sender, &mut metering).await?;
     let mut status_timer = FutureExt::fuse(Timer::after(Duration::ZERO));
@@ -61,13 +63,18 @@ async fn session(sender: &Sender<Update>) -> Result<()> {
                 let signal = signal.context("Configuration signal stream closed")?;
                 if *signal.args()?.revision() != revision {
                     revision = configuration(&proxy, sender, &mut metering).await?;
+                    if !metering { last_frame.clear(); }
                 }
             },
             signal = frames.next().fuse() => {
                 let signal = signal.context("VU signal stream closed")?;
                 let args = signal.args()?;
-                if metering && *args.rate() == METER_RATE {
-                    sender.send(Update::Levels(serde_json::from_str(args.frame())?)).await?;
+                let frame: &str = args.frame();
+                if metering && *args.rate() == METER_RATE && frame != last_frame {
+                    let levels = serde_json::from_str(frame)?;
+                    last_frame.clear();
+                    last_frame.push_str(frame);
+                    sender.send(Update::Levels(levels)).await?;
                 }
             },
             _ = status_timer => {

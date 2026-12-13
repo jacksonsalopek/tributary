@@ -904,7 +904,7 @@ fn session(
             };
         }
     });
-    let meter_rate = Duration::from_millis(40);
+    let meter_rate = tributary_sdk::metering::METER_INTERVAL;
     let next_peaks = RefCell::new(MeterFrames::default());
     let meter_timer = mainloop.loop_().add_timer(move |_| {
         let router = meter_router.borrow();

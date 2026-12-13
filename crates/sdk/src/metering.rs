@@ -1,6 +1,10 @@
 //! Per-channel signal measurements. Channel indices follow the displayed jack order.
 use std::{collections::BTreeMap, time::Duration};
 
+/// Highest rate of fresh measurements published by the audio service.
+pub const MAX_METER_RATE: u8 = 25;
+pub const METER_INTERVAL: Duration = Duration::from_micros(1_000_000 / MAX_METER_RATE as u64);
+
 /// Linear sine-equivalent amplitudes. Each device or route has one entry per channel.
 pub type VuLevels = BTreeMap<String, Vec<f32>>;
 

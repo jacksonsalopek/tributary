@@ -165,8 +165,11 @@ impl Router {
         rate: u8,
         header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        if rate > 25 {
-            return Err(invalid("Maximum peak subscription rate is 25 Hz"));
+        let max_rate = tributary_sdk::metering::MAX_METER_RATE;
+        if rate > max_rate {
+            return Err(invalid(format!(
+                "Maximum meter subscription rate is {max_rate} Hz"
+            )));
         }
         let sender = header
             .sender()
