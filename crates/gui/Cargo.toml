@@ -12,6 +12,7 @@ async-channel = "2"
 unicode-segmentation = "1"
 tributary-sdk.workspace = true
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 rust-embed = { version = "8", features = ["debug-embed"] }
 freedesktop-icons = "0.4"

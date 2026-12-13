@@ -1,3 +1,8 @@
+mod preferences;
+mod resolve;
+use resolve::ThemeState;
+pub use preferences::{ColorMode, Preferences, ThemeSource};
+
 use gio::{glib, prelude::*};
 use gpui::{App, Timer};
 use std::{
@@ -27,6 +32,7 @@ pub struct Palette {
     pub accent_hover: u32,
     pub selected: u32,
     pub jack: u32,
+    pub meter_fill: u32,
     pub meter_gradient: Option<MeterGradient>,
     pub meter_warning: u32,
     pub meter_clip: u32,
@@ -48,6 +54,7 @@ const OLED: Palette = Palette {
     accent_hover: 0x9deae1,
     selected: 0x193936,
     jack: 0x91b3ae,
+    meter_fill: 0x77dfd3,
     meter_gradient: None,
     meter_warning: 0xe4bb7e,
     meter_clip: 0xef8877,
@@ -60,6 +67,36 @@ thread_local! { static CURRENT: Cell<Palette> = const { Cell::new(OLED) }; }
 
 pub fn palette() -> Palette {
     CURRENT.get()
+}
+
+thread_local! { static STATE: Cell<ThemeState> = Cell::new(ThemeState::default()); }
+
+pub fn preferences() -> Preferences {
+    STATE.get().prefs
+}
+
+pub fn source_available(source: ThemeSource) -> bool {
+    STATE.get().available(source)
+}
+
+fn preferences_path() -> std::path::PathBuf {
+    glib::user_config_dir().join("tributary/appearance.json")
+}
+
+pub fn set_preferences(prefs: Preferences, cx: &mut App) -> Result<(), String> {
+    if prefs != preferences() {
+        prefs
+            .save(&preferences_path())
+            .map_err(|error| format!("Could not save appearance settings. {error}"))?;
+        apply(ThemeState { prefs, ..STATE.get() }, cx);
+    }
+    Ok(())
+}
+
+fn apply(state: ThemeState, cx: &mut App) {
+    CURRENT.set(state.resolve());
+    STATE.set(state);
+    cx.refresh_windows();
 }
 
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
@@ -126,13 +163,13 @@ impl Palette {
             meter_gradient: None,
             ..colors
         };
-        if ui_colors == Colors::default() && !appearance.light && appearance.accent.is_none() {
+        if ui_colors == Colors::default() && !appearance.light.unwrap_or(false) && appearance.accent.is_none() {
             return Self {
                 meter_gradient: colors.meter_gradient,
                 ..OLED
             };
         }
-        let background = colors.background.unwrap_or(if appearance.light {
+        let background = colors.background.unwrap_or(if appearance.light.unwrap_or(false) {
             0xf6f6f5
         } else {
             OLED.background
@@ -171,6 +208,7 @@ impl Palette {
             accent_hover: mix(accent, 0xffffff ^ on_accent, 0.15),
             selected: mix(card, accent, 0.18),
             jack: readable(mix(text, accent, 0.35), control, 3.),
+            meter_fill: accent,
             meter_gradient: colors.meter_gradient,
             meter_warning: readable(colors.warning.unwrap_or(OLED.meter_warning), control, 3.),
             meter_clip,
@@ -413,6 +451,7 @@ async fn watch_portal(updates: async_channel::Sender<Change>) {
 }
 
 pub fn start(cx: &mut App) {
+    apply(ThemeState { prefs: Preferences::load(&preferences_path()), ..ThemeState::default() }, cx);
     let (updates, changes) = async_channel::unbounded();
     glib::MainContext::default().spawn_local(watch_portal(updates.clone()));
     cx.background_executor()
@@ -432,15 +471,16 @@ pub fn start(cx: &mut App) {
         })
         .detach();
     cx.spawn(async move |cx| {
-        let (mut native, mut desktop) = (Colors::default(), Appearance::default());
         while let Ok(change) = changes.recv().await {
+            let mut state = STATE.get();
             match change {
-                Change::Native(colors) => native = colors,
-                Change::Desktop(appearance) => desktop = appearance,
+                Change::Native(colors) if state.native != colors => state.native = colors,
+                Change::Desktop(appearance) if state.desktop != appearance => state.desktop = appearance,
+                _ => continue,
             }
-            let palette = Palette::resolve(native, desktop);
-            if CURRENT.replace(palette) != palette {
-                cx.update(|cx| cx.refresh_windows()).ok();
+            // Source availability can change while the resulting palette stays identical.
+            if cx.update(|cx| apply(state, cx)).is_err() {
+                break;
             }
         }
     })

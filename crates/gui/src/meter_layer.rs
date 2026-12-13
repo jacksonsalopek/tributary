@@ -146,7 +146,7 @@ fn paint_meter(bounds: Bounds<Pixels>, fraction: f32, window: &mut Window, cx: &
             gradient::paint(gradient, bounds, bar, theme.control, window, cx).is_ok()
         });
         if !painted {
-            window.paint_quad(fill(bar, rgb(theme.accent)).corner_radii(px(2.)));
+            window.paint_quad(fill(bar, rgb(theme.meter_fill)).corner_radii(px(2.)));
         }
     }
     let nominal = point(bounds.left() + bounds.size.width * 0.7, bounds.top());
