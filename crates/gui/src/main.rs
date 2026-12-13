@@ -1671,7 +1671,6 @@ impl View {
         let gain_label = format!("{volume}%");
         row()
             .gap_1()
-            .flex_wrap()
             .child(
                 controls::action("volume", cx, move |view, window, cx| {
                     let id = gain.clone();
