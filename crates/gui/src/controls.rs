@@ -30,7 +30,6 @@ pub mod icons {
     pub const BACK: &str = "back.svg";
     pub const CLOSE: &str = "close.svg";
     pub const EDIT: &str = "edit.svg";
-    pub const GAIN: &str = "gain.svg";
     pub const KEYBOARD: &str = "keyboard.svg";
     pub const MUTED: &str = "muted.svg";
     pub const SETTINGS: &str = "settings.svg";
