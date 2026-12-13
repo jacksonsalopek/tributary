@@ -3,6 +3,7 @@ use gpui::{
     App, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 use std::borrow::Cow;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "icons/"]
@@ -45,23 +46,54 @@ struct Tip {
     detail: Option<&'static str>,
 }
 
+// Keep a device-provided name compact enough for a hover hint, including names
+// that contain explicit line breaks or use several code points per character.
+fn tooltip_title(title: &str) -> String {
+    let mut graphemes = title.graphemes(true);
+    let mut title: String = graphemes.by_ref().take(128).collect();
+    if graphemes.next().is_some() {
+        title.push('…');
+    }
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl gpui::Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let style = window.text_style();
+        let font_size = window.rem_size() * 0.75;
+        let padding = px(8.);
+        let frame = (padding + px(1.)) * 2.;
+        let max_width = px(300.).min(window.viewport_size().width - px(2.));
+        let text_width = |text: &str| {
+            window
+                .text_system()
+                .layout_line(text, font_size, &[style.to_run(text.len())], None)
+                .width
+                .ceil()
+        };
+        let width = text_width(&self.title)
+            .max(self.detail.map(text_width).unwrap_or_default())
+            .min((max_width - frame).max(px(1.)));
+
+        // GPUI positions tooltips using min-content layout. Giving the text a
+        // definite width lets it include every wrapped line in the measured height.
+        let label = |text: SharedString| div().w(width).min_w_0().whitespace_normal().child(text);
         div()
             .flex()
             .flex_col()
-            .max_w(px(300.))
-            .px_2()
+            .w(width + frame)
+            .px(padding)
             .py_1()
             .bg(rgb(palette().card))
             .rounded_md()
             .border_1()
             .border_color(rgb(palette().border))
             .text_color(rgb(palette().text))
-            .text_xs()
-            .child(self.title.clone())
+            .text_size(font_size)
+            .overflow_hidden()
+            .child(label(self.title.clone()))
             .when_some(self.detail, |tip, detail| {
-                tip.child(div().text_color(rgb(palette().muted)).child(detail))
+                tip.child(label(detail.into()).text_color(rgb(palette().muted)))
             })
     }
 }
@@ -79,7 +111,7 @@ pub fn tooltip(
     let title = title.into();
     move |_, cx| {
         cx.new(|_| Tip {
-            title: title.clone(),
+            title: tooltip_title(&title).into(),
             detail,
         })
         .into()
@@ -205,4 +237,20 @@ pub fn switch_with_palette(
         .when(show_hint && !cx.has_active_drag(), |control| {
             control.tooltip(hint(description))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_titles_collapse_whitespace_and_shorten_on_grapheme_boundaries() {
+        assert_eq!(tooltip_title("Studio\r\n Monitor"), "Studio Monitor");
+        let cluster = "e\u{301}";
+        assert_eq!(tooltip_title(&cluster.repeat(128)), cluster.repeat(128));
+        assert_eq!(
+            tooltip_title(&cluster.repeat(129)),
+            format!("{}…", cluster.repeat(128))
+        );
+    }
 }

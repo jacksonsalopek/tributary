@@ -1,6 +1,6 @@
 //! Inline route gain control. Pointer motion paints immediately, while audio updates
 //! are coalesced to the engine's configuration refresh interval.
-use super::{Route, View, hint, palette};
+use super::{Route, View, controls::tooltip, palette};
 use gpui::{
     Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window, canvas, div,
     fill, point, prelude::*, px, rgb, size,
@@ -250,10 +250,10 @@ impl View {
                     .focus(move |s| s.border_color(rgb(colors.focus)))
                     .hover(move |s| s.bg(rgb(colors.hover)))
                     .when(self.show_workspace_hints(), |d| {
-                        d.tooltip(hint(format!(
-                            "{} volume · Double-click to reset to 100%",
-                            route.name
-                        )))
+                        d.tooltip(tooltip(
+                            format!("{} volume", route.name),
+                            Some("Double-click to reset to 100%"),
+                        ))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
