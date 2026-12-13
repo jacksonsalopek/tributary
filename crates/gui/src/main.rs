@@ -991,7 +991,11 @@ impl View {
                     .pr_2()
                     .flex_shrink_0()
                     .rounded_md()
-                    .when(selected, |item| item.bg(rgb(palette().selected)))
+                    .when_else(
+                        selected,
+                        |item| item.bg(rgb(palette().selected)),
+                        |item| item.hover(|style| style.bg(rgb(palette().hover))),
+                    )
                     .child(
                         controls::action("select", cx, move |view, _, _| {
                             view.select(Some(select_id.clone()))
@@ -1004,7 +1008,6 @@ impl View {
                         .items_center()
                         .gap(px(11.))
                         .px_3()
-                        .hover(|style| style.bg(rgb(palette().hover)))
                         .child(glyph("device.svg").text_color(rgb(if level > 0.002 {
                             palette().accent
                         } else {
