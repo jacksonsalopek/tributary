@@ -255,7 +255,7 @@ impl View {
                     })
                 });
                 self.levels = levels;
-                activity_changed || self.cable_drag.is_some()
+                activity_changed
             }
             service::Update::Disconnected => {
                 let changed = self.snapshot.take().is_some()
@@ -768,7 +768,7 @@ impl View {
             .get(channel)
             .copied()
             .unwrap_or_default();
-        let live = self.dialog.is_some() == modal && self.cable_drag.is_none();
+        let live = self.dialog.is_some() == modal;
         self.meter_tracks.anchor(key, channel, amplitude, live)
     }
 }
@@ -1012,12 +1012,12 @@ impl gpui::Render for View {
                         .border_color(rgb(palette().border))
                         .bg(rgb(palette().card))
                         .px_3()
-                        .py_2()),
+                        .py_2()).with_priority(1),
                 )
             })
             .when(dialog_open, |root| root.child(self.dialog(window, cx)))
             .when(self.cable_drag.as_ref().is_some_and(wiring::CableDrag::moving_wire), |root| {
-                root.child(wiring::disconnect_target(cx))
+                root.child(gpui::deferred(wiring::disconnect_target(cx)).with_priority(1))
             })
     }
 }
