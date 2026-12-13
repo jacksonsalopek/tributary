@@ -5894,6 +5894,7 @@ dependencies = [
  "gpui",
  "rust-embed",
  "serde_json",
+ "toml 0.8.23",
  "tributary-sdk",
  "unicode-segmentation",
 ]

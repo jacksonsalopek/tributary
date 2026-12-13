@@ -1,6 +1,6 @@
 // Adapted from GPUI 0.2.2, examples/input.rs (Apache-2.0, see ../LICENSE-APACHE).
 
-use super::{ACCENT, BACKGROUND, BORDER, MUTED, TEXT};
+use super::palette;
 use std::ops::Range;
 
 use gpui::{
@@ -466,7 +466,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(MUTED).into())
+            (input.placeholder.clone(), rgb(palette().muted).into())
         } else {
             (content, style.color)
         };
@@ -527,7 +527,7 @@ impl Element for TextElement {
                         point(text_left + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(ACCENT),
+                    rgb(palette().accent),
                 )),
             )
         } else {
@@ -543,7 +543,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x77dfd34d),
+                    rgba((palette().accent << 8) | 0x4d),
                 )),
                 None,
             )
@@ -621,10 +621,10 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
-            .focus(|style| style.border_color(rgb(ACCENT)))
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .border_color(rgb(palette().border))
+            .focus(|style| style.border_color(rgb(palette().accent)))
+            .bg(rgb(palette().background))
+            .text_color(rgb(palette().text))
             .line_height(px(24.))
             .text_size(px(15.))
             .child(

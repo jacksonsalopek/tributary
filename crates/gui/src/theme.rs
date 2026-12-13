@@ -1,0 +1,476 @@
+use gio::{glib, prelude::*};
+use gpui::{App, Timer};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    env,
+    fs::File,
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Palette {
+    pub background: u32,
+    pub panel: u32,
+    pub card: u32,
+    pub control: u32,
+    pub hover: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub accent_text: u32,
+    pub on_accent: u32,
+    pub accent_hover: u32,
+    pub selected: u32,
+    pub jack: u32,
+    pub meter_warning: u32,
+    pub meter_clip: u32,
+    pub danger_surface: u32,
+}
+
+const OLED: Palette = Palette {
+    background: 0x000000,
+    panel: 0x0b0d0e,
+    card: 0x151819,
+    control: 0x202425,
+    hover: 0x303738,
+    border: 0x343a3c,
+    text: 0xedf3f2,
+    muted: 0xa8b4b3,
+    accent: 0x77dfd3,
+    accent_text: 0x77dfd3,
+    on_accent: 0x10342f,
+    accent_hover: 0x9deae1,
+    selected: 0x193936,
+    jack: 0x91b3ae,
+    meter_warning: 0xe4bb7e,
+    meter_clip: 0xef8877,
+    danger_surface: 0x502725,
+};
+
+// GPUI renders windows, text inputs and deferred canvas/hover callbacks on its
+// foreground thread. They all read the same snapshot, including between frames.
+thread_local! { static CURRENT: Cell<Palette> = const { Cell::new(OLED) }; }
+
+pub fn palette() -> Palette {
+    CURRENT.get()
+}
+
+#[derive(Default, Debug, PartialEq, Clone, Copy)]
+struct Colors {
+    background: Option<u32>,
+    foreground: Option<u32>,
+    accent: Option<u32>,
+    warning: Option<u32>,
+    danger: Option<u32>,
+}
+
+#[derive(Default, Debug, PartialEq, Clone, Copy)]
+struct Appearance {
+    light: bool,
+    accent: Option<u32>,
+}
+
+fn mix(a: u32, b: u32, fraction: f64) -> u32 {
+    let channel = |shift: u32| {
+        let x = f64::from((a >> shift) & 255);
+        let y = f64::from((b >> shift) & 255);
+        (x + (y - x) * fraction).round() as u32
+    };
+    channel(16) << 16 | channel(8) << 8 | channel(0)
+}
+
+fn luminance(color: u32) -> f64 {
+    let channel = |shift: u32| {
+        let s = f64::from((color >> shift) & 255) / 255.;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn ink(surface: u32) -> u32 {
+    if contrast(0xffffff, surface) > contrast(0, surface) {
+        0xffffff
+    } else {
+        0
+    }
+}
+
+fn readable(color: u32, surface: u32, ratio: f64) -> u32 {
+    let end = ink(surface);
+    (0..=20)
+        .map(|n| mix(color, end, f64::from(n) / 20.))
+        .find(|&candidate| contrast(candidate, surface) >= ratio)
+        .unwrap_or(end)
+}
+
+impl Palette {
+    fn resolve(colors: Colors, appearance: Appearance) -> Self {
+        if colors == Colors::default() && !appearance.light && appearance.accent.is_none() {
+            return OLED;
+        }
+        let background = colors.background.unwrap_or(if appearance.light {
+            0xf6f6f5
+        } else {
+            OLED.background
+        });
+        let light = ink(background) == 0;
+        let text = readable(
+            colors
+                .foreground
+                .unwrap_or(if light { 0x202324 } else { OLED.text }),
+            background,
+            7.,
+        );
+        let surface = |amount| mix(background, text, amount);
+        let card = surface(0.085);
+        let control = surface(0.14);
+        let hover = surface(0.20);
+        let accent = readable(
+            colors.accent.or(appearance.accent).unwrap_or(OLED.accent),
+            control,
+            3.,
+        );
+        let on_accent = ink(accent);
+        let meter_clip = readable(colors.danger.unwrap_or(OLED.meter_clip), control, 4.5);
+        Self {
+            background,
+            panel: surface(0.045),
+            card,
+            control,
+            hover,
+            border: surface(0.28),
+            text: readable(text, hover, 4.5),
+            muted: readable(surface(0.70), hover, 4.5),
+            accent,
+            accent_text: readable(accent, hover, 4.5),
+            on_accent,
+            accent_hover: mix(accent, 0xffffff ^ on_accent, 0.15),
+            selected: mix(card, accent, 0.18),
+            jack: readable(mix(text, accent, 0.35), control, 3.),
+            meter_warning: readable(colors.warning.unwrap_or(OLED.meter_warning), control, 3.),
+            meter_clip,
+            danger_surface: mix(control, meter_clip, 0.18),
+        }
+    }
+}
+
+fn hex(s: &str) -> Option<u32> {
+    let digits = s.strip_prefix('#')?;
+    (digits.len() == 6)
+        .then(|| u32::from_str_radix(digits, 16).ok())
+        .flatten()
+}
+
+fn omarchy_colors(path: &Path) -> Option<Colors> {
+    let mut source = String::new();
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    File::open(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_string(&mut source)
+        .ok()?;
+    let table: toml::Table = toml::from_str(&source).ok()?;
+    let color = |name: &str| table.get(name)?.as_str().and_then(hex);
+    let colors = Colors {
+        background: color("background"),
+        foreground: color("foreground"),
+        accent: color("accent").or_else(|| color("color4")),
+        warning: color("yellow").or_else(|| color("color3")),
+        danger: color("red").or_else(|| color("color1")),
+    };
+    (colors != Colors::default()).then_some(colors)
+}
+
+fn border_accent(json: &str) -> Option<u32> {
+    let option: serde_json::Value = serde_json::from_str(json).ok()?;
+    if option["set"] == false {
+        return None;
+    }
+    let gradient = option["gradient"]
+        .as_str()
+        .or_else(|| option["str"].as_str())?;
+    // getoption reports ARGB, including each stop of a gradient.
+    let argb = gradient.split_whitespace().next()?.trim_start_matches("0x");
+    (argb.len() == 8)
+        .then(|| u32::from_str_radix(argb, 16).ok())
+        .flatten()
+        .filter(|argb| argb >> 24 != 0)
+        .map(|argb| argb & 0xffffff)
+}
+
+fn hyprland_accent(socket: &Path) -> Option<u32> {
+    let mut ipc = UnixStream::connect(socket).ok()?;
+    let timeout = Some(Duration::from_millis(400));
+    ipc.set_write_timeout(timeout).ok()?;
+    ipc.set_read_timeout(timeout).ok()?;
+    ipc.write_all(b"j/getoption general:col.active_border")
+        .ok()?;
+    let mut reply = String::new();
+    ipc.take(8192).read_to_string(&mut reply).ok()?;
+    border_accent(&reply)
+}
+
+struct NativeSources {
+    palettes: Vec<PathBuf>,
+    socket: Option<PathBuf>,
+}
+
+impl NativeSources {
+    fn discover() -> Self {
+        let home = env::var_os("HOME").map(PathBuf::from);
+        let xdg = |var, fallback: &str| {
+            env::var_os(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| home.as_ref().map(|p| p.join(fallback)))
+        };
+        let palettes = [
+            xdg("XDG_STATE_HOME", ".local/state"),
+            xdg("XDG_CONFIG_HOME", ".config"),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|root| root.join("omarchy/current/theme/colors.toml"))
+        .collect();
+        let socket = env::var_os("WAYLAND_DISPLAY")
+            .and_then(|_| env::var_os("HYPRLAND_INSTANCE_SIGNATURE"))
+            .and_then(|sig| {
+                env::var_os("XDG_RUNTIME_DIR").map(|root| {
+                    PathBuf::from(root)
+                        .join("hypr")
+                        .join(sig)
+                        .join(".socket.sock")
+                })
+            });
+        Self { palettes, socket }
+    }
+
+    fn read(&self) -> Colors {
+        let mut colors = self
+            .palettes
+            .iter()
+            .find_map(|p| omarchy_colors(p))
+            .unwrap_or_default();
+        if colors.accent.is_none() {
+            colors.accent = self.socket.as_deref().and_then(hyprland_accent);
+        }
+        colors
+    }
+}
+
+enum Change {
+    Native(Colors),
+    Desktop(Appearance),
+}
+
+const APPEARANCE: &str = "org.freedesktop.appearance";
+
+fn appearance(settings: &HashMap<String, glib::Variant>) -> Appearance {
+    let accent = settings
+        .get("accent-color")
+        .and_then(|v| v.get::<(f64, f64, f64)>())
+        .filter(|&(r, g, b)| [r, g, b].into_iter().all(|n| (0.0..=1.0).contains(&n)))
+        .map(|(r, g, b)| {
+            let byte = |n: f64| (n * 255.).round() as u32;
+            byte(r) << 16 | byte(g) << 8 | byte(b)
+        });
+    Appearance {
+        light: settings.get("color-scheme").and_then(|v| v.get::<u32>()) == Some(2),
+        accent,
+    }
+}
+
+async fn watch_portal(updates: async_channel::Sender<Change>) {
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+        return;
+    };
+    let (changed, refresh) = async_channel::bounded(1);
+    let _subscription = bus.subscribe_to_signal(
+        Some("org.freedesktop.portal.Desktop"),
+        Some("org.freedesktop.portal.Settings"),
+        Some("SettingChanged"),
+        Some("/org/freedesktop/portal/desktop"),
+        Some(APPEARANCE),
+        gio::DBusSignalFlags::NONE,
+        move |_| {
+            let _ = changed.try_send(());
+        },
+    );
+    loop {
+        let result = bus
+            .call_future(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                "ReadAll",
+                Some(&(vec![APPEARANCE],).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                2000,
+            )
+            .await;
+        type Settings = HashMap<String, HashMap<String, glib::Variant>>;
+        if let Some((values,)) = result.ok().and_then(|v| v.get::<(Settings,)>())
+            && let Some(settings) = values.get(APPEARANCE)
+            && updates
+                .send(Change::Desktop(appearance(settings)))
+                .await
+                .is_err()
+        {
+            break;
+        }
+        if refresh.recv().await.is_err() {
+            break;
+        }
+    }
+}
+
+pub fn start(cx: &mut App) {
+    let (updates, changes) = async_channel::unbounded();
+    glib::MainContext::default().spawn_local(watch_portal(updates.clone()));
+    if !super::portal::sandboxed() {
+        cx.background_executor()
+            .spawn(async move {
+                let sources = NativeSources::discover();
+                let mut previous = None;
+                loop {
+                    let colors = sources.read();
+                    if previous != Some(colors) {
+                        previous = Some(colors);
+                        if updates.send(Change::Native(colors)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Timer::after(Duration::from_secs(4)).await;
+                }
+            })
+            .detach();
+    }
+    cx.spawn(async move |cx| {
+        let (mut native, mut desktop) = (Colors::default(), Appearance::default());
+        while let Ok(change) = changes.recv().await {
+            match change {
+                Change::Native(colors) => native = colors,
+                Change::Desktop(appearance) => desktop = appearance,
+            }
+            let palette = Palette::resolve(native, desktop);
+            if CURRENT.replace(palette) != palette {
+                cx.update(|cx| cx.refresh_windows()).ok();
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_accents_follow_hyprland_gradient_order() {
+        assert_eq!(
+            border_accent(r#"{"gradient":"eed70609 eeffef1b 45deg","set":true}"#),
+            Some(0xd70609)
+        );
+        assert_eq!(
+            border_accent(r#"{"gradient":"ff558877","set":false}"#),
+            None
+        );
+        assert_eq!(border_accent(r#"{"gradient":"0000ffff"}"#), None);
+        assert_eq!(border_accent(r#"{"gradient":"bad"}"#), None);
+    }
+
+    #[test]
+    fn a_replaced_omarchy_theme_is_reread_and_malformed_state_falls_back() {
+        let root = env::temp_dir().join(tributary_sdk::new_id());
+        std::fs::create_dir(&root).unwrap();
+        let state = root.join("state.toml");
+        let config = root.join("legacy.toml");
+        std::fs::write(&config, "color4 = '#f49870'\n").unwrap();
+        let sources = NativeSources {
+            palettes: vec![state.clone(), config],
+            socket: None,
+        };
+        assert_eq!(sources.read().accent, Some(0xf49870));
+        std::fs::write(&state, "accent = '#8cb371'\nbackground = '#180101'\n").unwrap();
+        assert_eq!(sources.read().accent, Some(0x8cb371));
+        let next = root.join("next.toml");
+        std::fs::write(&next, "accent = '#7e75dc'\n").unwrap();
+        std::fs::rename(next, &state).unwrap();
+        assert_eq!(sources.read().accent, Some(0x7e75dc));
+        std::fs::write(&state, "accent = [").unwrap();
+        assert_eq!(sources.read().accent, Some(0xf49870));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn system_palette_remains_readable_in_light_and_dark_modes() {
+        for (surface, native_accent) in [(0xf7f2ea, 0xffdddd), (0x080f13, 0x091123)] {
+            let colors = Colors {
+                background: Some(surface),
+                accent: Some(native_accent),
+                ..Colors::default()
+            };
+            let p = Palette::resolve(colors, Appearance::default());
+            assert_eq!(p.background, surface);
+            for bg in [
+                p.background,
+                p.panel,
+                p.card,
+                p.control,
+                p.hover,
+                p.selected,
+            ] {
+                assert!(contrast(p.text, bg) >= 4.5);
+                assert!(contrast(p.muted, bg) >= 4.5);
+            }
+            assert!(contrast(p.accent, p.control) >= 3.);
+            assert!(contrast(p.accent_text, p.hover) >= 4.5);
+            assert!(contrast(p.accent, p.on_accent) >= 4.5);
+            assert!(contrast(p.accent_hover, p.on_accent) >= 4.5);
+        }
+        assert_eq!(
+            Palette::resolve(Colors::default(), Appearance::default()),
+            OLED
+        );
+    }
+
+    #[test]
+    fn portal_supplies_light_and_accent_and_ignores_unset_color() {
+        let mut settings = HashMap::from([
+            ("accent-color".into(), (0.0, 0.5, 1.0).to_variant()),
+            ("color-scheme".into(), 2u32.to_variant()),
+        ]);
+        let host = appearance(&settings);
+        assert_eq!(
+            host,
+            Appearance {
+                light: true,
+                accent: Some(0x0080ff)
+            }
+        );
+        let native = Colors {
+            accent: Some(0x691745),
+            ..Colors::default()
+        };
+        assert_eq!(Palette::resolve(native, host).accent, 0x691745);
+        settings.insert("accent-color".into(), (-1., -1., -1.).to_variant());
+        assert_eq!(appearance(&settings).accent, None);
+    }
+}

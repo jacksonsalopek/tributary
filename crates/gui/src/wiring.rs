@@ -1,7 +1,4 @@
-use super::{
-    ACCENT, BACKGROUND, BORDER, CONTROL, MUTED, Route, SELECTED, View, column, heading, row,
-    subdued,
-};
+use super::{Route, View, column, heading, palette, row, subdued};
 use gpui::{
     Bounds, Context, CursorStyle, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString, canvas, div, fill,
@@ -66,7 +63,7 @@ impl gpui::Render for PortTip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
         column()
             .rounded_md()
-            .bg(rgb(CONTROL))
+            .bg(rgb(palette().control))
             .p_2()
             .gap_0()
             .child(self.0.clone())
@@ -97,9 +94,9 @@ impl Layout {
         });
         let compatible = drag.is_some_and(|drag| drag.anchor.connection(&socket).is_some());
         let color = match drag {
-            Some(drag) if compatible || drag.anchor == socket => ACCENT,
-            Some(_) => BORDER,
-            None => 0x91b3ae,
+            Some(drag) if compatible || drag.anchor == socket => palette().accent,
+            Some(_) => palette().border,
+            None => palette().jack,
         };
         div()
             .id(SharedString::from(format!("{socket:?}")))
@@ -114,7 +111,7 @@ impl Layout {
             } else {
                 CursorStyle::Crosshair
             })
-            .hover(|s| s.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(rgb(palette().selected)))
             .when(
                 self.modal == view.dialog.is_some() && view.cable_drag.is_none(),
                 |port| port.tooltip(move |_, cx| cx.new(|_| PortTip(label.clone())).into()),
@@ -126,7 +123,7 @@ impl Layout {
                     .rounded_full()
                     .border_2()
                     .border_color(rgb(color))
-                    .bg(rgb(BACKGROUND)),
+                    .bg(rgb(palette().background)),
             )
             .child(
                 canvas(
@@ -226,9 +223,9 @@ impl Layout {
                 // while an available one retains its hollow center.
                 for center in plugged {
                     let cap = Bounds::centered_at(center, size(px(8.), px(8.)));
-                    window.paint_quad(fill(cap, rgb(BACKGROUND)).corner_radii(px(4.)));
+                    window.paint_quad(fill(cap, rgb(palette().background)).corner_radii(px(4.)));
                     let pin = Bounds::centered_at(center, size(px(4.), px(4.)));
-                    window.paint_quad(fill(pin, rgb(ACCENT)).corner_radii(px(2.)));
+                    window.paint_quad(fill(pin, rgb(palette().accent)).corner_radii(px(2.)));
                 }
                 if let Some(drag) = &drag
                     && drag.moved
@@ -378,11 +375,11 @@ pub fn disconnect_target(cx: &Context<View>) -> impl IntoElement {
                 .occlude()
                 .cursor(CursorStyle::ClosedHand)
                 .rounded_lg()
-                .bg(rgb(CONTROL))
+                .bg(rgb(palette().control))
                 .border_1()
-                .border_color(rgb(0xca807e))
-                .text_color(rgb(0xffb4ae))
-                .hover(|s| s.bg(rgb(0x502725)))
+                .border_color(rgb(palette().meter_clip))
+                .text_color(rgb(palette().meter_clip))
+                .hover(|s| s.bg(rgb(palette().danger_surface)))
                 .px_4()
                 .py_2()
                 .child("Drop to disconnect")
@@ -503,7 +500,7 @@ impl Curve {
         builder.move_to(self.from);
         builder.cubic_bezier_to(self.to, self.a, self.b);
         if let Ok(path) = builder.build() {
-            let color: gpui::Hsla = rgb(ACCENT).into();
+            let color: gpui::Hsla = rgb(palette().accent).into();
             window.paint_path(path, color.opacity(if active { 1. } else { 0.68 }));
         }
     }
@@ -589,7 +586,7 @@ impl Editor {
             column()
                 .flex_1()
                 .gap_0()
-                .bg(rgb(super::CARD))
+                .bg(rgb(palette().card))
                 .rounded_md()
                 .child(
                     heading(title.clone())
@@ -600,7 +597,7 @@ impl Editor {
                         .py_2()
                         .text_sm()
                         .border_b_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(palette().border))
                         .when(view.cable_drag.is_none(), |title_row| {
                             title_row.tooltip(super::hint(title))
                         }),
@@ -634,7 +631,7 @@ impl Editor {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(palette().muted))
                                         .child(label),
                                 )
                                 .child(jack)

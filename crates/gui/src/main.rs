@@ -2,7 +2,9 @@ mod controls;
 mod input;
 mod portal;
 mod service;
+mod theme;
 mod wiring;
+use theme::palette;
 
 use controls::{glyph, hint, icon_button, icons, switch};
 use gio::prelude::*;
@@ -25,16 +27,6 @@ use tributary_sdk::{
 };
 
 const APP_ID: &str = "audio.fluid.Tributary";
-const BACKGROUND: u32 = 0x000000;
-const PANEL: u32 = 0x0b0d0e;
-const CARD: u32 = 0x151819;
-const CONTROL: u32 = 0x202425;
-const HOVER: u32 = 0x303738;
-const BORDER: u32 = 0x343a3c;
-const TEXT: u32 = 0xedf3f2;
-const MUTED: u32 = 0xa8b4b3;
-const ACCENT: u32 = 0x77dfd3;
-const SELECTED: u32 = 0x193936;
 
 fn main() {
     let registration = gio::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
@@ -45,6 +37,7 @@ fn main() {
 
     let application = Application::new().with_assets(controls::Icons);
     application.run(|cx: &mut App| {
+        theme::start(cx);
         input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.on_window_closed(|cx| {
@@ -692,7 +685,7 @@ fn heading(label: impl Into<gpui::SharedString>) -> gpui::Div {
 }
 
 fn subdued(label: impl Into<gpui::SharedString>) -> gpui::Div {
-    div().text_color(rgb(MUTED)).child(label.into())
+    div().text_color(rgb(palette().muted)).child(label.into())
 }
 
 fn patch_node() -> gpui::Div {
@@ -700,8 +693,8 @@ fn patch_node() -> gpui::Div {
         .gap_0()
         .rounded_lg()
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(CARD))
+        .border_color(rgb(palette().border))
+        .bg(rgb(palette().card))
 }
 
 fn level_meter(peak: f32) -> impl IntoElement {
@@ -719,13 +712,13 @@ fn level_meter(peak: f32) -> impl IntoElement {
             for index in 0..segments {
                 let threshold = -3. * (segments - 1 - index) as f32;
                 let color = if db < threshold || !peak.is_finite() {
-                    CONTROL
+                    palette().control
                 } else if threshold == 0. {
-                    0xef8877
+                    palette().meter_clip
                 } else if threshold >= -6. {
-                    0xe4bb7e
+                    palette().meter_warning
                 } else {
-                    ACCENT
+                    palette().accent
                 };
                 let origin = gpui::point(bounds.origin.x + stride * index as f32, bounds.origin.y);
                 let segment = Bounds::new(origin, size(stride - gap, bounds.size.height));
@@ -748,9 +741,9 @@ fn button(
         .py_1()
         .rounded_md()
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(CONTROL))
-        .hover(|style| style.bg(rgb(HOVER)))
+        .border_color(rgb(palette().border))
+        .bg(rgb(palette().control))
+        .hover(|style| style.bg(rgb(palette().hover)))
         .child(label.into())
 }
 
@@ -771,8 +764,8 @@ fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
                     .px_2()
                     .py_1()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(ACCENT))
-                    .hover(|style| style.bg(rgb(SELECTED)))
+                    .text_color(rgb(palette().accent_text))
+                    .hover(|style| style.bg(rgb(palette().selected)))
                     .child("Undo"),
             )
         })
@@ -785,9 +778,9 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
         .h(px(36.))
         .flex_shrink_0()
         .px_2()
-        .bg(rgb(BACKGROUND))
+        .bg(rgb(palette().background))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(palette().border))
         .child(
             row()
                 .h_full()
@@ -797,7 +790,7 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
                 .child(
                     glyph("tributary-mark.svg")
                         .size(px(18.))
-                        .text_color(rgb(ACCENT)),
+                        .text_color(rgb(palette().accent_text)),
                 )
                 .child(heading("Tributary").text_sm())
                 .on_mouse_down(gpui::MouseButton::Left, move |event, window, _| {
@@ -878,8 +871,8 @@ impl gpui::Render for View {
             .gap_0()
             .size_full()
             .relative()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette().background))
+            .text_color(rgb(palette().text))
             .text_sm()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
@@ -940,8 +933,8 @@ impl gpui::Render for View {
                         .rounded_lg()
                         .shadow_md()
                         .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(CARD))
+                        .border_color(rgb(palette().border))
+                        .bg(rgb(palette().card))
                         .px_3()
                         .py_2(),
                 )
@@ -961,13 +954,13 @@ impl View {
 
     fn connection_status(&self) -> gpui::Div {
         let (status, color) = if self.snapshot.is_none() {
-            ("Waiting for service", MUTED)
+            ("Waiting for service", palette().muted)
         } else if let Some(error) = &self.status.error {
-            (error.as_str(), MUTED)
+            (error.as_str(), palette().muted)
         } else if self.status.connected {
-            ("PipeWire connected", ACCENT)
+            ("PipeWire connected", palette().accent)
         } else {
-            ("Connecting to PipeWire…", MUTED)
+            ("Connecting to PipeWire…", palette().muted)
         };
         row()
             .gap(px(7.))
@@ -998,7 +991,7 @@ impl View {
                     .pr_2()
                     .flex_shrink_0()
                     .rounded_md()
-                    .when(selected, |item| item.bg(rgb(SELECTED)))
+                    .when(selected, |item| item.bg(rgb(palette().selected)))
                     .child(
                         controls::action("select", cx, move |view, _, _| {
                             view.select(Some(select_id.clone()))
@@ -1011,18 +1004,22 @@ impl View {
                         .items_center()
                         .gap(px(11.))
                         .px_3()
-                        .hover(|style| style.bg(rgb(HOVER)))
+                        .hover(|style| style.bg(rgb(palette().hover)))
                         .child(glyph("device.svg").text_color(rgb(if peak > 0.002 {
-                            ACCENT
+                            palette().accent
                         } else {
-                            MUTED
+                            palette().muted
                         })))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                                .text_color(rgb(if selected {
+                                    palette().text
+                                } else {
+                                    palette().muted
+                                }))
                                 .when(selected, |name| name.font_weight(gpui::FontWeight::MEDIUM))
                                 .child(device.name.clone()),
                         )
@@ -1053,9 +1050,9 @@ impl View {
             .h_full()
             .gap_0()
             .flex_shrink_0()
-            .bg(rgb(PANEL))
+            .bg(rgb(palette().panel))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(palette().border))
             .when(narrow, |sidebar| sidebar.w_full())
             .when(!narrow, |sidebar| sidebar.w(px(240.)))
             .when(show_brand, |sidebar| {
@@ -1068,7 +1065,7 @@ impl View {
                         .child(
                             glyph("tributary-mark.svg")
                                 .size(px(25.))
-                                .text_color(rgb(ACCENT)),
+                                .text_color(rgb(palette().accent_text)),
                         )
                         .child(heading("Tributary").text_lg()),
                 )
@@ -1127,7 +1124,7 @@ impl View {
                     .py_3()
                     .gap_0()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(palette().border))
                     .flex_shrink_0()
                     .child(self.connection_status().flex_1())
                     .child(icon_button(
@@ -1203,7 +1200,7 @@ impl View {
             .py(if narrow { px(12.) } else { px(18.) })
             .flex_shrink_0()
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(palette().border))
             .child(
                 row()
                     .gap_2()
@@ -1346,7 +1343,7 @@ impl View {
                             .when(!narrow, |name| name.justify_center())
                             .px_2()
                             .rounded_md()
-                            .hover(|style| style.bg(rgb(HOVER)))
+                            .hover(|style| style.bg(rgb(palette().hover)))
                             .child(div().min_w_0().truncate().child(label.clone()))
                             .when(self.show_workspace_hints(), |name| {
                                 name.tooltip(hint(format!("Rename {label}")))
@@ -1355,7 +1352,7 @@ impl View {
                             .h(px(42.))
                             .px_1()
                             .gap_1()
-                            .when(index > 0, |r| r.border_t_1().border_color(rgb(CONTROL)))
+                            .when(index > 0, |r| r.border_t_1().border_color(rgb(palette().control)))
                             .when(!narrow, |row| row.child(layout.port(
                                 wiring::Socket::Input(channel as u8), format!("Receive · {label}").into(),
                                 &device.id, self, cx,
@@ -1377,10 +1374,15 @@ impl View {
             row()
                 .justify_between()
                 .h(px(32.))
-                .child(heading(title).text_color(rgb(MUTED)))
+                .child(heading(title).text_color(rgb(palette().muted)))
         };
-        let empty =
-            |label: &'static str| subdued(label).text_sm().p_3().bg(rgb(PANEL)).rounded_lg();
+        let empty = |label: &'static str| {
+            subdued(label)
+                .text_sm()
+                .p_3()
+                .bg(rgb(palette().panel))
+                .rounded_lg()
+        };
         let diagram = div()
             .relative()
             .flex()
@@ -1491,8 +1493,8 @@ impl View {
             column()
                 .gap_0()
                 .py_1()
-                .bg(rgb(PANEL))
-                .border_color(rgb(CONTROL))
+                .bg(rgb(palette().panel))
+                .border_color(rgb(palette().control))
                 .when(side_jacks, |bank| {
                     bank.flex_shrink_0()
                         .px_1()
@@ -1512,7 +1514,7 @@ impl View {
                         .min_w_0()
                         .text_size(px(13.))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(palette().text))
                         .truncate()
                         .child(label);
                     let channel = row().gap_1().w_full().when(side_jacks, |r| r.h(px(42.)));
@@ -1534,9 +1536,9 @@ impl View {
                 row()
                     .justify_between()
                     .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
-                        ACCENT
+                        palette().accent
                     } else {
-                        MUTED
+                        palette().muted
                     })))
                     .child(heading(route.name.clone()).flex_1().min_w_0().truncate())
                     .child(switch(
@@ -1699,10 +1701,10 @@ impl View {
                 .items_center()
                 .gap_1()
                 .rounded_md()
-                .bg(rgb(CONTROL))
-                .hover(|s| s.bg(rgb(HOVER)))
+                .bg(rgb(palette().control))
+                .hover(|s| s.bg(rgb(palette().hover)))
                 .text_xs()
-                .child(glyph(icons::GAIN).text_color(rgb(MUTED)))
+                .child(glyph(icons::GAIN).text_color(rgb(palette().muted)))
                 .child(gain_label)
                 .when(
                     self.show_workspace_hints() && !cx.has_active_drag(),
@@ -1726,7 +1728,9 @@ impl View {
                     },
                 )
                 .when(muted, |button| {
-                    button.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
+                    button
+                        .bg(rgb(palette().selected))
+                        .text_color(rgb(palette().accent_text))
                 }),
             )
     }
@@ -1760,10 +1764,10 @@ impl View {
                     .px_4()
                     .rounded_md()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(BACKGROUND))
-                    .bg(rgb(ACCENT))
-                    .hover(|style| style.bg(rgb(0x9deae1)))
-                    .focus(|style| style.border_color(rgb(TEXT))),
+                    .text_color(rgb(palette().on_accent))
+                    .bg(rgb(palette().accent))
+                    .hover(|style| style.bg(rgb(palette().accent_hover)))
+                    .focus(|style| style.border_color(rgb(palette().text))),
             )
         };
         let (title, body, width) = match dialog {
@@ -1830,7 +1834,7 @@ impl View {
                         .rounded_md()
                         .flex()
                         .items_center()
-                        .hover(|style| style.bg(rgb(CONTROL)))
+                        .hover(|style| style.bg(rgb(palette().control)))
                         .child(div().min_w_0().truncate().child(name.clone()))
                     });
                     list = list.child(
@@ -1842,7 +1846,7 @@ impl View {
                                 group.child(
                                     heading(*section)
                                         .text_xs()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(palette().muted))
                                         .px_2()
                                         .pb_1(),
                                 )
@@ -1879,7 +1883,7 @@ impl View {
                         .justify_between()
                         .child(div().flex_1().child(label))
                 };
-                let divider = || div().h(px(1.)).bg(rgb(BORDER));
+                let divider = || div().h(px(1.)).bg(rgb(palette().border));
                 let step = |increase: bool| {
                     let (id, label, description, next) = if increase {
                         (
@@ -1903,10 +1907,10 @@ impl View {
                                 item.default_channels = next;
                             }
                         })
-                        .hover(|style| style.bg(rgb(HOVER)))
+                        .hover(|style| style.bg(rgb(palette().hover)))
                         .tooltip(hint(description))
                     } else {
-                        div().id(id).text_color(rgb(MUTED)).opacity(0.45)
+                        div().id(id).text_color(rgb(palette().muted)).opacity(0.45)
                     };
                     control
                         .size(px(28.))
@@ -1954,7 +1958,7 @@ impl View {
                                         row()
                                             .gap_0()
                                             .rounded_md()
-                                            .bg(rgb(CONTROL))
+                                            .bg(rgb(palette().control))
                                             .child(step(false))
                                             .child(
                                                 div().w(px(26.)).text_center().child(
@@ -1997,8 +2001,8 @@ impl View {
                     .gap_0()
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(PANEL))
+                    .border_color(rgb(palette().border))
+                    .bg(rgb(palette().panel))
                     .shadow_lg()
                     .child(
                         row()
@@ -2007,7 +2011,7 @@ impl View {
                             .h(px(54.))
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(palette().border))
                             .child(heading(title).text_base())
                             .child(icon_button(
                                 "close-dialog",
@@ -2035,7 +2039,7 @@ impl View {
                                 .w_full()
                                 .flex_shrink_0()
                                 .border_t_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(rgb(palette().border))
                                 .px_4()
                                 .py_2(),
                         )
