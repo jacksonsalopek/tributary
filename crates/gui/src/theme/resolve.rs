@@ -96,8 +96,8 @@ pub(crate) struct GainColors {
 }
 
 impl Palette {
-    pub(crate) fn gain_colors(self, subdued: bool) -> GainColors {
-        if !subdued {
+    pub(crate) fn gain_colors(self, enabled: bool, muted: bool) -> GainColors {
+        if enabled && !muted {
             return GainColors {
                 rail: self.border,
                 fill: self.accent,
@@ -113,12 +113,22 @@ impl Palette {
         let hover = gray(self.hover);
         let ink = gray(self.text);
         let dim = mix(surface, ink, 0.36);
-        let thumb = readable(gray(self.muted), hover, 4.5);
+        // The card already dims its children when disabled. Start with full
+        // text ink there so the percentage and focus ring remain legible.
+        let (fill_contrast, thumb, detail) = if enabled {
+            (
+                3.,
+                readable(gray(self.muted), hover, 4.5),
+                readable(dim, surface, 4.5),
+            )
+        } else {
+            (5., ink, ink)
+        };
         GainColors {
             rail,
-            fill: readable(dim, rail, 3.),
+            fill: readable(dim, rail, fill_contrast),
             thumb,
-            detail: readable(dim, surface, 4.5),
+            detail,
             hover,
             focus: thumb,
         }
@@ -178,8 +188,8 @@ mod tests {
                 Appearance::default(),
             );
             for palette in [theme, theme.minimal()] {
-                let active = palette.gain_colors(false);
-                let muted = palette.gain_colors(true);
+                let active = palette.gain_colors(true, false);
+                let muted = palette.gain_colors(true, true);
                 assert_eq!(active.fill, palette.accent);
                 assert_ne!(muted.fill, active.fill);
                 for color in [
@@ -196,6 +206,16 @@ mod tests {
                 assert!(contrast(muted.fill, muted.rail) >= 3.);
                 assert!(contrast(muted.detail, palette.card) >= 4.5);
                 assert!(contrast(muted.thumb, muted.hover) >= 4.5);
+
+                let disabled = palette.gain_colors(false, false);
+                assert_eq!(disabled, palette.gain_colors(false, true));
+                let opacity = f64::from(crate::INACTIVE_ROUTE_OPACITY);
+                let dim_card = mix(palette.panel, palette.card, opacity);
+                let dim_rail = mix(dim_card, disabled.rail, opacity);
+                let dim_hover = mix(dim_card, disabled.hover, opacity);
+                assert!(contrast(mix(dim_card, disabled.detail, opacity), dim_card) >= 4.5);
+                assert!(contrast(mix(dim_rail, disabled.fill, opacity), dim_rail) >= 3.);
+                assert!(contrast(mix(dim_hover, disabled.focus, opacity), dim_hover) >= 3.);
             }
         }
     }

@@ -197,7 +197,7 @@ impl View {
     }
 
     pub(super) fn volume_slider(&self, device: &Device, route: &Route, cx: &Context<Self>) -> Div {
-        let colors = palette().gain_colors(route.controls.mute || !route.enabled(device));
+        let colors = palette().gain_colors(route.enabled(device), route.controls.mute);
         let device = device.id.clone();
         let route_id = route.id.clone();
         let saved = route.controls.gain;
