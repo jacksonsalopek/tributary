@@ -59,6 +59,8 @@ mod channel_tests {
             kind: EndpointKind::Output,
             channels: 2,
             channel_positions: vec![],
+            application_id: None,
+            icon_name: None,
             property: None,
             value: None,
         };
@@ -67,6 +69,8 @@ mod channel_tests {
             kind: EndpointKind::Application,
             name: "Player".into(),
             channels,
+            application_id: None,
+            icon_name: None,
             property: Some(property),
             value: Some("Player".into()),
             channel_positions: vec![],

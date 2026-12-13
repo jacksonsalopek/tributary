@@ -1,3 +1,4 @@
+mod app_icons;
 mod controls;
 mod input;
 mod meter_layer;
@@ -44,6 +45,7 @@ fn main() {
     let application = Application::new().with_assets(controls::Icons);
     application.run(|cx: &mut App| {
         theme::start(cx);
+        app_icons::start(cx);
         input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.on_window_closed(|cx| {
@@ -99,7 +101,13 @@ fn main() {
 
 type Edit = Rc<dyn Fn(&mut Config)>;
 type TextEdit = Rc<dyn Fn(&mut View, String) -> bool>;
-type Sections = Vec<(&'static str, Vec<(String, Edit)>)>;
+struct Choice {
+    name: String,
+    app: Option<app_icons::Identity>,
+    edit: Edit,
+}
+
+type Sections = Vec<(&'static str, Vec<Choice>)>;
 
 enum Dialog {
     Text {
@@ -540,9 +548,10 @@ impl View {
         for endpoint in outputs {
             let name = endpoint.name.clone();
             let device = id.to_owned();
-            choices.push((
+            choices.push(Choice {
                 name,
-                Rc::new(move |config: &mut Config| {
+                app: None,
+                edit: Rc::new(move |config: &mut Config| {
                     if let Some(device) = config.device_mut(&device) {
                         device.monitors.push(Monitor::new(
                             &endpoint.name,
@@ -551,8 +560,8 @@ impl View {
                             endpoint.channels,
                         ));
                     }
-                }) as Edit,
-            ));
+                }),
+            });
         }
         self.picker("Add Monitor", vec![("Output Devices", choices)], window, cx);
     }
@@ -581,19 +590,22 @@ impl View {
                     endpoint.channels,
                 )),
                 EndpointKind::Application => {
-                    if let (Some(property), Some(value)) = (endpoint.property, endpoint.value)
+                    if let (Some(property), Some(value)) =
+                        (endpoint.property, endpoint.value.clone())
                         && seen.insert((property.key(), value.clone()))
                     {
-                        apps.push(source_choice(
+                        let mut choice = source_choice(
                             id,
-                            endpoint.name,
+                            endpoint.name.clone(),
                             SourceKind::Application {
                                 property,
                                 value,
                                 mute_when_capturing: true,
                             },
                             endpoint.channels,
-                        ));
+                        );
+                        choice.app.as_mut().unwrap().with_endpoint(&endpoint);
+                        apps.push(choice);
                     }
                 }
                 EndpointKind::Output => {}
@@ -619,7 +631,7 @@ impl View {
                 _ => (AppProperty::Name, app.name().to_string()),
             };
             if seen.insert((property.key(), value.clone())) {
-                apps.push(source_choice(
+                let mut choice = source_choice(
                     id,
                     app.display_name().to_string(),
                     SourceKind::Application {
@@ -628,10 +640,12 @@ impl View {
                         mute_when_capturing: true,
                     },
                     2,
-                ));
+                );
+                choice.app.as_mut().unwrap().desktop_id = app.id().map(|id| id.to_string());
+                apps.push(choice);
             }
         }
-        apps.sort_by_key(|(name, _)| name.to_lowercase());
+        apps.sort_by_key(|choice| choice.name.to_lowercase());
         let upstream = self
             .snapshot
             .as_ref()
@@ -676,12 +690,12 @@ impl View {
     }
 }
 
-fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> (String, Edit) {
+fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> Choice {
     let id = id.to_owned();
-    let title = name.clone();
-    (
-        title,
-        Rc::new(move |config| {
+    Choice {
+        app: app_icons::Identity::source(&kind, &name),
+        name: name.clone(),
+        edit: Rc::new(move |config| {
             if let Some(device) = config.device_mut(&id) {
                 device.sources.push(Source::new(
                     name.clone(),
@@ -691,7 +705,7 @@ fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> (Str
                 ));
             }
         }),
-    )
+    }
 }
 
 fn column() -> gpui::Div {
@@ -1685,11 +1699,18 @@ impl View {
             .px_3()
             .border_b_1()
             .border_color(rgb(palette().control))
-            .child(glyph(route.icon).size(px(20.)).text_color(rgb(if enabled {
-                palette().accent
+            .child(if let Some(app) = &route.app {
+                app.icon(enabled).into_any_element()
             } else {
-                palette().muted
-            })))
+                glyph(route.icon)
+                    .size(px(20.))
+                    .text_color(rgb(if enabled {
+                        palette().accent
+                    } else {
+                        palette().muted
+                    }))
+                    .into_any_element()
+            })
             .child(
                 heading(route.name.clone())
                     .id("route-name")
@@ -1869,16 +1890,16 @@ impl View {
                     let filtered: Vec<_> = entries
                         .iter()
                         .enumerate()
-                        .filter(|(_, (name, _))| name.to_lowercase().contains(&query))
+                        .filter(|(_, choice)| choice.name.to_lowercase().contains(&query))
                         .collect();
                     if filtered.is_empty() {
                         continue;
                     }
                     any = true;
                     // The pass-through group contains just its namesake choice.
-                    let show_heading = entries.len() != 1 || entries[0].0 != *section;
-                    let choices = filtered.into_iter().map(|(index, (name, edit))| {
-                        let edit = edit.clone();
+                    let show_heading = entries.len() != 1 || entries[0].name != *section;
+                    let choices = filtered.into_iter().map(|(index, choice)| {
+                        let edit = choice.edit.clone();
                         controls::action(("choice", index), cx, move |view, window, _| {
                             if view.snapshot.as_ref().map(|snapshot| snapshot.revision)
                                 != Some(revision)
@@ -1900,7 +1921,10 @@ impl View {
                         .flex()
                         .items_center()
                         .hover(|style| style.bg(rgb(palette().control)))
-                        .child(div().min_w_0().truncate().child(name.clone()))
+                        .when_some(choice.app.as_ref(), |row, app| {
+                            row.gap_2().child(app.icon(true))
+                        })
+                        .child(div().min_w_0().truncate().child(choice.name.clone()))
                     });
                     list = list.child(
                         column()
@@ -2120,6 +2144,7 @@ impl View {
 struct Route {
     id: String,
     icon: &'static str,
+    app: Option<app_icons::Identity>,
     name: String,
     controls: Controls,
     wires: Vec<Wire>,
@@ -2165,6 +2190,23 @@ impl Route {
         };
         Self {
             id: source.id.clone(),
+            app: app_icons::Identity::source(&source.kind, &source.name).map(|mut app| {
+                if let SourceKind::Application {
+                    property, value, ..
+                } = &source.kind
+                    && let Some(endpoint) =
+                        status.application_endpoint(*property, value).or_else(|| {
+                            status.endpoints.iter().find(|entry| {
+                                entry.kind == EndpointKind::Application
+                                    && *property == AppProperty::Name
+                                    && entry.name == *value
+                            })
+                        })
+                {
+                    app.with_endpoint(endpoint);
+                }
+                app
+            }),
             icon: match &source.kind {
                 SourceKind::PassThru => icons::PASS_THRU,
                 SourceKind::Hardware { .. } => icons::INPUT,
@@ -2192,6 +2234,7 @@ impl Route {
             .unwrap_or(0);
         Self {
             id: monitor.id.clone(),
+            app: None,
             icon: icons::OUTPUT,
             name: monitor.name.clone(),
             controls: monitor.controls.clone(),

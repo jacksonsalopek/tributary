@@ -174,13 +174,17 @@ impl Graph {
     }
 
     fn application<'a>(&'a self, props: &'a Properties, property: AppProperty) -> &'a str {
-        let value = prop(props, property.key());
+        self.app_property(props, property.key())
+    }
+
+    fn app_property<'a>(&'a self, props: &'a Properties, key: &str) -> &'a str {
+        let value = prop(props, key);
         if !value.is_empty() {
             return value;
         }
         number(props, "client.id")
             .and_then(|id| self.clients.get(&id))
-            .map_or("", |client| prop(client, property.key()))
+            .map_or("", |client| prop(client, key))
     }
 
     fn endpoints(&self) -> Vec<Endpoint> {
@@ -228,7 +232,14 @@ impl Graph {
                     .take(64)
                     .map(|port| prop(&self.ports[port], "audio.channel").to_owned())
                     .collect();
+                let hint = |key| {
+                    let value = self.app_property(props, key);
+                    (kind == EndpointKind::Application && !value.is_empty())
+                        .then(|| value.to_owned())
+                };
                 Some(Endpoint {
+                    application_id: hint("application.id"),
+                    icon_name: hint("application.icon-name"),
                     node: node.into(),
                     name: name.into(),
                     kind,
