@@ -477,6 +477,7 @@ impl Router {
         let mut jack_plans = HashMap::new();
         let mut active_links = HashSet::new();
         let mut muted_apps = HashSet::new();
+        let mut prepare_capture_sink = false;
         let captured = graph.captured_nodes();
         for device in config.devices.iter().filter(|device| device.enabled) {
             let count = device.channels.len();
@@ -532,10 +533,6 @@ impl Router {
                         Some(route_gain(&source.controls)),
                     ),
                 );
-                let (Some(route), Some(destination)) = (graph.node(&name), graph.node(&output))
-                else {
-                    continue;
-                };
                 let inputs: Vec<_> = match &source.kind {
                     SourceKind::PassThru => graph.node(&sink).into_iter().collect(),
                     SourceKind::Device { device } => {
@@ -562,6 +559,19 @@ impl Router {
                         })
                         .collect(),
                 };
+                let capture_mute = !source.wires.is_empty()
+                    && matches!(
+                        source.kind,
+                        SourceKind::Application {
+                            mute_when_capturing: true,
+                            ..
+                        }
+                    );
+                prepare_capture_sink |= capture_mute && !inputs.is_empty();
+                let (Some(route), Some(destination)) = (graph.node(&name), graph.node(&output))
+                else {
+                    continue;
+                };
                 let key = tributary_sdk::metering::route_key(&device.id, &source.id);
                 let width = inputs
                     .iter()
@@ -585,16 +595,7 @@ impl Router {
                     }
                 }
                 requested_meters.insert(key, legacy);
-                if !source.wires.is_empty()
-                    && captured.contains(&destination)
-                    && matches!(
-                        source.kind,
-                        SourceKind::Application {
-                            mute_when_capturing: true,
-                            ..
-                        }
-                    )
-                {
+                if capture_mute && captured.contains(&destination) {
                     muted_apps.extend(inputs.iter().copied());
                 }
                 if !inputs.is_empty() {
@@ -664,7 +665,10 @@ impl Router {
             let redirect = metadata.redirect(&muted_apps, graph);
             warning = redirect.warning;
             pending |= redirect.pending;
-            if !muted_apps.is_empty() || graph.silent_sink_linked() {
+            if prepare_capture_sink
+                || graph.silent_sink_linked()
+                || (redirect.pending && self.nodes.contains_key(SILENT_SINK))
+            {
                 wanted.insert(
                     SILENT_SINK.into(),
                     (
@@ -955,8 +959,8 @@ fn session(
                 } else if shutdown_sync.get().is_none() {
                     let graph = graph.borrow();
                     if let Some((_, metadata)) = metadata.borrow().as_ref() {
-                        metadata.redirect(&HashSet::new(), &graph);
-                        if graph.silent_sink_linked() {
+                        let restore = metadata.redirect(&HashSet::new(), &graph);
+                        if restore.pending || graph.silent_sink_linked() {
                             return;
                         }
                     }
