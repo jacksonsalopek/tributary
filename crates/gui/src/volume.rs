@@ -27,7 +27,23 @@ struct Track {
     width: Pixels,
 }
 
+#[derive(Debug, PartialEq)]
+enum Press {
+    Reset,
+    Drag { thumb_offset: Option<Pixels> },
+}
+
 impl Track {
+    fn press(self, x: Pixels, gain: f32, click_count: usize) -> Press {
+        if click_count == 2 {
+            return Press::Reset;
+        }
+        let offset = x - self.x(gain);
+        Press::Drag {
+            thumb_offset: (offset.abs() <= px(THUMB / 2.)).then_some(offset),
+        }
+    }
+
     fn from_bounds(bounds: Bounds<Pixels>) -> Self {
         Self {
             left: bounds.left() + px(THUMB / 2.),
@@ -233,14 +249,30 @@ impl View {
                     .focus(|s| s.border_color(rgb(palette().accent)))
                     .hover(|s| s.bg(rgb(palette().hover)))
                     .when(self.show_workspace_hints(), |d| {
-                        d.tooltip(hint(format!("{} volume", route.name)))
+                        d.tooltip(hint(format!(
+                            "{} volume · Double-click to reset to 100%",
+                            route.name
+                        )))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
                             let Some(track) = measured.get() else { return };
+                            let Some(saved) = view.snapshot.as_ref().and_then(|snapshot| {
+                                route_gain(&snapshot.config, &device, &route_id)
+                            }) else {
+                                return;
+                            };
                             let pressed = event.position.x;
-                            let offset = pressed - track.x(saved);
+                            let Press::Drag { thumb_offset } =
+                                track.press(pressed, saved, event.click_count)
+                            else {
+                                view.volume_drag = None;
+                                view.set_gain(&device, &route_id, saved, 1.);
+                                cx.notify();
+                                cx.stop_propagation();
+                                return;
+                            };
                             let preview = cx.spawn(async move |view, cx| {
                                 loop {
                                     gpui::Timer::after(PREVIEW_INTERVAL).await;
@@ -262,7 +294,7 @@ impl View {
                                 route: route_id.clone(),
                                 track,
                                 pressed,
-                                thumb_offset: (offset.abs() <= px(THUMB / 2.)).then_some(offset),
+                                thumb_offset,
                                 original: saved,
                                 applied: saved,
                                 value: saved,
@@ -319,6 +351,29 @@ mod tests {
         assert_eq!(track.gain(track.x(1.) + px(1.)), 1.);
         assert_eq!(track.gain(px(-100.)), 0.);
         assert_eq!(track.gain(px(200.)), 4.);
+    }
+
+    #[test]
+    fn double_click_resets_anywhere_and_other_presses_grab_or_seek() {
+        let track = Track {
+            left: px(10.),
+            width: px(120.),
+        };
+        for count in [1, 3] {
+            assert_eq!(
+                track.press(track.x(0.5) + px(3.), 0.5, count),
+                Press::Drag {
+                    thumb_offset: Some(px(3.))
+                }
+            );
+            assert_eq!(
+                track.press(track.x(3.), 0.5, count),
+                Press::Drag { thumb_offset: None }
+            );
+        }
+        for position in [0., 0.5, 1., 4.] {
+            assert_eq!(track.press(track.x(position), 0.5, 2), Press::Reset);
+        }
     }
 
     #[test]
