@@ -1377,15 +1377,24 @@ impl View {
         } else {
             &route.inputs
         };
+        let side_jacks = !narrow
+            && labels.len() <= 2
+            && labels
+                .iter()
+                .all(|name| matches!(name.as_str(), "Left" | "Right" | "L" | "R" | "Mono"));
         let ports = || {
             column()
                 .gap_0()
-                .px_2()
                 .py_1()
                 .bg(rgb(PANEL))
-                .border_t_1()
                 .border_color(rgb(CONTROL))
-                .rounded_b_lg()
+                .when(side_jacks, |bank| {
+                    bank.flex_shrink_0()
+                        .px_1()
+                        .when(monitor, |bank| bank.border_r_1().rounded_l_lg())
+                        .when(!monitor, |bank| bank.border_l_1().rounded_r_lg())
+                })
+                .when(!side_jacks, |bank| bank.px_2().border_t_1().rounded_b_lg())
                 .children(labels.iter().enumerate().map(|(index, label)| {
                     let socket = if monitor {
                         wiring::Socket::Monitor(route.id.clone(), index as u8)
@@ -1400,10 +1409,11 @@ impl View {
                         .text_color(rgb(MUTED))
                         .truncate()
                         .child(label);
+                    let channel = row().gap_1().w_full().when(side_jacks, |r| r.h(px(42.)));
                     if monitor {
-                        row().w_full().child(jack).child(name)
+                        channel.child(jack).child(name)
                     } else {
-                        row().w_full().justify_end().child(name).child(jack)
+                        channel.justify_end().child(name).child(jack)
                     }
                 }))
         };
@@ -1538,7 +1548,11 @@ impl View {
             });
         patch_node()
             .id(gpui::SharedString::from(route.id.clone()))
-            .child(body)
+            .when(side_jacks, |node| {
+                node.flex_row()
+                    .when(monitor, |node| node.flex_row_reverse())
+            })
+            .child(body.when(side_jacks, |body| body.flex_1()))
             .when(!narrow, |node| node.child(ports()))
     }
 
