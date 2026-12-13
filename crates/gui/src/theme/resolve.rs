@@ -54,7 +54,12 @@ impl ThemeState {
         let light = match self.prefs.mode {
             ColorMode::Light => true,
             ColorMode::Dark => false,
-            ColorMode::Match => colors.background.map(is_light).or(host.light).or(native_light).unwrap_or(false),
+            ColorMode::Match => colors
+                .background
+                .map(is_light)
+                .or(host.light)
+                .or(native_light)
+                .unwrap_or(false),
         };
         host.light = Some(light);
         if colors.background.is_some_and(|bg| is_light(bg) != light) {
@@ -81,7 +86,11 @@ impl Palette {
         let colors = Colors {
             background: Some(gray(self.background)),
             foreground: Some(gray(self.text)),
-            accent: Some(if is_light(self.background) { 0x454545 } else { 0xcacaca }),
+            accent: Some(if is_light(self.background) {
+                0x454545
+            } else {
+                0xcacaca
+            }),
             warning: Some(self.meter_warning),
             danger: Some(self.meter_clip),
             ..Colors::default()
@@ -101,7 +110,11 @@ impl Palette {
 // Neutral sRGB with the same relative luminance as the original surface.
 fn gray(color: u32) -> u32 {
     let y = luminance(color);
-    let value = if y <= 0.0031308 { 12.92 * y } else { 1.055 * y.powf(1. / 2.4) - 0.055 };
+    let value = if y <= 0.0031308 {
+        12.92 * y
+    } else {
+        1.055 * y.powf(1. / 2.4) - 0.055
+    };
     (value * 255.).round() as u32 * 0x010101
 }
 
@@ -119,9 +132,15 @@ mod tests {
                     ..Colors::default()
                 }),
                 hyprland: MeterGradient::parse("ff00e9c8 ff6272ef 90deg"),
-                gtk: Some(Appearance { light: Some(true), accent: Some(0x5159a9) }),
+                gtk: Some(Appearance {
+                    light: Some(true),
+                    accent: Some(0x5159a9),
+                }),
             },
-            desktop: Appearance { light: Some(false), accent: Some(0xa85005) },
+            desktop: Appearance {
+                light: Some(false),
+                accent: Some(0xa85005),
+            },
             ..ThemeState::default()
         }
     }
@@ -168,10 +187,16 @@ mod tests {
         assert_eq!(custom.accent, state.prefs.primary);
         assert_eq!(custom.meter_gradient, None);
         assert_eq!(custom.background, OLED.background);
-        state.desktop = Appearance { light: Some(true), accent: Some(0xffffff) };
+        state.desktop = Appearance {
+            light: Some(true),
+            accent: Some(0xffffff),
+        };
         let updated = state.resolve();
         assert!(is_light(updated.background));
-        assert_eq!(updated.accent, readable(state.prefs.primary, updated.control, 3.));
+        assert_eq!(
+            updated.accent,
+            readable(state.prefs.primary, updated.control, 3.)
+        );
         state.prefs.mode = ColorMode::Dark;
         assert_eq!(state.resolve(), custom);
     }
@@ -189,15 +214,26 @@ mod tests {
                     let p = state.resolve();
                     assert_eq!(p.meter_gradient, None);
                     for color in [
-                        p.background, p.panel, p.card, p.control, p.hover, p.border, p.text,
-                        p.muted, p.accent, p.accent_text, p.on_accent, p.accent_hover,
-                        p.selected, p.jack,
+                        p.background,
+                        p.panel,
+                        p.card,
+                        p.control,
+                        p.hover,
+                        p.border,
+                        p.text,
+                        p.muted,
+                        p.accent,
+                        p.accent_text,
+                        p.on_accent,
+                        p.accent_hover,
+                        p.selected,
+                        p.jack,
                     ] {
                         let [_, r, g, b] = color.to_be_bytes();
-                        assert_eq!((r,g), (g,b));
+                        assert_eq!((r, g), (g, b));
                     }
                     let [_, r, g, b] = p.meter_fill.to_be_bytes();
-                    assert!(r!=g || g!=b);
+                    assert!(r != g || g != b);
                     assert!(contrast(p.meter_fill, p.control) >= 3.);
                     assert!(contrast(p.accent, p.control) >= 3.);
                     assert!(contrast(p.accent, p.on_accent) >= 4.5);

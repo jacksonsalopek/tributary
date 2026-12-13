@@ -88,10 +88,27 @@ mod tests {
         };
         prefs.save(&path).unwrap();
         assert_eq!(Preferences::load(&path), prefs);
-        assert!(Preferences { primary: u32::MAX, ..prefs }.save(&path).is_err());
+        assert!(
+            Preferences {
+                primary: u32::MAX,
+                ..prefs
+            }
+            .save(&path)
+            .is_err()
+        );
         assert_eq!(Preferences::load(&path), prefs);
-        fs::write(&path, r#"{"minimal":true,"source":"future","primary":16777216}"#).unwrap();
-        assert_eq!(Preferences::load(&path), Preferences { minimal: true, ..Preferences::default() });
+        fs::write(
+            &path,
+            r#"{"minimal":true,"source":"future","primary":16777216}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Preferences::load(&path),
+            Preferences {
+                minimal: true,
+                ..Preferences::default()
+            }
+        );
         fs::write(&path, "{").unwrap();
         assert_eq!(Preferences::load(&path), Preferences::default());
     }
