@@ -165,10 +165,16 @@ def check_capture_mute(stereo):
     other = await_graph("Headphones missing", lambda objects: node(objects, headphones))
     subprocess.run(["wpctl", "set-default", str(default["id"])], check=True, timeout=5)
 
-    def expect_signal(label, target, signal, monitor=True):
-        left, right = record_stereo_peak(target, monitor)
-        assert abs(left - signal) < 0.012 and right < 0.001, f"{label}: {(left, right)}"
-        print(f"{label}: L={left:.4f} R={right:.4f}")
+    def expect_signal(label, target, signal, expected_right=0.0, monitor=True, rebuilding=False):
+        # Re-enabling an entire route creates new nodes, ports and links asynchronously.
+        deadline = time.monotonic() + (5 if rebuilding else 0)
+        while True:
+            left, right = record_stereo_peak(target, monitor)
+            channels = ((left, signal), (right, expected_right))
+            if all(abs(actual - wanted) < (0.012 if wanted else 0.001) for actual, wanted in channels):
+                print(f"{label}: L={left:.4f} R={right:.4f}")
+                return
+            assert time.monotonic() < deadline, f"{label}: {(left, right)}"
 
     def choose_output(player, sink):
         subprocess.run(["pw-metadata", "-n", "default", str(player["id"]), "target.object",
@@ -184,6 +190,7 @@ def check_capture_mute(stereo):
         # Each playback stream starts before the recorder, as with a browser
         # playing a video when a call starts. Use only private synthetic sinks.
         for mode in ("default", "explicit", "metadata"):
+            call("control", stereo, route, "capture-mute", "false")
             playback = ["pw-cat", "--playback", *PCM, "--properties",
                         '{ application.name="Tributary mute probe" node.name="tributary-test-player" }']
             if mode == "explicit":
@@ -196,7 +203,9 @@ def check_capture_mute(stereo):
                     player = await_graph("Player missing", lambda objects: node(objects, "tributary-test-player"))
                     if mode == "metadata":
                         choose_output(player, other)
-                    expect_signal(f"{mode} playback before capture", target, 0.25)
+                    expect_signal(f"{mode} direct playback enabled", target, 0.25)
+                    call("control", stereo, route, "capture-mute", "true")
+                    expect_signal(f"{mode} direct playback with no recorder or monitor", target, 0.)
                     with running([*record, virtual, *PCM, "-"], stdout=subprocess.DEVNULL):
                         expect_signal(f"{mode} playback during capture", target, 0.)
                         expect_signal(f"{mode} captured signal", virtual, 0.25, monitor=False)
@@ -207,25 +216,33 @@ def check_capture_mute(stereo):
                             with running([*record, f"tributary.{nested}.source", *PCM, "-"],
                                          stdout=subprocess.DEVNULL):
                                 expect_signal("Two active recorders", target, 0.)
-                    expect_signal(f"{mode} playback after capture", target, 0.25)
+                    expect_signal(f"{mode} direct playback after last recorder disconnects", target, 0.)
+                    call("control", stereo, route, "capture-mute", "false")
+                    expect_signal(f"{mode} direct playback restored", target, 0.25)
                     if mode == "metadata":
                         expect_signal("Default output after restoring the selected output", speakers, 0.)
                         with running([*record, virtual, *PCM, "-"], stdout=subprocess.DEVNULL):
+                            call("control", stereo, route, "capture-mute", "true")
                             expect_signal("Selected output before changing target during capture", headphones, 0.)
                             choose_output(player, default)
                             expect_signal("New output during capture", speakers, 0.)
-                        expect_signal("Newly selected output after capture", speakers, 0.25)
+                        call("control", stereo, route, "capture-mute", "false")
+                        expect_signal("Newly selected output restored", speakers, 0.25)
                     if mode == "default":
+                        call("control", stereo, route, "capture-mute", "true")
                         with running([*record, f"tributary.{nested}.source", *PCM, "-"],
                                      stdout=subprocess.DEVNULL):
                             expect_signal("Only the nested device in use", speakers, 0.)
-                        monitor = call("monitor", stereo, headphones)
-                        expect_signal("Live monitor without recorder", headphones, 0.25)
-                        expect_signal("Direct speakers with monitor only", speakers, 0.)
-                        call("control", stereo, monitor, "disable")
-                        expect_signal("Direct speakers after disabling monitor", speakers, 0.25)
+                        # A browser can have multiple simultaneously active streams with
+                        # the same application identity. Keep them observable on separate channels.
+                        with tempfile.TemporaryFile() as right_audio:
+                            right_audio.write(struct.pack("<ff", 0., 0.125) * (48000 * 35))
+                            right_audio.seek(0)
+                            with running([*playback, "-"], stdin=right_audio):
+                                check_monitor_handoff(stereo, route, speakers, headphones, expect_signal)
         # Some clients deliberately prohibit session-manager moves. Preserve
         # that policy and expose the limitation in the same status the GUI uses.
+        call("control", stereo, route, "capture-mute", "true")
         locked = ['pw-cat', '--playback', '--target', headphones, *PCM, '--properties',
                   '{ application.name="Tributary mute probe" node.dont-move=true }', '-']
         with tempfile.TemporaryFile() as audio:
@@ -239,6 +256,40 @@ def check_capture_mute(stereo):
                     assert "playback output during capture" in error, error
     finally:
         call("delete", nested)
+
+
+def check_monitor_handoff(device, source, default, alternate, expect_signal):
+    # Only capture hardware sink monitor ports here. Connecting a recorder to
+    # the virtual source would change the conditions of the reported transition.
+    monitor = call("monitor", device, default)
+    expect_signal("Monitor on default output, direct muted", default, 0.25, 0.125)
+    call("control", device, source, "capture-mute", "false")
+    left, right = record_stereo_peak(default, monitor=True)
+    assert left > 0.05 and right > 0.12, f"Default output stopped during handoff: {(left, right)}"
+    call("control", device, monitor, "disable")
+    expect_signal("Default output after disabling same-output monitor", default, 0.25, 0.125)
+    call("remove-route", device, monitor)
+
+    monitor = call("monitor", device, alternate)
+    call("control", device, source, "capture-mute", "true")
+    expect_signal("Different monitor output, direct muted", alternate, 0.25, 0.125)
+    expect_signal("No direct playback with alternate monitor", default, 0.)
+    call("control", device, source, "capture-mute", "false")
+    expect_signal("Restored default output with active alternate monitor", default, 0.25, 0.125)
+    expect_signal("Alternate monitor remains audible", alternate, 0.25, 0.125)
+    call("control", device, source, "capture-mute", "true")
+    call("control", device, monitor, "disable")
+    expect_signal("No direct playback with monitor switched off", default, 0.)
+    expect_signal("Disabled monitor output", alternate, 0.)
+    call("control", device, source, "disable")
+    expect_signal("Disabling source restores both streams", default, 0.25, 0.125)
+    call("control", device, source, "enable")
+    expect_signal("Re-enabling source silences both streams", default, 0., rebuilding=True)
+    call("disable", device)
+    expect_signal("Disabling virtual device restores both streams", default, 0.25, 0.125)
+    call("enable", device)
+    expect_signal("Restored virtual device silences both streams", default, 0., rebuilding=True)
+    call("remove-route", device, monitor)
 
 
 def record_stereo_peak(target, monitor=False):

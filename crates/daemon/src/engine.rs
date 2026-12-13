@@ -259,6 +259,13 @@ impl Graph {
         })
     }
 
+    // Target metadata is restored before WirePlumber finishes moving the stream.
+    // Removing its sink while the link still exists can pause the player via MPRIS.
+    fn silent_sink_linked(&self) -> bool {
+        self.node(SILENT_SINK)
+            .is_some_and(|sink| self.linked_nodes().any(|(_, target)| target == sink))
+    }
+
     fn node_for_port(&self, port: u32) -> Option<u32> {
         number(self.ports.get(&port)?, "node.id")
     }
@@ -469,6 +476,7 @@ impl Router {
                 ))
             })
             .collect();
+        let mut prepare_capture_sink = false;
         for device in config.devices.iter().filter(|device| device.enabled) {
             let count = device.channels.len();
             let sink = sink_name(&device.id);
@@ -523,10 +531,6 @@ impl Router {
                         Some(route_gain(&source.controls)),
                     ),
                 );
-                let (Some(route), Some(destination)) = (graph.node(&name), graph.node(&output))
-                else {
-                    continue;
-                };
                 let inputs: Vec<_> = match &source.kind {
                     SourceKind::PassThru => graph.node(&sink).into_iter().collect(),
                     SourceKind::Device { device } => {
@@ -552,6 +556,19 @@ impl Router {
                                 .then_some(id)
                         })
                         .collect(),
+                };
+                let capture_mute = !source.wires.is_empty()
+                    && matches!(
+                        source.kind,
+                        SourceKind::Application {
+                            mute_when_capturing: true,
+                            ..
+                        }
+                    );
+                prepare_capture_sink |= capture_mute && !inputs.is_empty();
+                let (Some(route), Some(destination)) = (graph.node(&name), graph.node(&output))
+                else {
+                    continue;
                 };
                 let key = tributary_sdk::metering::route_key(&device.id, &source.id);
                 let width = inputs
@@ -581,14 +598,6 @@ impl Router {
                     &mut desired,
                     &existing,
                 );
-                let mute_direct = device_connected
-                    && matches!(
-                        source.kind,
-                        SourceKind::Application {
-                            mute_when_capturing: true,
-                            ..
-                        }
-                    );
                 let mut connected = false;
                 for input in inputs {
                     let source_connected = patch_source(
@@ -596,8 +605,12 @@ impl Router {
                         &mut desired,
                         &existing,
                     );
+<<<<<<< HEAD
                     connected |= source_connected;
-                    if mute_direct && source_connected {
+                    if capture_mute && device_connected && source_connected {
+=======
+                    if capture_mute && device_connected && source_connected {
+>>>>>>> 208d4d8
                         muted_apps.insert(input);
                     }
                 }
@@ -664,7 +677,10 @@ impl Router {
             let redirect = metadata.redirect(&muted_apps, graph);
             warning = redirect.warning;
             pending |= redirect.pending;
-            if !muted_apps.is_empty() {
+            if prepare_capture_sink
+                || graph.silent_sink_linked()
+                || (redirect.pending && self.nodes.contains_key(SILENT_SINK))
+            {
                 wanted.insert(
                     SILENT_SINK.into(),
                     (
@@ -909,6 +925,7 @@ fn session(
         .register();
     let quit = mainloop.clone();
     let shutdown_sync = Rc::new(Cell::new(None));
+    let shutdown_started = Cell::new(None::<Instant>);
     let requested_sync = shutdown_sync.clone();
     let synced_loop = mainloop.clone();
     let _core_events = core
@@ -936,11 +953,22 @@ fn session(
         let mainloop = mainloop.clone();
         move || {
             if STOPPING.load(Ordering::Relaxed) {
-                if shutdown_sync.get().is_none() {
-                    if let Some((_, metadata)) = metadata.borrow().as_ref()
-                        && metadata.redirect(&HashSet::new(), &graph.borrow()).pending
-                        && let Ok(seq) = core.sync(0)
-                    {
+                let now = Instant::now();
+                let started = shutdown_started.get().unwrap_or(now);
+                shutdown_started.set(Some(started));
+                // A session manager can vanish while stopping. Bound the wait for
+                // its link changes and for the final PipeWire server round trip.
+                if now.duration_since(started) >= Duration::from_secs(2) {
+                    mainloop.quit();
+                } else if shutdown_sync.get().is_none() {
+                    let graph = graph.borrow();
+                    if let Some((_, metadata)) = metadata.borrow().as_ref() {
+                        let restore = metadata.redirect(&HashSet::new(), &graph);
+                        if restore.pending || graph.silent_sink_linked() {
+                            return;
+                        }
+                    }
+                    if let Ok(seq) = core.sync(0) {
                         shutdown_sync.set(Some(seq));
                     } else {
                         mainloop.quit();
