@@ -42,6 +42,7 @@ struct Readings {
     peaks: [AtomicU32; MAX_CHANNELS],
     vu: [AtomicU32; MAX_CHANNELS],
     sequence: AtomicU64,
+    spectrum: crate::spectrum::Capture,
 }
 
 struct Data {
@@ -76,6 +77,7 @@ impl Meter {
             peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             vu: std::array::from_fn(|_| AtomicU32::new(0)),
             sequence: AtomicU64::new(0),
+            spectrum: crate::spectrum::Capture::default(),
         });
         let listener = stream
             .add_local_listener_with_user_data(Data {
@@ -143,6 +145,7 @@ impl Meter {
                     .block_span_ns
                     .store(duration.as_nanos() as u64, Relaxed);
                 data.readings.sequence.fetch_add(1, Release);
+                data.readings.spectrum.write(samples, data.channels);
             })
             .register()?;
         let mut format = spa::param::audio::AudioInfoRaw::new();
@@ -208,6 +211,16 @@ impl Meter {
 }
 
 impl Tap {
+    pub async fn spectrum(&self, channel: usize) -> Result<tributary_sdk::spectrum::SpectrumFrame> {
+        anyhow::ensure!(
+            channel < self.channels,
+            "Channel is outside this meter's channel bank"
+        );
+        let samples = self.readings.spectrum.samples(channel).await?;
+        let gain = self.gain;
+        Ok(blocking::unblock(move || tributary_sdk::spectrum::analyze(&samples, RATE, gain)).await)
+    }
+
     fn idle(&self) -> Duration {
         let r = &self.readings;
         let age = r

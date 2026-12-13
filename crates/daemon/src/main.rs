@@ -4,6 +4,7 @@ mod hyprland;
 mod meter;
 mod peak_delivery;
 mod shortcuts;
+mod spectrum;
 mod startup;
 mod tray;
 
@@ -98,15 +99,16 @@ impl Router {
     }
 
     fn fast_levels(&self, key: &str) -> fdo::Result<(u64, Vec<f64>, Vec<f64>)> {
-        let tap = self
-            .peaks
-            .lock()
-            .unwrap()
-            .taps
-            .get(key)
-            .cloned()
-            .ok_or_else(|| invalid("No active meter for that device or route"))?;
-        Ok(tap.latest())
+        Ok(self.tap(key)?.latest())
+    }
+
+    async fn spectrum(
+        &self,
+        key: &str,
+        channel: u32,
+    ) -> fdo::Result<tributary_sdk::spectrum::SpectrumFrame> {
+        let tap = self.tap(key)?;
+        tap.spectrum(channel as usize).await.map_err(failed)
     }
 
     async fn configure_shortcuts(
@@ -173,6 +175,16 @@ impl Router {
 }
 
 impl Router {
+    fn tap(&self, key: &str) -> fdo::Result<meter::Tap> {
+        self.peaks
+            .lock()
+            .unwrap()
+            .taps
+            .get(key)
+            .cloned()
+            .ok_or_else(|| invalid("No active meter for that device or route"))
+    }
+
     fn subscribe(
         &self,
         kind: peak_delivery::Kind,
