@@ -1,6 +1,7 @@
 pub mod channels;
 pub mod model;
 pub mod routing;
+pub mod shortcuts;
 
 use anyhow::Result;
 use model::Config;

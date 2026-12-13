@@ -18,7 +18,19 @@ target/debug/tributary
 
 On a regular install, `make` builds the release binaries and `make install` installs the binaries, launcher, desktop files, and native user service under `/usr/local`. Set `PREFIX` and `SYSTEMD_USER_DIR` if your distribution uses other paths. D-Bus starts the installed service on demand. For login-time startup on a compositor that doesn't run XDG autostart entries, enable the installed systemd user unit with `systemctl --user enable --now tributaryd.service`.
 
-Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart. The keyboard shortcut button asks the desktop to configure toggle and mute bindings through the GlobalShortcuts portal. On Hyprland you can also bind the CLI directly.
+Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart. Open **Global Shortcuts** to assign device toggles and source mute controls. On desktops with a shortcut chooser, select **Open desktop settings**. **Copy command** works with custom shortcuts and uses the current install’s executable, including in a development checkout or Flatpak.
+
+On Hyprland, copy the desired action and replace `COMMAND` in one of the examples below. Choose a free key for each action. A binding in `hyprland.conf` looks like this.
+
+```ini
+bind = SUPER, F9, exec, COMMAND
+```
+
+For `hyprland.lua`, use this binding.
+
+```lua
+hl.bind("SUPER + F9", hl.dsp.exec_cmd([[COMMAND]]))
+```
 
 ```sh
 tributaryctl list
