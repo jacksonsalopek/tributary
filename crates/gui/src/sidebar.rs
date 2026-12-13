@@ -172,7 +172,6 @@ impl View {
                         offset: event.position.x - width,
                     });
                     cx.notify();
-                    cx.stop_propagation();
                 }),
             )
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
