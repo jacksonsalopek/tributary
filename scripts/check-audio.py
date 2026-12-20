@@ -379,10 +379,16 @@ def check_mixer():
         mixer = json.loads(call("status"))["mixer"]
         if not mixer or mixer["selected_output"] not in (speakers, phones):
             return False
-        sinks = {o["id"] for o in objects if properties(o).get("node.name") in (speakers, phones)}
+        sinks = {o["id"] for o in objects if o["type"].endswith(":Node")
+                 and properties(o).get("node.name") in (speakers, phones)}
         return len(sinks) == 2 and all(any(properties(o).get("node.id") == sink and
             properties(o).get("port.name") == "playback_FR" for o in objects) for sink in sinks)
-    await_graph("Audio policy has not configured the mixer outputs", outputs_ready)
+    try:
+        await_graph("Audio policy has not configured the mixer outputs", outputs_ready)
+    except AssertionError as error:
+        mixer = json.loads(call("status")).get("mixer")
+        defaults = [o.get("metadata") for o in graph() if o.get("props", {}).get("metadata.name") == "default"]
+        raise AssertionError(f"{error}, mixer {mixer}, desktop defaults {defaults}") from error
     select(speakers)
     check_stream_routing(speakers, phones, mixer_call, measure)
     with tempfile.TemporaryFile() as audio:

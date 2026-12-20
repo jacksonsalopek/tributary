@@ -251,14 +251,23 @@ def check_inline(win):
 
 def main():
     original = json.loads(call("export"))
+
+    def restore():
+        # Finish tearing down the smart filter before removing its hardware
+        # target. Otherwise its pending links can outlive this fixture.
+        configuration(original)
+        audio["await_graph"]("Editor filter survived restoration", lambda objects: all(
+            not audio["properties"](o).get("node.name", "").startswith(f"tributary.eq.{OUTPUT}.")
+            for o in objects))
+
     with ExitStack() as stack:
-        stack.callback(configuration, original)
         run("pw-cli", "create-node", "adapter",
             f'{{ factory.name=support.null-audio-sink node.name={OUTPUT} node.description="Editing check" '
             'media.class=Audio/Sink audio.position=[ FL FR ] device.id=9001 object.linger=true }')
         sink = audio["await_graph"]("Editor output missing", lambda objs: next((o["id"] for o in objs
             if audio["properties"](o).get("node.name") == OUTPUT), None))
         stack.callback(run, "pw-cli", "destroy", sink)
+        stack.callback(restore)
         audio["await_graph"]("WirePlumber did not configure the output ports", lambda objs: any(
             audio["properties"](o).get("node.id") == sink and audio["properties"](o).get("port.name") == "playback_FR"
             for o in objs))
@@ -525,6 +534,8 @@ def main():
         time.sleep(.65)
         level("B after GUI termination during audition", .1 * 10**(6/20))
         assert json.loads(call("export")) == restored_config
+    until("Editor sink survived cleanup", lambda: all(
+        o["key"] != OUTPUT for o in json.loads(call("status"))["mixer"]["outputs"]))
 
 
 if __name__ == "__main__":
