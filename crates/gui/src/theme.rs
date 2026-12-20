@@ -206,6 +206,17 @@ fn readable(color: u32, surface: u32, ratio: f64) -> u32 {
 }
 
 impl Palette {
+    pub(crate) fn capture(self, kind: tributary_sdk::mixer::CaptureKind) -> u32 {
+        use tributary_sdk::mixer::CaptureKind::*;
+        let color = match kind {
+            Input => 0xff923e,
+            System => 0xbb8cff,
+            Virtual => self.text,
+            Unknown => self.muted,
+        };
+        readable(color, self.card, 3.)
+    }
+
     pub fn route_controls(self, enabled: bool) -> Self {
         if enabled {
             return self;

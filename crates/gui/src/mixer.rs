@@ -17,6 +17,7 @@ use super::{
 use gpui::{Context, Div, Pixels, SharedString, div, prelude::*, px, rgb};
 use menu::{Menu, Menus};
 
+mod capture;
 mod channel;
 mod diagnosis;
 pub(crate) use channel::ChannelMenu;
@@ -133,14 +134,7 @@ impl View {
                     cx,
                 ));
             }
-            if mixer.can_select_input
-                && self
-                    .state
-                    .status
-                    .endpoints
-                    .iter()
-                    .any(|e| e.kind == tributary_sdk::EndpointKind::Input)
-            {
+            if self.state.show_input_picker() {
                 header = header.child(self.device_picker(
                     true,
                     mixer,
@@ -395,6 +389,7 @@ pub(crate) trait PlaybackControls: Menus {
         } else {
             mixer.output_reason
         };
+        let capturing = input && !mixer.capture_links.is_empty();
         let name = choices
             .iter()
             .find(|(key, _)| Some(*key) == selected)
@@ -415,6 +410,7 @@ pub(crate) trait PlaybackControls: Menus {
                                 .child(name.to_owned()),
                         )
                     })
+                    .when(capturing, |b| b.child(capture::indicator(mixer, compact)))
                     .when(hints, |b| {
                         b.tooltip(controls::hint(format!("{title} · {name}")))
                     })
@@ -459,21 +455,33 @@ pub(crate) trait PlaybackControls: Menus {
                             }
                         }))
                     })
-                    .children(choices.into_iter().enumerate().map(|(index, (key, name))| {
-                        let active = selected == Some(key);
-                        let description = format!("{name} · {key}");
-                        let item = row()
-                            .child(glyph(selected_icon(key)))
-                            .child(div().min_w_0().truncate().child(name.to_owned()));
-                        let key = key.clone();
-                        menu::choice(("device", index), item, active, cx, move |v| {
-                            v.mixer_command(Command::Select {
-                                key: key.clone(),
-                                input,
-                            });
-                        })
-                        .tooltip(controls::hint(description))
-                    }))
+                    .when(input && !mixer.can_select_input, |panel| {
+                        panel.child(menu::title("Input selection unavailable"))
+                    })
+                    .children(
+                        choices
+                            .into_iter()
+                            .filter(|_| !input || mixer.can_select_input)
+                            .enumerate()
+                            .map(|(index, (key, name))| {
+                                let active = selected == Some(key);
+                                let description = format!("{name} · {key}");
+                                let item = row()
+                                    .child(glyph(selected_icon(key)))
+                                    .child(div().min_w_0().truncate().child(name.to_owned()));
+                                let key = key.clone();
+                                menu::choice(("device", index), item, active, cx, move |v| {
+                                    v.mixer_command(Command::Select {
+                                        key: key.clone(),
+                                        input,
+                                    });
+                                })
+                                .tooltip(controls::hint(description))
+                            }),
+                    )
+                    .when(capturing, |panel| {
+                        panel.child(capture::details(state, mixer))
+                    })
             },
         )
         .max_w(px(270.))

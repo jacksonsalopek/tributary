@@ -143,6 +143,7 @@ struct monitor *monitor_open(const char *target, const char *const *labels, uint
     m->stream = pw_stream_new_simple(pw_thread_loop_get_loop(m->loop),
         passive ? "Tributary analyzer" : "Tributary loudness",
         pw_properties_new(PW_KEY_TARGET_OBJECT, target, PW_KEY_MEDIA_TYPE, "Audio",
+            PW_KEY_NODE_NAME, passive ? "tributary.meter.analyzer" : "tributary.meter.loudness",
             PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_STREAM_CAPTURE_SINK, "true",
             PW_KEY_NODE_PASSIVE, passive ? "true" : "false",
             PW_KEY_STREAM_DONT_REMIX, "true", PW_KEY_NODE_DONT_RECONNECT, "true",

@@ -117,15 +117,6 @@ impl Compact {
             }))
     }
 
-    fn has_input(&self) -> bool {
-        let status = &self.state.status;
-        status.mixer.as_ref().is_some_and(|m| m.can_select_input)
-            && status
-                .endpoints
-                .iter()
-                .any(|e| e.kind == tributary_sdk::EndpointKind::Input)
-    }
-
     // Reserve the first player row even when idle. Longer lists scroll in place.
     fn fit_panel(&mut self, window: &mut Window) {
         if self.model.is_none()
@@ -137,7 +128,7 @@ impl Compact {
         }
         let apps = self.players.len();
         let rows = apps.saturating_sub(1).min(5)
-            + usize::from(self.has_input())
+            + usize::from(self.state.show_input_picker())
             + usize::from(self.entry.is_some())
             + usize::from(self.error.is_some());
         if self.extra_rows != rows {
@@ -197,7 +188,7 @@ impl Compact {
                         }),
                 )
             })
-            .when(self.has_input(), |c| {
+            .when(self.state.show_input_picker(), |c| {
                 let source = mixer
                     .inputs
                     .iter()

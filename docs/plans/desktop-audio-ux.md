@@ -1,6 +1,6 @@
 # Tributary desktop audio roadmap
 
-**Status — phase 1 in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
+**Status — everyday controls, desktop integration and microphone tools in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
 
 The everyday goal is simple. Someone joining a call should be able to choose headphones, check that the right microphone is picking up their voice, and turn down music without leaving the call. If a device disconnects, they should know where the audio went and how to get it back.
 
@@ -116,7 +116,7 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 - [x] Show native input gain and mute in both input pickers and a direct mute action in Quick Mixer.
 - [ ] Add a live level and clipping meter and a short local record-and-playback test to the Input view. Show which source a mute affects, especially when a virtual microphone combines several sources.
 - [ ] Add global microphone mute and push-to-talk. Report any inputs the daemon cannot control. On lost key release or disconnection, return push-to-talk to its muted state.
-- [ ] Show active capture clients and the sources they receive. Pair icons and labels with orange for microphone capture, purple for system audio capture, red for mute and gray for inactivity. Show capture and mute independently when both apply. Exclude Tributary's own metering taps and label unidentified clients. PipeWire activity shows observable connections and cannot establish system-wide permission enforcement.
+- [x] Show active capture clients and the sources they receive. Pair icons and labels with orange for microphone capture, purple for system audio capture, red for mute and gray for inactivity. Show capture and mute independently when both apply. Exclude Tributary's own metering taps and label unidentified clients. PipeWire activity shows observable connections and cannot establish system-wide permission enforcement.
 - [ ] Offer **Raw**, **Natural**, **Voice Isolation** and **Broadcast** presets. Expose noise suppression, echo cancellation with a playback reference, gate, compressor, voice EQ and optional sidetone. Keep an unprocessed path available and prevent monitoring feedback.
 
 **Acceptance** — run a call client and recorder simultaneously, with one using a physical microphone and the other a virtual mix. Verify the named clients, measured audio, mute scope and indicator cleanup when either quits. Measure processing delay and confirm that bypass restores the raw signal. Keep microphone tests local and discard temporary audio after use.

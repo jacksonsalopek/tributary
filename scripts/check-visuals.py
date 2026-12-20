@@ -81,6 +81,7 @@ def main():
         stack.enter_context(audio["running"](["target/debug/tributary", "--mixer"]))
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
+        assert not status()["mixer"].get("capture_links"), "Analyzer reported as an external capture"
         capture("settings", win, 820, 690, (793, 23, 1))
         if (directory / "mixer.png").read_bytes() == (directory / "settings.png").read_bytes():
             raise AssertionError("The settings click did not open a dialog")
@@ -238,7 +239,7 @@ def main():
             capture("quick-busy", quick, 460, 438)
         until("Transient players remained", lambda: len(status()["mixer"]["applications"]) == 1)
         run("pw-cli", "create-node", "adapter",
-            '{ factory.name=support.null-audio-sink node.name=test-mic node.description="Desk mic" '
+            '{ factory.name=audiotestsrc audio.channels=2 node.name=test-mic node.description="Desk mic" '
             'media.class=Audio/Source audio.position=[ FL FR ] device.id=9002 object.linger=true }')
 
         def mic():
@@ -258,6 +259,16 @@ def main():
         assert matches_volume(100) and not status()["mixer"]["outputs"][0]["muted"]
         editor["key"]("Escape")
         capture("quick-input-muted", quick, 460, 324)
+        with ExitStack() as capture_clients:
+            for name, node, props in [("Call", "test-mic", ""), ("Recorder", output, "stream.capture.sink=true")]:
+                capture_clients.enter_context(audio["running"](["pw-cat", "--record", "--target", node,
+                    *audio["PCM"], "--properties", f"{{ application.name={name} node.name={name} {props} }}",
+                    "-"], stdout=subprocess.DEVNULL))
+            until("Capture activity missing", lambda: len(status()["mixer"].get("capture_links", [])) == 2)
+            capture("quick-capture", quick, 460, 324, (107, 116, 1))
+            editor["key"]("Escape")
+            assert mic()["muted"]
+        until("Capture activity remained", lambda: not status()["mixer"].get("capture_links"))
         click_quick(420, 116)
         until("Inline microphone unmute failed", lambda: mic().get("muted") is False)
         editor["key"]("Escape")

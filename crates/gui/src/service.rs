@@ -40,6 +40,19 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn show_input_picker(&self) -> bool {
+        self.status.mixer.as_ref().is_some_and(|m| {
+            !m.capture_links.is_empty()
+                || !m.inputs.is_empty()
+                || (m.can_select_input
+                    && self
+                        .status
+                        .endpoints
+                        .iter()
+                        .any(|e| e.kind == tributary_sdk::EndpointKind::Input))
+        })
+    }
+
     pub fn volume_preferences(&self) -> tributary_sdk::model::VolumePreferences {
         self.snapshot
             .as_ref()

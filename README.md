@@ -17,6 +17,8 @@ In **Settings → Devices**, edit a connected input or output to give it an alia
 
 Open the microphone picker in Mixer or Quick Mixer to adjust the selected input up to 100% or toggle its native mute. Quick Mixer also has a mute button beside the microphone name. A slashed microphone means that source is muted. Other sources in a virtual mix can remain audible.
 
+When capture is active, the input picker lists the apps and sources connected in PipeWire. Orange marks microphone capture, purple marks system audio and a wiring icon identifies a virtual mix. A client can stay connected to a muted microphone. Tributary shows the connections it can observe, which cannot establish whether an app is saving audio or what permissions it has.
+
 On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output and selected input mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `toggle-input-mute`, `next-output`, or `next-input`.
 
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
