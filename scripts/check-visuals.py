@@ -439,6 +439,17 @@ def main():
         assert (directory / "interface-input.png").read_bytes() != (directory / "interface-linked.png").read_bytes()
         editor["key"]("Escape")
         assert call("export") == previous, "Cancelling a channel assignment changed the mix"
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=audiotestsrc audio.channels=2 node.name=call-mic node.description="Headset" '
+            'media.class=Audio/Source audio.position=[ FL FR ] device.id=9004 object.linger=true }')
+        until("Second mic missing", lambda: len(status_mixer().get("inputs", [])) == 2)
+        capture("mixer-inputs", mixer_win, 820, 690, (233, 23, 1))
+        run("xdotool", "mousemove", "--window", mixer_win, 406*scale, 128*scale,
+            "click", 1, "mousemove", 2550, 1550)
+        until("Mute all missed a microphone", lambda:
+              len(status_mixer()["inputs"]) == 2 and all(i["muted"] for i in status_mixer()["inputs"]))
+        capture("mixer-muted-inputs", mixer_win, 820, 690)
+        editor["key"]("Escape")
     with audio["running"](["target/debug/tributary", "--gallery"]):
         win = until("Missing component gallery", lambda: editor["window"]("Gallery"))
         capture("gallery", win, 540, 480)

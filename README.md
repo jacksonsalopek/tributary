@@ -19,6 +19,8 @@ Choose **Defaults** when editing an output to pair a microphone, set a starting 
 
 Open the microphone picker in Mixer or Quick Mixer to adjust the selected input up to 100% or toggle its native mute. Quick Mixer also has a mute button beside the microphone name. A slashed microphone means that source is muted. Other sources in a virtual mix can remain audible.
 
+With multiple microphones connected, **Mute all inputs** in either input picker requests mute on every connected physical input, including hidden ones. The picker shows confirmed mutes and names inputs with unavailable controls. Pressing it again keeps them muted. Unmute each input separately. Newly connected microphones, system audio and other sources of a virtual mix remain independent. The same action is available in **Global Shortcuts** and as `tributaryctl mute-all-inputs`.
+
 Choose **Test microphone** in either picker to see the input peak in dBFS and a clipping warning. Opening the picker alone leaves the mic idle. With a playback device selected, **Record 3 seconds** keeps a local clip in memory. Capture stops before you can play it. Close the picker, end the test or switch devices to discard the clip. The meter checks up to eight named channels. A mono clip plays on both sides and a multichannel clip uses the first two channels.
 
 When capture is active, the input picker lists the apps and sources connected in PipeWire. Orange marks microphone capture, purple marks system audio and a wiring icon identifies a virtual mix. A client can stay connected to a muted microphone. Tributary shows the connections it can observe, which cannot establish whether an app is saving audio or what permissions it has.

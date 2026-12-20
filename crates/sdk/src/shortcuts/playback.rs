@@ -13,18 +13,20 @@ pub enum PlaybackAction {
     FineQuieter,
     ToggleMute,
     ToggleInputMute,
+    MuteAllInputs,
     NextOutput,
     NextInput,
 }
 
 impl PlaybackAction {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Louder,
         Self::Quieter,
         Self::FineLouder,
         Self::FineQuieter,
         Self::ToggleMute,
         Self::ToggleInputMute,
+        Self::MuteAllInputs,
         Self::NextOutput,
         Self::NextInput,
     ];
@@ -37,6 +39,7 @@ impl PlaybackAction {
             Self::FineQuieter => "volume-down-fine",
             Self::ToggleMute => "toggle-output-mute",
             Self::ToggleInputMute => "toggle-input-mute",
+            Self::MuteAllInputs => "mute-all-inputs",
             Self::NextOutput => "next-output",
             Self::NextInput => "next-input",
         }
@@ -50,6 +53,7 @@ impl PlaybackAction {
             Self::FineQuieter => "Lower volume by 1%",
             Self::ToggleMute => "Mute or unmute output",
             Self::ToggleInputMute => "Mute or unmute selected input",
+            Self::MuteAllInputs => "Mute all physical inputs",
             Self::NextOutput => "Cycle outputs",
             Self::NextInput => "Cycle inputs",
         }
@@ -67,6 +71,7 @@ impl PlaybackAction {
         let mixer = status.mixer.context("Desktop controls unavailable")?;
         let selected = mixer.selected_output.as_deref();
         let delta = match self {
+            Self::MuteAllInputs => return client.mute_all_inputs(),
             Self::ToggleInputMute => {
                 let input = mixer
                     .inputs

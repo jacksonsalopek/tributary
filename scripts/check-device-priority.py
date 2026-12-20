@@ -74,6 +74,24 @@ def check_inputs():
     assert "MUTED" in subprocess.check_output(["wpctl", "get-volume", str(usb)], text=True)
     assert not read(status(), "mic")["muted"]
     assert all(o["muted"] is False for o in status()["outputs"])
+    original = json.loads(call("export"))
+    hidden = json.loads(call("export"))
+    hidden["endpoint_preferences"]["mic"]["hidden"] = True
+    subprocess.run([audio["CLI"], "import"], input=json.dumps(hidden), text=True, check=True)
+    try:
+        for _ in range(2):
+            call("mute-all-inputs")
+            wait(lambda m: all(read(m, key)["muted"] for key in ("mic", "usb-mic")),
+                 "Mute all missed a physical microphone")
+            for node in (microphone, usb):
+                assert "MUTED" in subprocess.check_output(["wpctl", "get-volume", str(node)], text=True)
+        assert all(o["muted"] is False for o in status()["outputs"])
+    finally:
+        subprocess.run([audio["CLI"], "import"], input=json.dumps(original), text=True, check=True)
+    call("input-mute", "mic", "false")
+    wait(lambda m: not read(m, "mic")["muted"] and read(m, "usb-mic")["muted"],
+         "Unmuting one microphone changed another")
+    print("Global microphone mute includes hidden hardware and preserves existing mute", flush=True)
     call("input-mute", "usb-mic", "false")
     wait(lambda m: read(m, "usb-mic")["muted"] is False, "Unmute by key")
     for command in [("input-mute", "desk", "true"), ("input-volume", "mic", "220")]:

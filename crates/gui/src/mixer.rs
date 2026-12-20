@@ -446,6 +446,12 @@ pub(crate) trait PlaybackControls: Menus {
                     })
             },
             || {
+                let muted_inputs: std::collections::HashSet<_> = mixer
+                    .inputs
+                    .iter()
+                    .filter(|mic| input && mic.muted == Some(true))
+                    .map(|mic| mic.key.as_str())
+                    .collect();
                 column()
                     .gap_0()
                     .w(px(290.))
@@ -475,6 +481,9 @@ pub(crate) trait PlaybackControls: Menus {
                                 }),
                         )
                     })
+                    .when(input && mixer.inputs.len() > 1, |panel| {
+                        panel.child(capture::mute_all(state, mixer, cx))
+                    })
                     .when_some(reason, |panel, reason| {
                         panel.child(menu::title(match reason {
                             tributary_sdk::mixer::SelectionReason::Connected => {
@@ -495,9 +504,13 @@ pub(crate) trait PlaybackControls: Menus {
                             .enumerate()
                             .map(|(index, (key, name))| {
                                 let active = selected == Some(key);
-                                let description = format!("{name} · {key}");
+                                let (icon, description) = if muted_inputs.contains(key.as_str()) {
+                                    (icons::INPUT_MUTED, format!("{name} · Muted · {key}"))
+                                } else {
+                                    (selected_icon(key), format!("{name} · {key}"))
+                                };
                                 let item = row()
-                                    .child(glyph(selected_icon(key)))
+                                    .child(glyph(icon))
                                     .child(div().min_w_0().truncate().child(name.to_owned()));
                                 let key = key.clone();
                                 menu::choice(("device", index), item, active, cx, move |v| {
@@ -532,7 +545,7 @@ pub(crate) trait PlaybackControls: Menus {
                         )
                     })
                     .when(capturing, |panel| {
-                        panel.child(capture::details(state, mixer))
+                        panel.child(capture::details(state, mixer, &muted_inputs))
                     })
             },
         )

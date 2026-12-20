@@ -38,6 +38,7 @@ impl Playback {
 pub(crate) enum Command {
     Gain(Playback, f32),
     Mute(Playback, bool),
+    MuteAllInputs,
     Balance(Playback, f32),
     Route(String, Option<String>),
     Select { key: String, input: bool },
@@ -62,6 +63,9 @@ impl Command {
             Self::Balance(..) => {
                 "Balance didn’t change. Check that stereo playback is active above zero."
             }
+            Self::MuteAllInputs => {
+                "Some inputs may still be live. Check microphone mute in the input picker."
+            }
             Self::Mute(..) => "Mute didn’t change. Check the device or app’s own mute control.",
             Self::Gain(..) => "Volume didn’t change. Check the device or app’s own volume control.",
         }
@@ -73,6 +77,7 @@ impl Command {
             Self::Gain(Application(key), v) => proxy.set_app_volume(key, (*v).into()).await?,
             Self::Gain(Stream(key), v) => proxy.set_stream_volume(key, (*v).into()).await?,
             Self::Gain(Input(key), v) => proxy.set_input_volume(key, (*v).into()).await?,
+            Self::MuteAllInputs => proxy.mute_all_inputs().await?,
             Self::Mute(Input(key), v) => proxy.set_input_mute(key, *v).await?,
             Self::Balance(Input(_), _) => anyhow::bail!("Input balance is unavailable"),
             Self::Gain(Output(key), v) => proxy.set_output_volume(key, (*v).into()).await?,

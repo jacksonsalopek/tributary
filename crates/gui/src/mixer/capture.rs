@@ -1,6 +1,10 @@
 //! Compact capture indicators and per-source details for both device pickers.
-use super::menu;
-use crate::{glyph, icons, palette, row, service::State, subdued};
+use super::{PlaybackControls, menu};
+use crate::{
+    column, controls, glyph, icons, palette, row,
+    service::{Command, State},
+    subdued,
+};
 use gpui::{Div, div, prelude::*, px, rgb};
 use tributary_sdk::mixer::{CaptureKind, MixerState};
 
@@ -30,13 +34,54 @@ pub(super) fn indicator(mixer: &MixerState, compact: bool) -> Div {
     })
 }
 
-pub(super) fn details(state: &State, mixer: &MixerState) -> Div {
-    let muted: std::collections::HashSet<_> = mixer
+pub(super) fn mute_all<V: PlaybackControls>(
+    state: &State,
+    mixer: &MixerState,
+    cx: &gpui::Context<V>,
+) -> Div {
+    let muted = mixer
         .inputs
         .iter()
         .filter(|i| i.muted == Some(true))
-        .map(|i| i.key.as_str())
-        .collect();
+        .count();
+    let count = mixer.inputs.len();
+    column()
+        .gap_1()
+        .p_1()
+        .child(
+            row()
+                .justify_between()
+                .child(subdued(format!("{muted} of {count} muted")).text_xs())
+                .child(
+                    controls::button("mute-all-inputs", "Mute all inputs", cx, |v, _, _| {
+                        v.mixer_command(Command::MuteAllInputs);
+                    })
+                    .tooltip(controls::hint(
+                        "Mute every connected physical input, including hidden devices",
+                    )),
+                ),
+        )
+        .children(
+            mixer
+                .inputs
+                .iter()
+                .filter(|i| i.muted.is_none())
+                .map(|input| {
+                    let hardware = state
+                        .status
+                        .endpoint(tributary_sdk::EndpointKind::Input, &input.key)
+                        .map_or(input.key.as_str(), |ep| ep.name.as_str());
+                    let name = state.endpoint_name(&input.key, hardware);
+                    subdued(format!("Mute unavailable · {name}")).text_xs()
+                }),
+        )
+}
+
+pub(super) fn details(
+    state: &State,
+    mixer: &MixerState,
+    muted: &std::collections::HashSet<&str>,
+) -> Div {
     crate::column()
         .gap_0()
         .child(menu::title("Active capture"))

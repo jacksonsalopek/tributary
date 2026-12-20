@@ -41,6 +41,7 @@ pub(crate) enum Command {
     Stream(String, Setting),
     Output(String),
     Input(String),
+    MuteAllInputs,
     OutputControl(String, Setting),
     InputControl(String, Setting),
 }
@@ -169,6 +170,7 @@ impl MixerControl {
                     .find(|s| s.key == key)
                     .context("This playback stream has ended")
                     .and_then(|stream| stream.apply(setting)),
+                Command::MuteAllInputs => graph.mute_all_inputs(),
                 Command::InputControl(key, setting) => graph
                     .node(&key)
                     .and_then(|id| graph.input_control(id))
@@ -514,32 +516,59 @@ impl Graph {
         })
     }
 
+    fn physical_inputs(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.nodes.iter().filter_map(|(&id, p)| {
+            let key = prop(p, "node.name");
+            (prop(p, "media.class") == "Audio/Source"
+                && p.contains_key("device.id")
+                && !key.is_empty()
+                && !key.starts_with("tributary."))
+            .then_some((id, key))
+        })
+    }
+
+    // Resolve the whole set on the control loop, including hidden inputs.
+    // A missing control must not prevent other devices from being muted.
+    fn mute_all_inputs(&self) -> Result<()> {
+        let mut unavailable = Vec::new();
+        let mut found = false;
+        for (id, key) in self.physical_inputs() {
+            found = true;
+            // An earlier unmute may still be awaiting readback. Always
+            // submit this explicit mute in queue order.
+            if self
+                .input_control(id)
+                .is_none_or(|c| c.apply(Setting::Mute(true)).is_err())
+            {
+                unavailable.push(key);
+            }
+        }
+        ensure!(found, "No physical inputs connected");
+        ensure!(
+            unavailable.is_empty(),
+            "Unable to mute these inputs: {}",
+            unavailable.join(", ")
+        );
+        Ok(())
+    }
+
     pub(super) fn mixer_state(
         &self,
         metadata: &Metadata,
         filters: &super::equalizer::Equalizers,
     ) -> MixerState {
         let mut inputs: Vec<_> = self
-            .nodes
-            .iter()
-            .filter_map(|(&id, p)| {
-                let key = prop(p, "node.name");
-                if prop(p, "media.class") != "Audio/Source"
-                    || !p.contains_key("device.id")
-                    || key.is_empty()
-                    || key.starts_with("tributary.")
-                {
-                    return None;
-                }
+            .physical_inputs()
+            .map(|(id, key)| {
                 let (gain, muted, _) = self
                     .input_control(id)
                     .map(|c| c.status())
                     .unwrap_or_default();
-                Some(mixer::CaptureInput {
+                mixer::CaptureInput {
                     key: key.into(),
                     gain,
                     muted,
-                })
+                }
             })
             .collect();
         inputs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -776,6 +805,30 @@ pub(super) fn display_name<'a>(props: &'a Properties, fallback: &'a str) -> &'a 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mute_all_reports_only_unavailable_physical_inputs() {
+        let mut graph = Graph::default();
+        assert!(graph.mute_all_inputs().is_err());
+        for (id, key, class) in [
+            (1, "speakers", "Audio/Sink"),
+            (2, "mix", "Audio/Source/Virtual"),
+            (3, "readonly", "Audio/Source"),
+            (4, "locked", "Audio/Source"),
+        ] {
+            graph.nodes.insert(
+                id,
+                Properties::from([
+                    ("node.name".into(), key.into()),
+                    ("device.id".into(), "50".into()),
+                    ("media.class".into(), class.into()),
+                ]),
+            );
+        }
+        let error = graph.mute_all_inputs().unwrap_err().to_string();
+        assert!(error.contains("readonly, locked"));
+        assert!(!error.contains("speakers") && !error.contains("mix"));
+    }
 
     #[test]
     fn queue_coalesces_wakeups_and_reserves_a_refresh_under_load() {

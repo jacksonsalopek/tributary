@@ -220,6 +220,13 @@ impl Router {
             .map_err(failed)
     }
 
+    async fn mute_all_inputs(&self) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::MuteAllInputs)
+            .await
+            .map_err(failed)
+    }
+
     async fn set_input_mute(&self, key: &str, muted: bool) -> fdo::Result<()> {
         self.mixer_control
             .request(engine::mixer::Command::InputControl(
