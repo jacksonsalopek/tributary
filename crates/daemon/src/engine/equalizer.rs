@@ -59,6 +59,9 @@ unsafe extern "C" fn tributary_eq_prepare(
     auto_headroom: bool,
     filters: *mut Biquad,
     dynamics: *mut PreparedDetector,
+    handle: *mut c_void,
+    plan: *mut *mut c_void,
+    delay: *mut u32,
 ) -> f64 {
     // Both arrays have 'count' initialized or writable slots respectively.
     // This runs on the main loop on edits and capture format negotiation.
@@ -68,10 +71,13 @@ unsafe extern "C" fn tributary_eq_prepare(
         unsafe { filters.add(i).write(design.coefficients(&parameters, rate)) };
         if band.dynamic.range_db != 0. {
             let d = band.dynamic;
+            let pivot = parameters.frequency.min(0.49 * f64::from(rate));
+            let rate = design.processing_rate(rate);
             // The additive dynamic path depends on B(center) = 1 + 0i.
             // Keep this detector in phase with the dry input in both designs.
             let bandpass = EqBand {
                 shape: FilterShape::BandPass,
+                frequency: pivot,
                 ..parameters
             }
             .coefficients(rate);
@@ -86,7 +92,19 @@ unsafe extern "C" fn tributary_eq_prepare(
             unsafe { dynamics.add(i).write(detector) };
         }
     }
-    let compensation = if auto_headroom {
+    let compensation = if let Some(n) = design.linear_len().filter(|_| bands.is_empty()) {
+        // Exact delayed dry samples, including silence. No FFT roundoff on bypass.
+        unsafe {
+            plan.write(tributary_phase_plan(
+                handle,
+                std::ptr::null(),
+                n as u32,
+                0,
+                tributary_sdk::mixer::FIR_HOP as u32,
+            ));
+        }
+        0.
+    } else if auto_headroom || design.linear_len().is_some() {
         let eq = Equalizer {
             design,
             enabled: true,
@@ -94,10 +112,35 @@ unsafe extern "C" fn tributary_eq_prepare(
             preamp_db,
             auto_headroom,
         };
-        eq.gain_staging(rate).compensation_db
+        let response = eq.stereo_response(rate, true);
+        if let Some(n) = design.linear_len()
+            && let Some(kernels) = response.linear_kernels()
+        {
+            let paths: Vec<_> = kernels.iter().map(|path| path.as_ptr()).collect();
+            unsafe {
+                plan.write(tributary_phase_plan(
+                    handle,
+                    paths.as_ptr(),
+                    n as u32,
+                    paths.len() as u32,
+                    tributary_sdk::mixer::FIR_HOP as u32,
+                ));
+            }
+        }
+        if auto_headroom {
+            response.gain_staging(preamp_db, true).compensation_db
+        } else {
+            0.
+        }
     } else {
         0.
     };
+    unsafe {
+        delay.write(design.latency_frames() as u32);
+        if design == EqDesign::Natural {
+            plan.write(tributary_phase_plan(handle, std::ptr::null(), 0, 0, 0));
+        }
+    }
     10f64.powf((preamp_db + compensation) / 20.)
 }
 
@@ -124,6 +167,13 @@ unsafe extern "C" fn tributary_eq_capture(
 }
 
 unsafe extern "C" {
+    fn tributary_phase_plan(
+        handle: *mut c_void,
+        taps: *const *const f64,
+        length: u32,
+        paths: u32,
+        hop: u32,
+    ) -> *mut c_void;
     fn tributary_eq_create(
         core: *mut c_void,
         input: *const c_char,
@@ -254,9 +304,11 @@ impl Filter {
             .bands
             .iter()
             .enumerate()
-            .filter(|(_, b)| eq.enabled && b.active_for_layout(stereo))
+            .filter(|(_, b)| eq.enabled && eq.design.supports(b) && b.active_for_layout(stereo))
             .map(|(index, b)| Band {
-                dynamic: b.dynamics_for_layout(stereo).unwrap_or_default(),
+                dynamic: b
+                    .dynamics_for_layout(stereo && eq.design.linear_len().is_none())
+                    .unwrap_or_default(),
                 index: index as u32,
                 shape: b.shape,
                 channel: b.channel,
@@ -428,7 +480,7 @@ impl Equalizers {
             }) && (config.limiter_ceiling(output).is_some()
                 || config
                     .effective_output_equalizer(output)
-                    .active_for_layout(is_stereo(f.positions.iter().map(String::as_str)))
+                    .needs_processor(is_stereo(f.positions.iter().map(String::as_str)))
                 || graph
                     .node(&input_name(output))
                     .is_some_and(|sink| graph.linked_nodes().any(|(_, to)| to == sink)))
@@ -446,7 +498,7 @@ impl Equalizers {
             if config.limiter_ceiling(output).is_none()
                 && !config
                     .effective_output_equalizer(output)
-                    .active_for_layout(is_stereo(positions.iter().map(String::as_str)))
+                    .needs_processor(is_stereo(positions.iter().map(String::as_str)))
             {
                 continue;
             }

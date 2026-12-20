@@ -94,20 +94,7 @@ pub fn analyze_window<const N: usize>(
         let reversed = i.reverse_bits() >> (usize::BITS - bits);
         bins[reversed].re = sample * weights[i];
     }
-    // Iterative radix-2 Cooley–Tukey, with bit reversal performed above.
-    for stage in 1..=bits {
-        let width = 1 << stage;
-        let step = Complex64::from_polar(1., -TAU / width as f64);
-        for block in bins.chunks_exact_mut(width) {
-            let (even, odd) = block.split_at_mut(width / 2);
-            let mut twiddle = Complex64::new(1., 0.);
-            for (a, b) in even.iter_mut().zip(odd) {
-                let product = twiddle * *b;
-                (*a, *b) = (*a + product, *a - product);
-                twiddle *= step;
-            }
-        }
-    }
+    transform(&mut bins);
     let scale = f64::from(gain.abs()) / weights.iter().sum::<f64>();
     let magnitudes = bins[..=N / 2]
         .iter()
@@ -121,6 +108,25 @@ pub fn analyze_window<const N: usize>(
         sample_rate,
         fft_size: N as u32,
         magnitudes,
+    }
+}
+
+/// In-place radix-2 transform of bit-reversed samples.
+pub(crate) fn transform(bins: &mut [Complex64]) {
+    let bits = bins.len().ilog2();
+    // Iterative radix-2 Cooley–Tukey, with bit reversal performed above.
+    for stage in 1..=bits {
+        let width = 1 << stage;
+        let step = Complex64::from_polar(1., -TAU / width as f64);
+        for block in bins.chunks_exact_mut(width) {
+            let (even, odd) = block.split_at_mut(width / 2);
+            let mut twiddle = Complex64::new(1., 0.);
+            for (a, b) in even.iter_mut().zip(odd) {
+                let product = twiddle * *b;
+                (*a, *b) = (*a + product, *a - product);
+                twiddle *= step;
+            }
+        }
     }
 }
 

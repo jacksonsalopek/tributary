@@ -5,6 +5,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/equalizer.c");
     println!("cargo:rerun-if-changed=src/equalizer_dsp.h");
     println!("cargo:rerun-if-changed=src/output_limiter.h");
+    println!("cargo:rerun-if-changed=src/equalizer_phase.h");
     cc::Build::new()
         .file("src/gain_filter.c")
         .file("src/equalizer.c")

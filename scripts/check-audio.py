@@ -1253,6 +1253,17 @@ def check_eq_rates():
                 assert abs(gain_db[0] + 9) < .12 and abs(gain_db[1]) < .12, gain_db
                 profile_eq(sink, rate)
             measure_control_latency(sink, config)
+            for design in ("natural", "linear", "linear-high"):
+                call("eq-design", sink, design)
+                gain_db = measured_gain()
+                print(f"48 kHz {design}, 8 kHz {gain_db[0]:.3f} dB, 1 kHz {gain_db[1]:.3f} dB", flush=True)
+                assert abs(gain_db[0] + 9) < .12 and abs(gain_db[1]) < .12, gain_db
+                profile_eq(sink, 48000)
+                # Preserve the processing delay while the output is bypassed.
+                call("eq-bypass-all", "true")
+                assert max(map(abs, measured_gain())) < .001
+                call("eq-bypass-all", "false")
+                assert abs(measured_gain()[0] + 9) < .12
 
     # At the native graph rate there is no resampler roll-off to confound the
     # upper shoulder. Load an older file, then edit only the filter design.

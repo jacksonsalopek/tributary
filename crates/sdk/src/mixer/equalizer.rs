@@ -5,6 +5,8 @@ use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 mod matched;
+mod phase;
+pub use phase::FIR_HOP;
 
 pub const MAX_BANDS: usize = 24;
 pub const FREQUENCY: std::ops::RangeInclusive<f64> = 20.0..=20_000.0;
@@ -280,7 +282,7 @@ impl Biquad {
     }
 }
 
-/// Choice of causal filter design. Missing fields in existing files select Classic.
+/// Per-output processing choice. Missing fields in existing files select Classic.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u32)]
@@ -288,6 +290,9 @@ pub enum EqDesign {
     #[default]
     Classic,
     Matched,
+    Natural,
+    Linear,
+    LinearHigh,
 }
 
 impl EqDesign {
@@ -295,7 +300,12 @@ impl EqDesign {
     pub fn coefficients(self, band: &EqBand, rate: u32) -> Biquad {
         match self {
             Self::Classic => band.coefficients(rate),
-            Self::Matched => matched::coefficients(band, rate),
+            Self::Matched | Self::Linear | Self::LinearHigh => matched::coefficients(band, rate),
+            Self::Natural => EqBand {
+                frequency: band.frequency.min(0.49 * f64::from(rate)),
+                ..*band
+            }
+            .coefficients(self.processing_rate(rate)),
         }
     }
 
@@ -324,14 +334,110 @@ pub struct Equalizer {
 pub struct StereoResponse {
     filters: Vec<(f64, EqChannel, Biquad)>,
     rate: u32,
+    design: EqDesign,
+    linear: Option<phase::Linear>,
 }
 
 impl StereoResponse {
+    /// Reuse a prepared response when producing a kernel with automatic trim.
+    pub fn gain_staging(&self, preamp_db: f64, auto_headroom: bool) -> GainStaging {
+        let response = self;
+        let rate = self.rate;
+        let linked = response.linear.is_none()
+            && response
+                .filters
+                .iter()
+                .all(|(_, channel, _)| *channel == EqChannel::Linked);
+        let nyquist = f64::from(rate) / 2.;
+        let amplitude = |hz| {
+            if linked {
+                let z = Complex64::from_polar(
+                    1.,
+                    -TAU * hz / f64::from(response.design.processing_rate(rate)),
+                );
+                return response
+                    .filters
+                    .iter()
+                    .map(|(_, _, f)| f.at_z(z).norm_sqr())
+                    .product::<f64>()
+                    .sqrt();
+            }
+            response
+                .at(hz)
+                .into_iter()
+                .map(|[l, r]| l.norm() + r.norm())
+                .fold(0., f64::max)
+        };
+        let mut peak = 1.;
+        if !response.filters.is_empty() {
+            peak = amplitude(0.).max(amplitude(nyquist));
+            for (hz, _, _) in &response.filters {
+                peak = peak.max(amplitude(*hz));
+            }
+            let step = 2f64.powf(1. / 96.);
+            let mut hz = 1.;
+            while hz < nyquist {
+                peak = peak.max(amplitude(hz));
+                hz *= step;
+            }
+        }
+        let peak_eq_db = 20. * peak.max(1e-10).log10();
+        let compensation_db = if auto_headroom {
+            -peak_eq_db.max(0.)
+        } else {
+            0.
+        };
+        GainStaging {
+            peak_eq_db,
+            compensation_db,
+            headroom_db: -(preamp_db + compensation_db + peak_eq_db),
+        }
+    }
+
+    /// Signed, windowed FIR coefficients for the renderer. One path applies
+    /// to all linked planes. Stereo matrices have four paths in row-major order.
+    pub fn linear_kernels(&self) -> Option<Vec<Vec<f64>>> {
+        let linear = self.linear.as_ref()?;
+        let count = if self
+            .filters
+            .iter()
+            .all(|(_, ch, _)| *ch == EqChannel::Linked)
+        {
+            1
+        } else {
+            4
+        };
+        Some((0..count).map(|i| linear.kernel(i)).collect())
+    }
+
+    /// The response includes the selected mode's fixed delay. Magnitudes use
+    /// the realized FIR response and the oversampled biquads' passband model.
     pub fn at(&self, hz: f64) -> [[Complex64; 2]; 2] {
+        let cycles = hz / f64::from(self.rate.max(1));
+        let mut matrix = if let Some(linear) = &self.linear {
+            let [ll, lr, rl, rr] = linear.at(cycles.clamp(0., 0.5) * linear.len as f64);
+            [[ll.into(), lr.into()], [rl.into(), rr.into()]]
+        } else {
+            self.matrix(hz)
+        };
+        let delay = self.design.latency_frames();
+        if delay != 0 {
+            let phase = Complex64::from_polar(1., -TAU * cycles * delay as f64);
+            for element in matrix.iter_mut().flatten() {
+                *element *= phase;
+            }
+        }
+        matrix
+    }
+
+    fn matrix(&self, hz: f64) -> [[Complex64; 2]; 2] {
         let one = Complex64::new(1., 0.);
         let zero = Complex64::new(0., 0.);
         let mut matrix = [[one, zero], [zero, one]];
-        let z = Complex64::from_polar(1., -TAU * hz / f64::from(self.rate.max(1)));
+        let z = Complex64::from_polar(
+            1.,
+            -TAU * hz / f64::from(self.design.processing_rate(self.rate).max(1)),
+        );
         for (_, channel, filter) in &self.filters {
             let h = filter.at_z(z);
             let [left, right] = &mut matrix;
@@ -402,6 +508,11 @@ impl Equalizer {
             && (self.preamp_db != 0. || self.bands.iter().any(|b| b.active_for_layout(stereo)))
     }
 
+    /// Delayed modes retain their timing through Flat and bypass.
+    pub fn needs_processor(&self, stereo: bool) -> bool {
+        self.design.latency_frames() != 0 || self.active_for_layout(stereo)
+    }
+
     pub fn stereo_response(&self, rate: u32, stereo: bool) -> StereoResponse {
         let filters = self
             .bands
@@ -409,6 +520,7 @@ impl Equalizer {
             .filter(|b| {
                 self.enabled
                     && rate != 0
+                    && self.design.supports(b)
                     && b.active()
                     && (stereo || b.channel == EqChannel::Linked)
             })
@@ -420,7 +532,17 @@ impl Equalizer {
                 )
             })
             .collect();
-        StereoResponse { filters, rate }
+        let mut response = StereoResponse {
+            filters,
+            rate,
+            design: self.design,
+            linear: None,
+        };
+        response.linear = self
+            .design
+            .linear_len()
+            .map(|len| phase::Linear::new(len, &response.filters));
+        response
     }
 
     /// Estimate for a front-left/front-right output.
@@ -435,51 +557,7 @@ impl Equalizer {
             return GainStaging::default();
         }
         let response = self.stereo_response(rate, stereo);
-        let linked = response
-            .filters
-            .iter()
-            .all(|(_, channel, _)| *channel == EqChannel::Linked);
-        let nyquist = f64::from(rate) / 2.;
-        let amplitude = |hz| {
-            if linked {
-                let z = Complex64::from_polar(1., -TAU * hz / f64::from(rate));
-                return response
-                    .filters
-                    .iter()
-                    .map(|(_, _, f)| f.at_z(z).norm_sqr())
-                    .product::<f64>()
-                    .sqrt();
-            }
-            response
-                .at(hz)
-                .into_iter()
-                .map(|[l, r]| l.norm() + r.norm())
-                .fold(0., f64::max)
-        };
-        let mut peak = 1.;
-        if !response.filters.is_empty() {
-            peak = amplitude(0.).max(amplitude(nyquist));
-            for (hz, _, _) in &response.filters {
-                peak = peak.max(amplitude(*hz));
-            }
-            let step = 2f64.powf(1. / 96.);
-            let mut hz = 1.;
-            while hz < nyquist {
-                peak = peak.max(amplitude(hz));
-                hz *= step;
-            }
-        }
-        let peak_eq_db = 20. * peak.max(1e-10).log10();
-        let compensation_db = if self.auto_headroom {
-            -peak_eq_db.max(0.)
-        } else {
-            0.
-        };
-        GainStaging {
-            peak_eq_db,
-            compensation_db,
-            headroom_db: -(self.preamp_db + compensation_db + peak_eq_db),
-        }
+        response.gain_staging(self.preamp_db, self.auto_headroom)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -615,7 +693,13 @@ mod tests {
 
     #[test]
     fn design_round_trips_and_missing_fields_preserve_classic() {
-        for design in [EqDesign::Matched, EqDesign::Classic] {
+        for design in [
+            EqDesign::Matched,
+            EqDesign::Classic,
+            EqDesign::Natural,
+            EqDesign::Linear,
+            EqDesign::LinearHigh,
+        ] {
             let eq = design.preset(EqPreset::Bright);
             let mut json = serde_json::to_value(&eq).unwrap();
             assert_eq!(

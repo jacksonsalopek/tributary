@@ -18,7 +18,7 @@ const HELP: &str = "tributaryctl <command>
   spectrum KEY CHANNEL | output-spectrum OUTPUT CHANNEL [256|1024|4096 hann|blackman|rectangular]
   loudness OUTPUT SECONDS  (1–3600, JSON per measured second)
   eq-export OUTPUT | eq-import OUTPUT | eq-reset OUTPUT | eq-bypass-all true|false
-  eq-design OUTPUT matched|classic
+  eq-design OUTPUT matched|classic|natural|linear|linear-high
   profile-capture route|pre|post KEY CHANNEL [WINDOWS]
   eq-fit OUTPUT RATE [BANDS [LIMIT_DB]]  (drawn profile JSON on stdin)
   eq-match OUTPUT RATE SOURCE.json REFERENCE.json [BANDS [LIMIT_DB]]
@@ -306,7 +306,10 @@ fn main() -> Result<()> {
             eq.design = match *name {
                 "matched" => EqDesign::Matched,
                 "classic" => EqDesign::Classic,
-                _ => bail!("Choose matched or classic"),
+                "natural" => EqDesign::Natural,
+                "linear" => EqDesign::Linear,
+                "linear-high" => EqDesign::LinearHigh,
+                _ => bail!("Choose matched, classic, natural, linear or linear-high"),
             };
             config.set_output_equalizer(output, eq);
         }

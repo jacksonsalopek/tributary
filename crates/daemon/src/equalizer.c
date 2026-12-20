@@ -3,11 +3,12 @@
 #include <pipewire/keys.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/audio/raw-types.h>
+#include <spa/param/latency-utils.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "equalizer_dsp.h"
+#include "equalizer_phase.h"
 #include "output_limiter.h"
 
 struct band {
@@ -17,7 +18,7 @@ struct band {
 };
 extern double tributary_eq_prepare(const struct band *bands, unsigned count, unsigned rate, unsigned design,
                                    double preamp_db, bool auto_headroom, struct biquad *filters,
-                                   struct eq_dynamic *dynamics);
+                                   struct eq_dynamic *dynamics, void *eq, struct eq_phase **plan, unsigned *delay);
 
 extern void tributary_output_levels(const void *, unsigned, unsigned, unsigned, float *const *, double);
 extern void tributary_eq_capture(const void *, unsigned, unsigned, const float *, const float *, unsigned);
@@ -28,6 +29,8 @@ struct equalizer {
     struct pw_stream *capture, *playback;
     struct spa_hook capture_listener, playback_listener;
     struct eq_processor dsp;
+    struct fir_stream *fir;
+    unsigned reported_delay;
     _Atomic unsigned ceiling_bits;
     double limit_gain;
     // Format negotiation and the control API both run on the PipeWire main loop.
@@ -50,17 +53,58 @@ unsigned tributary_eq_rate(struct equalizer *eq)
     return eq->sample_rate;
 }
 
+// Called synchronously from the Rust designer with borrowed coefficient slices.
+struct eq_phase *tributary_phase_plan(struct equalizer *eq, const double *const *taps,
+                                      unsigned length, unsigned paths, unsigned hop)
+{
+    unsigned channels = eq->dsp.channels;
+    struct eq_phase *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+    if (!length) {
+        p->natural = phase_storage(channels * sizeof(*p->natural));
+        if (p->natural) return p;
+    } else if (hop == HOP && length % HOP == 0 && length <= PARTS * HOP &&
+               (paths == 0 || paths == 1 || (paths == 4 && channels == 2))) {
+        if (!eq->fir) eq->fir = fir_create(channels);
+        p->stream = eq->fir;
+        p->paths = paths;
+        p->parts = length / HOP;
+        if (p->stream && paths == 0) return p;
+        p->filters = calloc(paths * p->parts, sizeof(*p->filters));
+        p->output = phase_storage(channels * sizeof(*p->output));
+        if (p->stream && p->filters && p->output) {
+            fir_prepare(p, taps);
+            return p;
+        }
+    }
+    eq_phase_free(p);
+    return NULL;
+}
+
 static void prepare_filters(struct equalizer *eq)
 {
     if (!eq->sample_rate) return;
     struct eq_bank bank = { .rate = eq->sample_rate, .count = eq->count, .generation = ++eq->generation };
     bank.gain = tributary_eq_prepare(eq->bands, bank.count, bank.rate, eq->design, eq->preamp_db,
-                                     eq->auto_headroom, bank.filters, bank.dynamics);
+                                     eq->auto_headroom, bank.filters, bank.dynamics,
+                                     eq, &bank.phase, &bank.delay);
+    if (bank.delay && !bank.phase) {
+        pw_stream_set_error(eq->playback, -ENOMEM, "Cannot allocate EQ processing plan");
+        return;
+    }
+    if (bank.delay != eq->reported_delay) {
+        uint8_t buffer[256];
+        struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+        struct spa_process_latency_info delay = SPA_PROCESS_LATENCY_INFO_INIT(.rate = bank.delay);
+        const struct spa_pod *latency = spa_process_latency_build(&builder, SPA_PARAM_ProcessLatency, &delay);
+        if (pw_stream_update_params(eq->playback, &latency, 1) >= 0) eq->reported_delay = bank.delay;
+    }
     for (unsigned i = 0; i < bank.count; i++) {
         bank.target[i] = eq->bands[i].channel;
         bank.dynamic |= bank.dynamics[i].inverse_threshold != 0.;
         bank.paired |= bank.target[i] != EQ_LINKED || bank.dynamic;
     }
+    eq_phase_free(eq->dsp.banks[eq->dsp.writer].phase);
     eq_publish(&eq->dsp, &bank);
 }
 
@@ -92,7 +136,11 @@ static void playback_ready(void *data)
     struct pw_buffer *in = pw_stream_dequeue_buffer(eq->capture);
     struct pw_buffer *out = pw_stream_dequeue_buffer(eq->playback);
     if (!out) goto done;
+    unsigned previous = eq->dsp.active;
     eq_begin(&eq->dsp);
+    bool phase = eq->dsp.cascades[eq->dsp.active].bank.phase ||
+                 (eq->dsp.fade_left && eq->dsp.cascades[eq->dsp.active^1].bank.phase);
+    if (phase && previous != eq->dsp.active) phase_begin(&eq->dsp);
     unsigned rate = atomic_load_explicit(&eq->capture_rate, memory_order_relaxed);
 
     // A plane contains one negotiated F32 channel. Limit all planes to the
@@ -126,7 +174,9 @@ static void playback_ready(void *data)
         if (src && src->data)
             inputs[ch] = SPA_PTROFF(src->data, SPA_MIN(src->chunk->offset, src->maxsize), const float);
     }
-    if (eq_needs_pair(&eq->dsp)) {
+    if (phase) {
+        phase_render(&eq->dsp, eq->left, inputs, outputs, n);
+    } else if (eq_needs_pair(&eq->dsp)) {
         unsigned l = eq->left, r = l ^ 1;
         eq_stereo(&eq->dsp, l, inputs[l], inputs[r], outputs[l], outputs[r], n);
     } else {
@@ -193,6 +243,9 @@ void tributary_eq_destroy(struct equalizer *eq)
     if (eq->capture) pw_stream_disconnect(eq->capture);
     if (eq->playback) pw_stream_destroy(eq->playback);
     if (eq->capture) pw_stream_destroy(eq->capture);
+    for (unsigned i = 0; i < 3; i++) eq_phase_free(eq->dsp.banks[i].phase);
+    for (unsigned i = 0; i < 2; i++) eq_phase_free(eq->dsp.cascades[i].bank.phase);
+    free(eq->fir);
     free(eq);
 }
 

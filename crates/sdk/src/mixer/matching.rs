@@ -166,6 +166,7 @@ pub fn fit_profile_with_design(
         bands: Vec::new(),
         ..Default::default()
     };
+    let requested = residual;
     let (mut boost, mut cut) = (limit_db, limit_db);
     let mut energy = residual.iter().map(|x| x * x).sum::<f64>();
     for _ in 0..bands {
@@ -184,8 +185,9 @@ pub fn fit_profile_with_design(
                 );
                 band.q = q;
                 let filter = design.coefficients(&band, rate);
-                let next: [f64; SAMPLES] =
-                    std::array::from_fn(|i| residual[i] - filter.response_db(frequencies[i], rate));
+                let next: [f64; SAMPLES] = std::array::from_fn(|i| {
+                    residual[i] - design.band_db(&filter, frequencies[i], rate)
+                });
                 let error = next.iter().map(|x| x * x).sum::<f64>();
                 if error < best {
                     candidate = Some((band, next));
@@ -204,6 +206,16 @@ pub fn fit_profile_with_design(
         residual = next;
     }
     eq.validate()?;
+    if design.linear_len().is_some() {
+        // The final window acts on the whole cascade. Report its achieved
+        // error, including finite resolution at low frequencies.
+        let response = eq.stereo_response(rate, true);
+        residual = std::array::from_fn(|i| {
+            let h = response.at(frequencies[i])[0][0].norm().max(1e-10);
+            requested[i] - 20. * h.log10()
+        });
+        energy = residual.iter().map(|x| x * x).sum();
+    }
     Ok(Fit {
         equalizer: eq,
         rms_error_db: (energy / SAMPLES as f64).sqrt(),

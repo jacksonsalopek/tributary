@@ -46,11 +46,13 @@ def capture(rate, signal):
         recorded.seek(0)
         y = np.frombuffer(recorded.read(), dtype="<f4").reshape((-1, 2)).astype(float)
     # The leading and trailing impulses must land exactly three seconds apart.
-    onset = np.flatnonzero(y[:, 0] > .2)
-    assert len(onset), "Missing impulse"
-    y = y[onset[0]:]
-    assert len(y) > 3 * rate and y[3 * rate, 0] > .2, "Discontinuous PCM"
-    return y
+    peak = np.argmax(y[:2*rate, 0])
+    assert peak >= rate // 2 and y[peak, 0] > .2, "Missing impulse"
+    trailing = 5 * rate // 2
+    last = trailing + np.argmax(y[trailing:, 0])
+    assert len(y) > peak + 3 * rate and y[peak + 3 * rate, 0] > .2, (
+        f"Discontinuous PCM at {rate} Hz, impulses at {peak} and {last}, total {len(y)} frames")
+    return y[peak:], y[peak - rate//2:peak + rate//2]
 
 
 def measure(rate, center, design):
@@ -65,18 +67,33 @@ def measure(rate, center, design):
     t = np.arange(2 * rate) / rate
     x[2 * rate:4 * rate, 0] = .45 * np.sin(2 * np.pi * 997 * t)
     x[2 * rate:4 * rate, 1] = .225 * (np.sin(2 * np.pi * 19000 * t) + np.sin(2 * np.pi * 20000 * t))
-    y = capture(rate, x)
-    assert not y[:rate, 1].any(), "Linked EQ leaked the left impulse into the right channel"
-    transfer = np.fft.rfft(y[:rate, 0]) / .5
-    assert abs(db(transfer[center]) - 6) < .001
+    y, impulse = capture(rate, x)
+    assert not impulse[:, 1].any(), "Linked EQ leaked the left impulse into the right channel"
+    # Keep both sides of a delayed impulse, removing only common group delay.
+    transfer = np.fft.rfft(np.fft.ifftshift(impulse[:, 0])) / .5
+    if design.startswith("linear"):
+        assert np.max(np.abs(transfer.imag)) < 1e-6, np.max(np.abs(transfer.imag))
+        assert abs(db(transfer[center]) - 6) < .05
+    else:
+        assert abs(db(transfer[center]) - 6) < .001
+    node = next(o for o in audio["graph"]() if audio["properties"](o).get("node.name") ==
+                f"tributary.eq.{SINK}.playback")
+    latency = node["info"]["params"].get("ProcessLatency") or [{}]
+    delay = latency[0].get("rate", 0)
+    assert delay == {"natural": 88, "linear": 2304, "linear_high": 8448}.get(design, 0), latency
     hz = np.arange(20, 20001)
     ratio = hz / center
     a = 10**(6/40)
     target = (1 - ratio**2 + 1j * ratio * a) / (1 - ratio**2 + 1j * ratio / a)
-    error = transfer[hz] / target
+    # Linear phase aims for a real transfer once the common delay is removed.
+    error = transfer[hz] / (np.abs(target) if design.startswith("linear") else target)
     phase = np.angle(error)
     omega = hz * (2 * np.pi / rate)
     residual = phase - omega * (phase @ omega) / (omega @ omega)
+    if design == "natural" and center == 15000:
+        assert np.degrees(rms(phase)) < .32, np.degrees(rms(phase))
+    if design.startswith("linear"):
+        assert np.degrees(rms(phase)) < .001, np.degrees(rms(phase))
     if design == "matched" and center == 15000:
         assert np.abs(db(error)).max() < .16, np.abs(db(error)).max()
 
@@ -87,7 +104,7 @@ def measure(rate, center, design):
     left[0] = left[997] = 0
     thdn = db(np.linalg.norm(left) / fundamental)
     im = db(right[1000] / max(abs(right[19000]), abs(right[20000])))
-    print(f"{rate} Hz {design}, +6 dB at {center} Hz, Q 1. 20 kHz {db(transfer[20000]):+.4f} dB, "
+    print(f"{rate} Hz {design}, {delay} frames, +6 dB at {center} Hz, Q 1. 20 kHz {db(transfer[20000]):+.4f} dB, "
           f"RMS errors {rms(db(error)):.4f} dB, {np.degrees(rms(phase)):.3f}° raw, "
           f"{np.degrees(rms(residual)):.3f}° adjusted. 997 Hz THD+N {thdn:.1f} dBc, 1 kHz IM {im:.1f} dBc",
           flush=True)
@@ -102,5 +119,6 @@ audio["await_graph"]("Quality sink unavailable", lambda _: (
 for rate, center in [(48000, 997), (48000, 15000), (44100, 15000), (96000, 15000), (192000, 15000)]:
     subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate)],
                    check=True, stdout=subprocess.DEVNULL)
-    for design in ("classic", "matched"):
+    designs = ["classic", "matched", "natural", "linear", "linear_high"]
+    for design in designs:
         measure(rate, center, design)

@@ -20,7 +20,8 @@ struct eq_dynamic {
     double inverse_threshold, range_delta, attack_step, release_step;
 };
 struct eq_bank {
-    unsigned rate, count, generation;
+    unsigned rate, count, generation, delay;
+    struct eq_phase *phase;
     double gain;
     bool paired, dynamic;
     unsigned target[EQ_MAX_BANDS];
@@ -78,7 +79,7 @@ static inline void eq_begin(struct eq_processor *dsp)
     if (dsp->fade_left || !(atomic_load_explicit(&dsp->spare, memory_order_acquire) & EQ_FRESH))
         return;
     dsp->reader = atomic_exchange_explicit(&dsp->spare, dsp->reader, memory_order_acq_rel) & ~EQ_FRESH;
-    const struct eq_bank *bank = &dsp->banks[dsp->reader];
+    struct eq_bank *bank = &dsp->banks[dsp->reader];
     const struct eq_cascade *previous = &dsp->cascades[dsp->active];
     const struct eq_bank *old = &previous->bank;
     dsp->active ^= 1;
@@ -88,7 +89,7 @@ static inline void eq_begin(struct eq_processor *dsp)
     // already heard. Match by position for parameter edits. When the active
     // count changes (e.g. a bell crosses 0 dB), align the unchanged ends.
     unsigned prefix = 0, suffix = 0;
-    if (old->rate == bank->rate && old->count != bank->count) {
+    if (old->rate == bank->rate && old->delay == bank->delay && old->count != bank->count) {
         unsigned limit = old->count < bank->count ? old->count : bank->count;
         while (prefix < limit && eq_same_section(old, prefix, bank, prefix)) prefix++;
         while (suffix < limit - prefix &&
@@ -96,7 +97,7 @@ static inline void eq_begin(struct eq_processor *dsp)
             suffix++;
     }
     for (unsigned i = 0; i < bank->count; i++) {
-        bool aligned = old->rate == bank->rate && old->count == bank->count;
+        bool aligned = old->rate == bank->rate && old->delay == bank->delay && old->count == bank->count;
         bool tail = i >= bank->count - suffix;
         unsigned j = tail ? old->count - (bank->count - i) : i;
         bool keep = i < prefix || tail || (aligned && eq_same_section(old, j, bank, i));
@@ -109,7 +110,11 @@ static inline void eq_begin(struct eq_processor *dsp)
             current->detector[i] = same ? previous->detector[j] : (struct eq_detector){0};
         }
     }
+    // Send the retired plan back through the reader slot. Only the control
+    // thread frees it after reclaiming that slot as its writer.
+    struct eq_phase *retired = current->bank.phase;
     current->bank = *bank;
+    bank->phase = retired;
     dsp->fade_length = bank->rate / 200;
     if (!dsp->fade_length) dsp->fade_length = 1;
     dsp->fade_left = dsp->fade_length;

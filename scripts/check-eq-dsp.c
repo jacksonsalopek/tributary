@@ -1,7 +1,7 @@
 // Build from the repository root: cc -O2 -std=c11 scripts/check-eq-dsp.c -lm -o /tmp/check-eq-dsp
 // Run once for correctness, or pass --bench to also time the production DSP kernel.
 #define _POSIX_C_SOURCE 200809L
-#include "../crates/daemon/src/equalizer_dsp.h"
+#include "../crates/daemon/src/equalizer_phase.h"
 #include "../crates/daemon/src/output_limiter.h"
 #include <assert.h>
 #include <stdint.h>
@@ -278,6 +278,82 @@ static void check_dynamics(double range_db)
     assert(!eq_needs_pair(&dsp) && out_l[QUANTUM-4] == l[QUANTUM-4]);
 }
 
+// Exercise the production state exchange and irregular callback boundaries.
+// A change between two equal-latency plans must retain the exact input history.
+static void phase_block(struct eq_processor *dsp, unsigned left, const float *a, const float *b,
+                        float *x, float *y, unsigned n)
+{
+    unsigned old = dsp->active;
+    eq_begin(dsp);
+    if (old != dsp->active) phase_begin(dsp);
+    const float *in[] = {a,b};
+    float *out[] = {x,y};
+    phase_render(dsp, left, in, out, n);
+    eq_end(dsp, n);
+}
+
+static void check_phase(unsigned length)
+{
+    struct eq_processor dsp = {0};
+    eq_init(&dsp, 2);
+    struct fir_stream *s = length ? fir_create(2) : NULL;
+    unsigned delay = length ? length/2 + HOP : 88;
+    struct eq_phase *plans[3];
+    for (unsigned i = 0; i < 3; i++) {
+        struct eq_phase *p = plans[i] = calloc(1, sizeof(*p));
+        if (!length) p->natural = calloc(2, sizeof(*p->natural));
+        else {
+            p->stream = s;
+            p->parts = length/HOP;
+            if (i == 2) {
+                // Reversed physical planes. Route left into right and
+                // keep half of the left impulse on the original channel.
+                p->paths = 4;
+                p->filters = calloc(4*p->parts, sizeof(*p->filters));
+                p->output = calloc(2, sizeof(*p->output));
+                double *taps = calloc(length*4, sizeof(double));
+                taps[length/2] = .5;
+                taps[2*length + length/2] = 1.;
+                const double *matrix[] = {taps, taps+length, taps+2*length, taps+3*length};
+                fir_prepare(p, matrix);
+                free(taps);
+            }
+        }
+    }
+    struct eq_bank bank = {.gain = 1., .rate = 48000, .delay = delay, .phase = plans[0]};
+    eq_publish(&dsp, &bank);
+    float a[511] = {0}, b[511], x[511], y[511];
+    unsigned pos = 0;
+    for (unsigned k = 0; k < 110; k++) {
+        if (k == 47 || k == 72) {
+            bank.phase = plans[k == 47 ? 1 : 2];
+            if (k == 72) {
+                bank.count = 1;
+                bank.filters[0].b0 = 1.;
+            }
+            eq_publish(&dsp, &bank);
+        }
+        unsigned n = (unsigned[]){37,511,64,401}[k%4];
+        for (unsigned i = 0; i < n; i++) b[i] = .25f * cos(.04 * (pos+i));
+        phase_block(&dsp, 1, a, b, x, y, n);
+        for (unsigned i = 0; i < n; i++) {
+            float dry = pos+i < delay ? 0 : .25f * cos(.04 * (pos+i-delay));
+            if (k < 72) assert(y[i] == dry && x[i] == 0.f);
+            if (k > 77 && length) assert(fabs(y[i] - dry*.5) < 1e-6 && fabs(x[i] - dry) < 1e-6);
+            if (k > 77 && !length) assert(fabs(y[i] - dry) < 1e-5 && x[i] == 0.f);
+        }
+        pos += n;
+    }
+    // Latency changes fade through zero instead of adding differently
+    // delayed copies. The final sample must be back on the undelayed path.
+    eq_publish(&dsp, &(struct eq_bank){.gain=1., .rate=48000});
+    for (unsigned i = 0; i < 511; i++) b[i] = .5;
+    phase_block(&dsp, 1, a, b, x, y, 511);
+    assert(x[240] == 0 && y[240] == 0 && y[510] == .5);
+    for (unsigned i = 0; i < 3; i++) eq_phase_free(plans[i]);
+    free(s);
+}
+
 static uint64_t clock_ns(void)
 {
     struct timespec t;
@@ -342,6 +418,9 @@ static void benchmark(unsigned channels, unsigned rate, unsigned count, int edit
 int main(int argc, char **argv)
 {
     check_limiter();
+    check_phase(0);
+    check_phase(4096);
+    check_phase(16384);
     check_bypass_and_invalid_input();
     check_stereo_targets();
     check_downstream_resonance();
