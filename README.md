@@ -9,6 +9,8 @@ Open either window from the tray menu or the Tributary launcher’s desktop acti
 
 Open **Quick Mixer** from the tray, launcher actions, **Global Shortcuts**, or `tributary --quick-mixer` for a compact output picker, input selection when available, master volume, and application levels. Open an app’s **…** menu to pin it to the top while playing, adjust balance, choose a saved destination, or reveal individual streams. A stream’s output choice expires with that stream. Tab moves between controls. Escape cancels a gesture or dismisses a menu before it closes the panel. Switching to another window also closes it.
 
+In **Settings → Devices**, edit a connected input or output to give it an alias, pick an icon or hide it. Open the same tab to reveal it again. Hiding skips the device in new assignments and cycling. Current selections, existing routes and EQ remain attached to the same PipeWire node. The original name and channel positions remain available in device details.
+
 On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `next-output`, or `next-input`.
 
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.

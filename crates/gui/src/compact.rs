@@ -184,7 +184,7 @@ impl Compact {
                         .when_some(out.muted, |r, muted| {
                             r.child(self.mute_button(
                                 Playback::Output(out.key.clone()),
-                                &out.name,
+                                self.state.endpoint_name(&out.key, &out.name),
                                 muted,
                                 MuteIcon::Speaker,
                                 cx,
@@ -274,6 +274,9 @@ impl Menus for Compact {
 }
 
 impl PlaybackControls for Compact {
+    fn playback_state(&self) -> &crate::service::State {
+        &self.state
+    }
     fn control_hints(&self) -> bool {
         self.popup.is_none() && self.volume.is_none() && self.balance.is_none()
     }

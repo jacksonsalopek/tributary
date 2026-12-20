@@ -20,8 +20,46 @@ pub struct Config {
     /// Persistent app identities shown first when playing in Quick Mixer.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub pinned_applications: std::collections::BTreeSet<String>,
+    /// Display preferences by PipeWire node name. Names and shortcuts never
+    /// replace the key used by routing and saved EQ.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub endpoint_preferences: std::collections::BTreeMap<String, EndpointPreferences>,
     pub devices: Vec<Device>,
     pub preferences: Preferences,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointIcon {
+    #[default]
+    Automatic,
+    Headphones,
+    Speaker,
+    Microphone,
+    Interface,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EndpointPreferences {
+    pub alias: String,
+    pub icon: EndpointIcon,
+    /// Omit from new destinations and cycling. Existing routes remain active.
+    pub hidden: bool,
+}
+
+impl Config {
+    pub fn endpoint_name<'a>(&'a self, key: &str, hardware: &'a str) -> &'a str {
+        self.endpoint_preferences
+            .get(key)
+            .map(|p| p.alias.as_str())
+            .filter(|alias| !alias.is_empty())
+            .unwrap_or(hardware)
+    }
+
+    pub fn endpoint_hidden(&self, key: &str) -> bool {
+        self.endpoint_preferences.get(key).is_some_and(|p| p.hidden)
+    }
 }
 
 impl Default for Config {
@@ -34,6 +72,7 @@ impl Default for Config {
             output_limiters: Default::default(),
             application_outputs: Default::default(),
             pinned_applications: Default::default(),
+            endpoint_preferences: Default::default(),
             devices: Vec::new(),
             preferences: Preferences::default(),
         }
@@ -257,6 +296,15 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported configuration version");
+        for (node, prefs) in &self.endpoint_preferences {
+            validate_label(node, "Audio endpoint")?;
+            ensure!(
+                prefs.alias == prefs.alias.trim()
+                    && prefs.alias.chars().count() <= 80
+                    && !prefs.alias.chars().any(char::is_control),
+                "Use a device alias of up to 80 characters without line breaks"
+            );
+        }
         for (key, dbfs) in &self.output_limiters {
             ensure!(
                 !key.is_empty() && (-24.0..=0.0).contains(dbfs),
@@ -592,7 +640,33 @@ mod tests {
 }
 
 #[cfg(test)]
-mod pin_tests {
+mod desktop_tests {
+    #[test]
+    fn display_preferences_leave_device_identity_and_audio_settings_intact() {
+        let mut cfg = Config::default();
+        let node = "alsa_output.usb-Studio";
+        cfg.output_limiters.insert(node.into(), -3.);
+        cfg.application_outputs
+            .insert("application.id:Music".into(), node.into());
+        cfg.endpoint_preferences.insert(
+            node.into(),
+            EndpointPreferences {
+                alias: "Desk".into(),
+                icon: EndpointIcon::Headphones,
+                hidden: true,
+            },
+        );
+        cfg.validate().unwrap();
+        let mut cfg: Config = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        assert_eq!(cfg.endpoint_name(node, "Studio"), "Desk");
+        assert_eq!(cfg.endpoint_name("other", "Studio"), "Studio");
+        assert!(cfg.endpoint_hidden(node));
+        assert_eq!(cfg.output_limiters[node], -3.);
+        assert_eq!(cfg.application_outputs["application.id:Music"], node);
+        cfg.endpoint_preferences.get_mut(node).unwrap().alias = "bad\nname".into();
+        assert!(cfg.validate().is_err());
+    }
+
     use super::*;
 
     #[test]

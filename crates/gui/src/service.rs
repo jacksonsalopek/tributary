@@ -37,6 +37,17 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn endpoint_name<'a>(&'a self, key: &str, hardware: &'a str) -> &'a str {
+        self.snapshot
+            .as_ref()
+            .map_or(hardware, |d| d.config.endpoint_name(key, hardware))
+    }
+    pub fn hidden(&self, key: &str) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|d| d.config.endpoint_hidden(key))
+    }
+
     pub fn applying(&self) -> bool {
         self.saving
             || self.snapshot.as_ref().is_some_and(|s| {

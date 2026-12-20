@@ -800,7 +800,9 @@ impl Editor {
                 .monitors
                 .iter()
                 .find(|item| item.id == self.route)
-                .map(|monitor| Route::monitor(monitor, device, &view.state.status))
+                .map(|monitor| {
+                    Route::monitor(monitor, device, &snapshot.config, &view.state.status)
+                })
         } else {
             device
                 .sources

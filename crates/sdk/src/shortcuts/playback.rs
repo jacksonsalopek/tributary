@@ -65,17 +65,23 @@ impl PlaybackAction {
         let delta = match self {
             Self::NextInput => {
                 ensure!(mixer.can_select_input, "Input selection unavailable");
+                let cfg = client.snapshot()?.config;
                 let inputs = status
                     .endpoints
                     .iter()
-                    .filter(|e| e.kind == EndpointKind::Input)
+                    .filter(|e| e.kind == EndpointKind::Input && !cfg.endpoint_hidden(&e.node))
                     .map(|e| e.node.as_str());
                 let next = successor(inputs, mixer.selected_input.as_deref())
                     .context("No input available")?;
                 return client.select_input(next);
             }
             Self::NextOutput => {
-                let outputs = mixer.outputs.iter().map(|o| o.key.as_str());
+                let cfg = client.snapshot()?.config;
+                let outputs = mixer
+                    .outputs
+                    .iter()
+                    .filter(|o| !cfg.endpoint_hidden(&o.key))
+                    .map(|o| o.key.as_str());
                 return client
                     .select_output(successor(outputs, selected).context("No output available")?);
             }

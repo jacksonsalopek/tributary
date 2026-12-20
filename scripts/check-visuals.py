@@ -78,7 +78,37 @@ def main():
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
         capture("settings", win, 820, 690, (793, 23, 1))
+        capture("devices", win, 820, 690, (395, 253, 1))
+        def device_click(x, y):
+            run("xdotool", "mousemove", "--window", win, x*scale, y*scale,
+                "click", 1, "mousemove", "--window", win, 10, 10)
+            time.sleep(.25)
+
+        def devices():
+            return json.loads(call("export")).get("endpoint_preferences", {})
+
+        before = json.loads(call("export"))
+        device_click(594, 359)
+        run("xdotool", "type", "Desk")
+        device_click(261, 396)
+        device_click(330, 439)
+        capture("device-edit", win, 820, 690)
+        device_click(577, 439)
+        until("Alias and visibility did not persist", lambda: devices().get(output) == {
+            "alias": "Desk", "icon": "headphones", "hidden": True})
+        after = json.loads(call("export"))
+        del after["endpoint_preferences"]
+        assert after == before, "Presentation settings changed audio policy"
+        assert status()["mixer"]["selected_output"] == output
+        device_click(594, 359)
+        # The alias is now displayed alongside the original node name.
+        device_click(330, 451)
+        device_click(577, 451)
+        until("Hidden device could not be restored", lambda: not devices()[output]["hidden"])
         editor["key"]("Escape")
+        capture("alias", win, 820, 690)
+        editor["configuration"](before)
+        until("Alias did not clear", lambda: not devices())
         capture("stacked", win, 740, 690)
         config = json.loads(call("export"))
         config["preferences"]["inline_faders"] = True

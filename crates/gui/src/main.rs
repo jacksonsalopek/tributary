@@ -564,11 +564,16 @@ impl View {
             .status
             .endpoints
             .iter()
-            .filter(|endpoint| endpoint.kind == EndpointKind::Output)
+            .filter(|endpoint| {
+                endpoint.kind == EndpointKind::Output && !self.state.hidden(&endpoint.node)
+            })
             .cloned();
         let mut choices = Vec::new();
         for endpoint in outputs {
-            let name = endpoint.name.clone();
+            let name = self
+                .state
+                .endpoint_name(&endpoint.node, &endpoint.name)
+                .to_owned();
             let device = id.to_owned();
             choices.push(Choice {
                 name,
@@ -594,16 +599,23 @@ impl View {
             .status
             .endpoints
             .iter()
-            .filter(|endpoint| endpoint.kind == EndpointKind::Input)
+            .filter(|endpoint| {
+                endpoint.kind == EndpointKind::Input && !self.state.hidden(&endpoint.node)
+            })
             .map(|endpoint| {
-                source_choice(
+                let mut choice = source_choice(
                     id,
                     endpoint.name.clone(),
                     SourceKind::Hardware {
                         node: endpoint.node.clone(),
                     },
                     endpoint.channels,
-                )
+                );
+                choice.name = self
+                    .state
+                    .endpoint_name(&endpoint.node, &endpoint.name)
+                    .to_owned();
+                choice
             })
             .collect();
         let apps = app_picker::choices(id, &self.state.status.endpoints);
@@ -1466,7 +1478,7 @@ impl View {
         let monitors = device
             .monitors
             .iter()
-            .map(|monitor| Route::monitor(monitor, device, &self.state.status));
+            .map(|monitor| Route::monitor(monitor, device, config, &self.state.status));
         let card = |route| self.route_card(device, route, &layout, compact, window, cx);
         let pairs = device
             .channels
@@ -2247,7 +2259,12 @@ impl Route {
                 SourceKind::Application { .. } => icons::APP,
                 SourceKind::Device { .. } => icons::WIRING,
             },
-            name: source.name.clone(),
+            name: match &source.kind {
+                SourceKind::Hardware { node } => {
+                    config.endpoint_name(node, &source.name).to_owned()
+                }
+                _ => source.name.clone(),
+            },
             controls: source.controls.clone(),
             wires: source.wires.clone(),
             inputs,
@@ -2264,7 +2281,7 @@ impl Route {
         }
     }
 
-    fn monitor(monitor: &Monitor, device: &Device, status: &Status) -> Self {
+    fn monitor(monitor: &Monitor, device: &Device, config: &Config, status: &Status) -> Self {
         let endpoint = status.endpoint(EndpointKind::Output, &monitor.node);
         let connection = if !monitor.controls.enabled {
             MonitorConnection::Disabled
@@ -2294,7 +2311,9 @@ impl Route {
             id: monitor.id.clone(),
             app: None,
             icon: connection.icon(),
-            name: monitor.name.clone(),
+            name: config
+                .endpoint_name(&monitor.node, &monitor.name)
+                .to_owned(),
             controls: monitor.controls.clone(),
             wires: monitor.wires.clone(),
             inputs: device.channels.clone(),
@@ -2367,7 +2386,9 @@ mod route_tests {
         let mut monitor = Monitor::new("Headphones", "usb", 2, 2);
         let mut status = Status::default();
         let state = |device: &Device, monitor: &Monitor, status: &Status| {
-            Route::monitor(monitor, device, status).monitor.unwrap()
+            Route::monitor(monitor, device, &Config::default(), status)
+                .monitor
+                .unwrap()
         };
         assert_eq!(
             state(&device, &monitor, &status),

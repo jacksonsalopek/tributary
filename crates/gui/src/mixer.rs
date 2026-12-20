@@ -160,7 +160,7 @@ impl View {
                     if let Some(muted) = output.muted {
                         master = master.child(self.mute_button(
                             Playback::Output(output.key.clone()),
-                            &output.name,
+                            self.state.endpoint_name(&output.key, &output.name),
                             muted,
                             MuteIcon::Speaker,
                             cx,
@@ -280,6 +280,7 @@ pub(crate) enum MuteIcon {
 }
 
 pub(crate) trait PlaybackControls: Menus {
+    fn playback_state(&self) -> &crate::service::State;
     fn mixer_command(&mut self, command: Command) -> bool;
     fn control_hints(&self) -> bool;
     fn mute_button(
@@ -353,10 +354,26 @@ pub(crate) trait PlaybackControls: Menus {
                     .collect::<Vec<_>>(),
             )
         };
+        let state = self.playback_state();
+        let selected_icon = |key: &str| {
+            state
+                .snapshot
+                .as_ref()
+                .and_then(|d| d.config.endpoint_preferences.get(key))
+                .map_or(icon, |p| {
+                    crate::appearance_settings::endpoint_icon(p.icon, icon)
+                })
+        };
+        let icon = selected.map_or(icon, |key| selected_icon(key));
+        let choices: Vec<_> = choices
+            .into_iter()
+            .filter(|(key, _)| Some(*key) == selected || !state.hidden(key))
+            .map(|(key, name)| (key, state.endpoint_name(key, name)))
+            .collect();
         let name = choices
             .iter()
             .find(|(key, _)| Some(*key) == selected)
-            .map_or(title, |(_, name)| name.as_str());
+            .map_or(title, |(_, name)| *name);
         self.menu(
             id,
             kind,
@@ -385,13 +402,13 @@ pub(crate) trait PlaybackControls: Menus {
                     .children(choices.into_iter().enumerate().map(|(index, (key, name))| {
                         let active = selected == Some(key);
                         let key = key.clone();
-                        menu::choice(("device", index), name.clone(), active, cx, move |v| {
+                        menu::choice(("device", index), name.to_owned(), active, cx, move |v| {
                             v.mixer_command(Command::Select {
                                 key: key.clone(),
                                 input,
                             });
                         })
-                        .tooltip(controls::hint(name.clone()))
+                        .tooltip(controls::hint(name.to_owned()))
                     }))
             },
         )
@@ -401,6 +418,9 @@ pub(crate) trait PlaybackControls: Menus {
 }
 
 impl PlaybackControls for View {
+    fn playback_state(&self) -> &crate::service::State {
+        &self.state
+    }
     fn control_hints(&self) -> bool {
         self.show_workspace_hints()
     }

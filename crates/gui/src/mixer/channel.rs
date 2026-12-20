@@ -56,7 +56,16 @@ pub(crate) trait ChannelMenu: BalanceControl {
                     .chain(
                         outputs
                             .iter()
-                            .map(|o| (Some(o.key.as_str()), o.name.as_str())),
+                            .filter(|o| {
+                                current == Some(o.key.as_str())
+                                    || !self.playback_state().hidden(&o.key)
+                            })
+                            .map(|o| {
+                                (
+                                    Some(o.key.as_str()),
+                                    self.playback_state().endpoint_name(&o.key, &o.name),
+                                )
+                            }),
                     )
                     .enumerate()
                     .map(|(index, (output, name))| {
@@ -149,7 +158,7 @@ pub(crate) trait ChannelMenu: BalanceControl {
                     .outputs
                     .iter()
                     .find(|o| &o.key == key)
-                    .map(|o| o.name.as_str())
+                    .map(|o| self.playback_state().endpoint_name(&o.key, &o.name))
             })
             .collect::<Vec<_>>()
             .join(", ");

@@ -400,7 +400,9 @@ pub(crate) trait Volume: PlaybackControls {
         self.gain_slider(
             Slider {
                 target: Target::Live(Playback::Output(output.key.clone())),
-                name: &output.name,
+                name: self
+                    .playback_state()
+                    .endpoint_name(&output.key, &output.name),
                 saved: gain,
                 enabled: true,
                 muted: output.muted == Some(true),

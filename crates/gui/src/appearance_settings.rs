@@ -1,9 +1,11 @@
+mod devices;
 use crate::ui::{self, LabelRow, setting_label};
 use crate::{
     Dialog, TextInput, View, column, controls, heading, hint, palette, primary, row, subdued,
     switch,
     theme::{self, ColorMode, ThemeSource},
 };
+pub(crate) use devices::endpoint_icon;
 use gpui::{Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, rgb};
 use tributary_sdk::model::Preferences;
 
@@ -11,11 +13,13 @@ use tributary_sdk::model::Preferences;
 enum Tab {
     General,
     Appearance,
+    Devices,
     Diagnostics,
 }
 
 pub(super) struct Settings {
     tab: Tab,
+    device: Option<devices::Edit>,
     pub(super) general: Option<Preferences>,
     color_input: Entity<TextInput>,
     color_text: String,
@@ -105,6 +109,7 @@ impl Settings {
         })
         .detach();
         Self {
+            device: None,
             tab: if general.is_some() {
                 Tab::General
             } else {
@@ -120,10 +125,12 @@ impl Settings {
         let tabs = [
             (Tab::General, "tab-general", "General"),
             (Tab::Appearance, "tab-appearance", "Appearance"),
+            (Tab::Devices, "tab-devices", "Devices"),
             (Tab::Diagnostics, "tab-diagnostics", "Diagnostics"),
         ];
         let tab_bar = row()
-            .gap_4()
+            .gap_2()
+            .flex_wrap()
             .border_b_1()
             .border_color(rgb(palette().border))
             .children(tabs.into_iter().map(|(tab, id, label)| {
@@ -153,6 +160,7 @@ impl Settings {
                 .child(underline)
             }));
         let page = match self.tab {
+            Tab::Devices => self.devices(view, cx),
             Tab::Diagnostics => column()
                 .py_2()
                 .gap_2()
