@@ -1220,7 +1220,7 @@ def check_eq_rates():
     bands = [band("bell", 120 * 1.5 ** n, gain) for n in range(11) for gain in (-2, 2)]
     bands.extend([band("all_pass", 1700, 0), band("bell", 8000, -9)])
     config = json.loads(call("export"))
-    config.setdefault("output_equalizers", {})[sink] = {"enabled": True, "bands": bands}
+    config.setdefault("output_equalizers", {})[sink] = {"enabled": True, "design": "matched", "bands": bands}
     subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
 
     def filter_serial(objects):
@@ -1228,6 +1228,14 @@ def check_eq_rates():
                      if properties(o).get("node.name") == filter_name), None)
 
     serial = await_graph("Rate test filter missing", filter_serial)
+
+    def measured_gain():
+        samples = record_stereo(sink, physical_ports=True)
+        assert filter_serial(graph()) == serial, "Rate or design change replaced the active EQ node"
+        window = list(struct.iter_unpack("<ff", samples[-12000 * 8:]))
+        return [10 * math.log10(2 * sum(f[ch] ** 2 for f in window) / (len(window) * .14 ** 2))
+                for ch in range(2)]
+
     tone = b"".join(struct.pack("<ff", .14 * math.sin(i * math.tau * 8000 / 48000),
                                 .14 * math.sin(i * math.tau * 1000 / 48000)) for i in range(48000))
     with tempfile.TemporaryFile() as audio:
@@ -1237,18 +1245,37 @@ def check_eq_rates():
             for rate in (48000, 44100, 96000, 192000, 48000):
                 subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate)],
                                check=True, stdout=subprocess.DEVNULL)
-                samples = record_stereo(sink, physical_ports=True)
-                assert filter_serial(graph()) == serial, "Rate change replaced the active EQ node"
+                gain_db = measured_gain()
                 observed = sink_state().get("eq_sample_rate")
-                window = list(struct.iter_unpack("<ff", samples[-12000 * 8:]))
-                gain_db = [10 * math.log10(2 * sum(f[ch] ** 2 for f in window) / (len(window) * .14 ** 2))
-                           for ch in range(2)]
                 print(f"Requested {rate} Hz, EQ {observed} Hz, 8 kHz {gain_db[0]:.3f} dB, "
                       f"1 kHz {gain_db[1]:.3f} dB", flush=True)
                 assert observed == rate, f"EQ did not renegotiate {rate} Hz"
                 assert abs(gain_db[0] + 9) < .12 and abs(gain_db[1]) < .12, gain_db
                 profile_eq(sink, rate)
             measure_control_latency(sink, config)
+
+    # At the native graph rate there is no resampler roll-off to confound the
+    # upper shoulder. Load an older file, then edit only the filter design.
+    bell = dict(band("bell", 15000, 6), q=1)
+    legacy = {"enabled": True, "bands": [bell]}
+    subprocess.run([CLI, "eq-import", sink], input=json.dumps(legacy), text=True, check=True)
+    initial = json.loads(call("eq-export", sink))
+    assert initial["design"] == "classic"
+    tone = b"".join(struct.pack("<ff", .14 * math.sin(i * math.tau * 15000 / 48000),
+                                .14 * math.sin(i * math.tau * 20000 / 48000)) for i in range(48000))
+    with tempfile.TemporaryFile() as audio:
+        audio.write(tone * 20)
+        audio.seek(0)
+        with running(["pw-cat", "--playback", "--target", sink, *PCM, "-"], stdin=audio):
+            for design in (None, "matched", "classic"):
+                if design:
+                    call("eq-design", sink, design)
+                    assert json.loads(call("eq-export", sink)) == dict(initial, design=design)
+                peak, upper = measured_gain()
+                print(f"48 kHz {design or 'legacy'}, 15 kHz {peak:.3f} dB, 20 kHz {upper:.3f} dB", flush=True)
+                assert abs(peak - 6) < .02, peak
+                expected = 4.43351 if design == "matched" else 1.15989
+                assert abs(upper - expected) < .08, upper
 
 
 def main():

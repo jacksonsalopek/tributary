@@ -332,8 +332,8 @@ impl Config {
             self.output_presets
                 .get(key)
                 .copied()
+                .map(crate::mixer::Equalizer::from)
                 .unwrap_or_default()
-                .into()
         })
     }
 

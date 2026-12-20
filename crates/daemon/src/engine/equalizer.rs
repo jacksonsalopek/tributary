@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tributary_sdk::{
-    mixer::{Biquad, DynamicEq, EqBand, EqChannel, Equalizer, FilterShape, MAX_BANDS},
+    mixer::{Biquad, DynamicEq, EqBand, EqChannel, EqDesign, Equalizer, FilterShape, MAX_BANDS},
     model::Config,
 };
 
@@ -54,6 +54,7 @@ unsafe extern "C" fn tributary_eq_prepare(
     bands: *const Band,
     count: u32,
     rate: u32,
+    design: EqDesign,
     preamp_db: f64,
     auto_headroom: bool,
     filters: *mut Biquad,
@@ -64,9 +65,11 @@ unsafe extern "C" fn tributary_eq_prepare(
     let bands = unsafe { std::slice::from_raw_parts(bands, count as usize) };
     for (i, band) in bands.iter().enumerate() {
         let parameters = band.parameters();
-        unsafe { filters.add(i).write(parameters.coefficients(rate)) };
+        unsafe { filters.add(i).write(design.coefficients(&parameters, rate)) };
         if band.dynamic.range_db != 0. {
             let d = band.dynamic;
+            // The additive dynamic path depends on B(center) = 1 + 0i.
+            // Keep this detector in phase with the dry input in both designs.
             let bandpass = EqBand {
                 shape: FilterShape::BandPass,
                 ..parameters
@@ -85,6 +88,7 @@ unsafe extern "C" fn tributary_eq_prepare(
     }
     let compensation = if auto_headroom {
         let eq = Equalizer {
+            design,
             enabled: true,
             bands: bands.iter().map(Band::parameters).collect(),
             preamp_db,
@@ -134,6 +138,7 @@ unsafe extern "C" {
         handle: *mut c_void,
         bands: *const Band,
         count: u32,
+        design: EqDesign,
         preamp_db: f64,
         auto_headroom: bool,
     );
@@ -265,6 +270,7 @@ impl Filter {
                 self.dsp.as_ptr(),
                 bands.as_ptr(),
                 bands.len() as u32,
+                eq.design,
                 if eq.enabled { eq.preamp_db } else { 0. },
                 eq.enabled && eq.auto_headroom,
             );
@@ -317,13 +323,14 @@ impl Filter {
             0.
         };
         self.publish(&Equalizer {
+            design: eq.design,
             enabled: true,
             preamp_db: eq.preamp_db + compensation,
             bands: vec![EqBand {
                 q: band.q,
                 ..EqBand::new(FilterShape::BandPass, band.frequency, 0.)
             }],
-            ..Default::default()
+            auto_headroom: false,
         });
         self.audition = Some(Audition {
             owner,

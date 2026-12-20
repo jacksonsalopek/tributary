@@ -9,8 +9,8 @@ The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻
 | Shape | Gain and Q semantics |
 | --- | --- |
 | Bell | Gain at the center frequency. Q controls bandwidth. |
-| Low shelf, high shelf | Gain of the corresponding plateau. Q controls damping at the transition. High Q can produce overshoot. |
-| Tilt shelf | A high shelf multiplied by a constant gain so that its endpoints are −gain/2 and +gain/2 dB. The pivot has unity magnitude. Q controls damping. |
+| Low shelf, high shelf | Gain of the corresponding analog plateau. Q controls damping at the transition. High Q can produce overshoot. |
+| Tilt shelf | A high shelf multiplied by a constant gain so that its analog endpoints are −gain/2 and +gain/2 dB. The pivot has unity magnitude. Q controls damping. |
 | Low cut, high cut | Second-order high-pass or low-pass respectively, with 12 dB/octave asymptotic attenuation. Q controls damping. |
 | Notch, band pass | A zero or unity magnitude respectively at the center frequency. Q controls bandwidth. |
 | All pass | Unity magnitude with frequency-dependent phase. The transfer is −1 at the center. Q controls the rate of phase rotation. |
@@ -18,6 +18,41 @@ The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻
 All shapes are causal and introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Samples are never held awaiting a parameter update.
 
 Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A change crossfades the two cascades over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. An identical leading section retains its running state when the sample rate is unchanged. Edits that change the rate reset affected histories.
+
+## Filter design
+
+The output EQ saves `design` with its bands. Fresh outputs use `matched`. Missing fields and previously saved preset names resolve to `classic`. The editor keeps the selected design when applying a preset, drawing a correction or undoing an edit. Loading a whole EQ replaces the design as well. The CLI's `eq-reset` returns to a fresh flat EQ. The SDK's `eq.design.coefficients(band, rate)` drives the plot, stereo matrix, static headroom, fitting and audio. The original `band.coefficients(rate)` remains Classic.
+
+**Classic** uses the prewarped bilinear transform from the [Audio EQ Cookbook](https://www.w3.org/TR/audio-eq-cookbook/). It places the center correctly but compresses the upper part of a curve as it approaches half the sample rate. A bell returns to unity at Nyquist even when the analog response is still several dB above it.
+
+**Matched** uses one second-order section per band at the negotiated rate. It fits the squared magnitude and takes minimum-phase spectral factors, drawing on Martin Vicanek's [second-order filters](https://www.vicanek.de/articles/BiquadFits.pdf) and [two-pole shelves](https://www.vicanek.de/articles/2poleShelvingFits.pdf). The matching constraints below are specific to Tributary. Neither resampling nor a separate correction stage is required. All-pass retains the original phase rotation. Dynamic bells use the selected static design and retain the original detector, whose complex gain must be exactly one at center.
+
+- For a bell let `r = f/f₀`, `A = 10^(gain_db/40)`. The analog target is `(1−r² + j r A/Q) / (1−r² + j r/(A Q))`. Write `x = sin²(π f/rate)`, `u = sin²(π f₀/rate)`. Approximate the squared detuning `(r−1/r)²` by `(x−u)² / (x ((1−x) L + x H))`. Match its low-frequency asymptote and its value at 19.5 kHz. Notch and band-pass share this mapping.
+- For cuts and shelves approximate `r²` by `x / T(x)` with linear `T` fixed by the pivot and 17 kHz. Both families cap the upper match at 44% of the sample rate. A divided difference keeps the solution continuous when pivot and match coincide. The high-frequency asymptote may lie beyond Nyquist, so a shelf need not reach its full plateau and a high cut need not reach zero at Nyquist. The fit can deviate between anchors, particularly with high Q near Nyquist.
+- For both designs a boost and the same cut are reciprocal in magnitude and phase. Changing design can change phase, including crossfeed for mid and side bands. Neither design adds intentional saturation or implements linear phase.
+
+### Digital loopback
+
+Install NumPy for the measurement script. The application has no Python dependency. Run the private test with a debug CLI and a release daemon from the same checkout.
+
+```sh
+cargo build --locked --workspace
+cargo build --locked --release -p tributaryd
+TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --eq-quality
+```
+
+For a +6 dB bell at 15 kHz with Q 1, the analog target at 20 kHz is +4.434 dB. A one-second FFT of a captured impulse through the release daemon on a private stereo PipeWire sink at 256 frames gave these results. Each run used native-rate f32 playback and recording, no limiter, no dynamics, no trim and no other bands.
+
+| Graph rate | Classic at 20 kHz | Matched at 20 kHz |
+| --- | ---: | ---: |
+| 44.1 kHz | +0.490 dB | +4.509 dB |
+| 48 kHz | +1.160 dB | +4.467 dB |
+| 96 kHz | +3.850 dB | +4.434 dB |
+| 192 kHz | +4.303 dB | +4.434 dB |
+
+At 48 kHz the RMS magnitude error relative to the analog bell fell from 1.280 to 0.045 dB, uniformly weighted from 20 Hz through 20 kHz at 1 Hz intervals. Raw RMS phase error increased from 4.05° to 6.46°. Removing the best fitting linear phase term through the origin for analysis gave 3.77° and 0.72° residual RMS respectively. This separates a fractional delay from phase curvature, as discussed by [Gunness and Chauhan](https://www.khabdha.org/wp-content/uploads/2008/03/optimizing-the-magnitude-response-of-mzt-filters-mzti-2007.pdf#page=8). Playback applies no delay correction.
+
+A separate +6 dB bell at 997 Hz with Q 1 at 48 kHz produced −0.936 dBFS from a −6.936 dBFS sine. Matched measured −152.0 dBc full-band THD+N over one coherent second, with the f32 source itself at −153.0 dBc. This is a digital measurement near the format's precision limit. It says nothing about a particular DAC, loudspeaker or commercial plug-in.
 
 ## Channel targeting
 
@@ -69,7 +104,7 @@ Measured on an AMD Ryzen 9 9950X3D with x86-64 Arch Linux kernel 7.3.5-arch1-1 a
 
 ## Linear-phase feasibility
 
-The SDK probe projects the magnitude of the existing f64 bell biquad onto a symmetric, odd-length FIR. It samples 16,384 frequency points and applies a Hann taper to the truncated impulse response. Symmetry gives a fixed group delay of `(taps−1)/2` samples wherever the transfer is nonzero. Run the numerical assertions and reproduce the table from the repository root.
+The SDK probe projects the magnitude of the Classic f64 bell biquad onto a symmetric, odd-length FIR. It samples 16,384 frequency points and applies a Hann taper to the truncated impulse response. Symmetry gives a fixed group delay of `(taps−1)/2` samples wherever the transfer is nonzero. Run the numerical assertions and reproduce the table from the repository root.
 
 ```sh
 cargo run --locked -p tributary-sdk --example linear_phase_probe

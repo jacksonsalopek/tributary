@@ -306,6 +306,12 @@ def main():
             print(f"{label}: {measured[0]:.4f}, {measured[1]:.4f}", flush=True)
 
         level("A, 3 dB bell", .1 * 10**(3/20))
+        assert initial["design"] == "classic"
+        run("xdotool", "mousemove", "--window", win, 665, 78, "click", 1,
+            "sleep", .25, "mousemove", "--window", win, 581, 297, "click", 1)
+        until("Design change altered the saved curve", lambda: current() == dict(initial, design="matched"))
+        key("ctrl+z")
+        until("Undo did not restore Classic", lambda: current() == initial)
         check_balance(win)
         check_inline(win)
         check_shared_windows(win, initial)

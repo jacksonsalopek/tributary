@@ -30,7 +30,7 @@ wireplumber.profiles = {
 CONFIG
 mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
 echo 'context.spa-libs = { audiotestsrc = audiotestsrc/libspa-audiotestsrc }' >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-test.conf"
-if [ "${2:-}" = --eq-rates ] || [ "${2:-}" = --loudness ]; then
+if [ "${2:-}" = --eq-quality ] || [ "${2:-}" = --eq-rates ] || [ "${2:-}" = --loudness ]; then
     echo 'context.properties = { default.clock.allowed-rates = [ 44100 48000 96000 192000 ] }' >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/91-rates.conf"
 fi
 pipewire >"$sandbox/pipewire.log" 2>&1 &
@@ -126,6 +126,10 @@ if [ "${2:-}" = --loudness ]; then
 fi
 if [ "${2:-}" = --stream-eq-audit ]; then
     TRIBUTARY_PRIVATE_STREAM_EQ_TEST=1 python3 scripts/check-stream-eq-topology.py
+    exit
+fi
+if [ "${2:-}" = --eq-quality ]; then
+    TRIBUTARY_PRIVATE_QUALITY_TEST=1 OPENBLAS_NUM_THREADS=1 python3 scripts/check-eq-quality.py target/debug/tributaryctl
     exit
 fi
 if [ "${2:-}" = --eq-rates ]; then

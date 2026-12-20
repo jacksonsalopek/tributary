@@ -18,6 +18,7 @@ const HELP: &str = "tributaryctl <command>
   spectrum KEY CHANNEL | output-spectrum OUTPUT CHANNEL [256|1024|4096 hann|blackman|rectangular]
   loudness OUTPUT SECONDS  (1–3600, JSON per measured second)
   eq-export OUTPUT | eq-import OUTPUT | eq-reset OUTPUT | eq-bypass-all true|false
+  eq-design OUTPUT matched|classic
   profile-capture route|pre|post KEY CHANNEL [WINDOWS]
   eq-fit OUTPUT RATE [BANDS [LIMIT_DB]]  (drawn profile JSON on stdin)
   eq-match OUTPUT RATE SOURCE.json REFERENCE.json [BANDS [LIMIT_DB]]
@@ -253,7 +254,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         [command @ ("eq-fit" | "eq-match"), output, rate, rest @ ..] => {
-            use tributary_sdk::mixer::matching::{Profile, fit_profile};
+            use tributary_sdk::mixer::matching::{Profile, fit_profile_with_design};
             anyhow::ensure!(!output.is_empty(), "An output key is required");
             let read = |file: &str| -> Result<Profile> {
                 Ok(serde_json::from_reader(
@@ -275,7 +276,15 @@ fn main() -> Result<()> {
                 .map(|s| s.parse())
                 .transpose()?
                 .unwrap_or(12.);
-            let fit = fit_profile(&target, source.as_ref(), rate.parse()?, bands, limit)?;
+            let design = config.output_equalizer(output).design;
+            let fit = fit_profile_with_design(
+                &target,
+                source.as_ref(),
+                rate.parse()?,
+                bands,
+                limit,
+                design,
+            )?;
             config.set_output_equalizer(output, fit.equalizer.clone());
             client.replace(snapshot.revision, config)?;
             println!("{}", serde_json::to_string_pretty(&fit)?);
@@ -290,6 +299,17 @@ fn main() -> Result<()> {
                 .insert((*key).to_owned(), db.parse()?);
         }
         ["eq-bypass-all", enabled] => config.bypass_output_processing = enabled.parse()?,
+        ["eq-design", output, name] => {
+            use tributary_sdk::mixer::EqDesign;
+            anyhow::ensure!(!output.is_empty(), "An output key is required");
+            let mut eq = config.output_equalizer(output);
+            eq.design = match *name {
+                "matched" => EqDesign::Matched,
+                "classic" => EqDesign::Classic,
+                _ => bail!("Choose matched or classic"),
+            };
+            config.set_output_equalizer(output, eq);
+        }
         ["eq-export", output] => {
             println!(
                 "{}",

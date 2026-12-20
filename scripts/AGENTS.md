@@ -17,6 +17,7 @@ From the repository root build fresh debug binaries with `cargo build --locked -
 | `--capture-rebuild` | Repeated capture mute and restoration with two active streams and a nested mix |
 | `--density` | Large graphs, command latency and convergence |
 | `--eq-rates` | EQ response and edit timing across sample rates |
+| `--eq-quality` | Native-rate impulse, phase, distortion and channel isolation checks for both EQ designs (requires NumPy) |
 | `--loudness` | Loudness, true peaks and recovery after a capture dropout |
 | `--focus` | Quick Mixer keyboard focus and dismissal in a private Wayland session with Mutter, GTK 4 and PyGObject |
 | `--visuals NEW [REFERENCE]` | [Isolated window captures and pixel comparisons](../docs/plans/ui-consistency.md#comparing-layouts) |

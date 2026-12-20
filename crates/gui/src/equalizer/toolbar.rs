@@ -2,6 +2,7 @@ use super::*;
 use crate::controls::{glyph, hint, icon_button};
 use crate::mixer::menu::Menus;
 use crate::theme::metrics::CONTROL;
+use tributary_sdk::mixer::EqDesign;
 use tributary_sdk::spectrum::{FFT_SIZES, WindowFunction};
 
 impl View {
@@ -100,7 +101,7 @@ impl View {
         );
         let preset = EqPreset::ALL
             .into_iter()
-            .find(|p| *eq == Equalizer::from(*p));
+            .find(|p| *eq == eq.design.preset(*p));
         let presets = self.menu(
             "eq-presets",
             Menu::Presets,
@@ -117,7 +118,7 @@ impl View {
                             .text_center()
                             .child(preset.map_or("Custom", EqPreset::name)),
                     )
-                    .when(hints, |b| b.tooltip(hint("EQ presets")))
+                    .when(hints, |b| b.tooltip(hint("EQ presets and filter design")))
             },
             || {
                 column()
@@ -128,12 +129,38 @@ impl View {
                         let key = key.clone();
                         let expected = eq.clone();
                         menu::choice(p.name(), p.name(), preset == Some(p), cx, move |v| {
-                            if v.write_eq(&key, &expected, p.into()) {
+                            if v.write_eq(&key, &expected, expected.design.preset(p)) {
                                 v.pane.eq_mut().session(&key).history.selection =
                                     Default::default();
                             }
                         })
                     }))
+                    .child(menu::title("Filter design"))
+                    .children(
+                        [
+                            (
+                                EqDesign::Matched,
+                                "Matched",
+                                "Keep treble curves closer across sample rates",
+                            ),
+                            (
+                                EqDesign::Classic,
+                                "Classic",
+                                "Use the original digital filters",
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(design, label, description)| {
+                            let key = key.clone();
+                            let expected = eq.clone();
+                            menu::choice(label, label, eq.design == design, cx, move |v| {
+                                let mut next = expected.clone();
+                                next.design = design;
+                                v.write_eq(&key, &expected, next);
+                            })
+                            .when(hints, |b| b.tooltip(hint(description)))
+                        }),
+                    )
             },
         );
         let draw = key.clone();

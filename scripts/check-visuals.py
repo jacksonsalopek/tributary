@@ -131,6 +131,8 @@ def main():
         stack.enter_context(audio["running"](["target/debug/tributary", "--mixer"]))
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
+        capture("eq-design", win, 820, 690, (665, 78, 1))
+        editor["key"]("Escape")
         assert not status()["mixer"].get("capture_links"), "Analyzer reported as an external capture"
         capture("output-controls", win, 820, 690, (735, 615, 1))
         check_loudness(directory, win, scale)

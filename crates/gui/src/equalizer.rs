@@ -409,11 +409,10 @@ impl View {
         }
         self.commit(
             |cfg| {
-                if let Some(preset) = EqPreset::ALL
-                    .into_iter()
-                    .find(|p| Equalizer::from(*p) == *next)
-                {
-                    cfg.set_output_preset(key, preset);
+                // Removing the saved curve means a fresh, matched Flat EQ.
+                // Keep an explicit Classic choice even with all gains at zero.
+                if next == &Equalizer::default() {
+                    cfg.set_output_preset(key, EqPreset::Flat);
                 } else {
                     cfg.set_output_equalizer(key, next.clone());
                 }

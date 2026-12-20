@@ -1,0 +1,106 @@
+"""Measure static output EQ through a private, native-rate PipeWire loopback."""
+import json
+import os
+import runpy
+import subprocess
+import tempfile
+import time
+
+import numpy as np
+
+if os.getenv("TRIBUTARY_PRIVATE_QUALITY_TEST") != "1":
+    raise SystemExit("Run scripts/test-isolated.sh --eq-quality to change the private graph clock.")
+
+audio = runpy.run_path("scripts/check-audio.py")
+SINK = "test-quality-speakers"
+
+
+def db(value):
+    return 20 * np.log10(np.maximum(1e-20, np.abs(value)))
+
+
+def rms(x):
+    return np.sqrt(np.mean(np.abs(x)**2))
+
+
+def capture(rate, signal):
+    pcm = ["--raw", "--format", "f32", "--rate", str(rate), "--channels", "2", "--channel-map", "FL,FR"]
+    probe = f"eq-probe-{time.monotonic_ns()}"
+    props = "{ node.name=" + probe + " adapter.auto-port-config = { mode = dsp monitor = false position = preserve } }"
+    with tempfile.TemporaryFile() as recorded, tempfile.TemporaryFile() as source:
+        source.write(signal.tobytes())
+        source.seek(0)
+        with audio["running"](["pw-cat", "--record", "--target", "0", *pcm, "--properties", props, "-"],
+                              stdout=recorded):
+            audio["connect_output_probe"](SINK, probe)
+            with audio["running"](["pw-cat", "--playback", "--target", SINK, *pcm, "-"], stdin=source) as player:
+                def at_rate(_):
+                    outputs = json.loads(audio["call"]("status"))["mixer"]["outputs"]
+                    return any(o["key"] == SINK and o.get("eq_sample_rate") == rate for o in outputs)
+
+                audio["await_graph"](f"EQ failed to negotiate {rate} Hz", at_rate)
+                profile = json.loads(subprocess.check_output(["pw-profiler", "-J", "-n", "12"], timeout=5))
+                clocks = {(r["rate"], r["duration"]) for r in profile if r.get("type") == "clock"}
+                assert clocks == {(f"1/{rate}", 256)}, clocks
+                assert player.wait(timeout=8) == 0
+        recorded.seek(0)
+        y = np.frombuffer(recorded.read(), dtype="<f4").reshape((-1, 2)).astype(float)
+    # The leading and trailing impulses must land exactly three seconds apart.
+    onset = np.flatnonzero(y[:, 0] > .2)
+    assert len(onset), "Missing impulse"
+    y = y[onset[0]:]
+    assert len(y) > 3 * rate and y[3 * rate, 0] > .2, "Discontinuous PCM"
+    return y
+
+
+def measure(rate, center, design):
+    bell = dict(shape="bell", frequency=center, gain_db=6., q=1., enabled=True)
+    eq = dict(design=design, enabled=True, bands=[bell])
+    subprocess.run([audio["CLI"], "eq-import", SINK], input=json.dumps(eq), text=True, check=True, timeout=5)
+    audio["await_graph"]("Missing EQ", lambda objs: any(
+        audio["properties"](o).get("node.name") == f"tributary.eq.{SINK}.input" for o in objs))
+
+    x = np.zeros((rate * 5, 2), dtype="<f4")
+    x[rate, 0] = x[4 * rate, 0] = .5
+    t = np.arange(2 * rate) / rate
+    x[2 * rate:4 * rate, 0] = .45 * np.sin(2 * np.pi * 997 * t)
+    x[2 * rate:4 * rate, 1] = .225 * (np.sin(2 * np.pi * 19000 * t) + np.sin(2 * np.pi * 20000 * t))
+    y = capture(rate, x)
+    assert not y[:rate, 1].any(), "Linked EQ leaked the left impulse into the right channel"
+    transfer = np.fft.rfft(y[:rate, 0]) / .5
+    assert abs(db(transfer[center]) - 6) < .001
+    hz = np.arange(20, 20001)
+    ratio = hz / center
+    a = 10**(6/40)
+    target = (1 - ratio**2 + 1j * ratio * a) / (1 - ratio**2 + 1j * ratio / a)
+    error = transfer[hz] / target
+    phase = np.angle(error)
+    omega = hz * (2 * np.pi / rate)
+    residual = phase - omega * (phase @ omega) / (omega @ omega)
+    if design == "matched" and center == 15000:
+        assert np.abs(db(error)).max() < .16, np.abs(db(error)).max()
+
+    # Coherent one-second window after all startup transients have decayed.
+    spectrum = np.fft.rfft(y[3 * rate // 2:5 * rate // 2], axis=0)
+    left, right = spectrum.T
+    fundamental = abs(left[997])
+    left[0] = left[997] = 0
+    thdn = db(np.linalg.norm(left) / fundamental)
+    im = db(right[1000] / max(abs(right[19000]), abs(right[20000])))
+    print(f"{rate} Hz {design}, +6 dB at {center} Hz, Q 1. 20 kHz {db(transfer[20000]):+.4f} dB, "
+          f"RMS errors {rms(db(error)):.4f} dB, {np.degrees(rms(phase)):.3f}° raw, "
+          f"{np.degrees(rms(residual)):.3f}° adjusted. 997 Hz THD+N {thdn:.1f} dBc, 1 kHz IM {im:.1f} dBc",
+          flush=True)
+    assert thdn < -130 and im < -130, (thdn, im)
+
+
+subprocess.run(["pw-cli", "create-node", "adapter",
+                f'{{ factory.name=support.null-audio-sink node.name={SINK} media.class=Audio/Sink '
+                'device.id=9051 audio.position=[ FL FR ] object.linger=true }'], check=True)
+audio["await_graph"]("Quality sink unavailable", lambda _: (
+    json.loads(audio["call"]("status")).get("mixer") or {}).get("selected_output") == SINK)
+for rate, center in [(48000, 997), (48000, 15000), (44100, 15000), (96000, 15000), (192000, 15000)]:
+    subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate)],
+                   check=True, stdout=subprocess.DEVNULL)
+    for design in ("classic", "matched"):
+        measure(rate, center, design)

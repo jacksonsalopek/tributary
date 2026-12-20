@@ -438,7 +438,13 @@ fn paint(
         .iter()
         .enumerate()
         .filter(|(_, b)| eq.enabled && b.active() && (stereo || b.channel == EqChannel::Linked))
-        .map(|(i, b)| (i, b.coefficients(rate), PathBuilder::stroke(px(1.))))
+        .map(|(i, b)| {
+            (
+                i,
+                eq.design.coefficients(b, rate),
+                PathBuilder::stroke(px(1.)),
+            )
+        })
         .collect();
     let steps = (f32::from(area.size.width) / 2.).ceil().clamp(64., 1024.) as usize;
     let directional = filters

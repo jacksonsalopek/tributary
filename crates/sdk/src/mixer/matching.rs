@@ -1,6 +1,6 @@
 //! Offline magnitude-profile capture and constrained bell fitting. Frequencies are Hz,
 //! levels are dBFS on captured profiles and dB on drawn correction profiles.
-use super::{EqBand, Equalizer, FREQUENCY, FilterShape, MAX_BANDS};
+use super::{EqBand, EqDesign, Equalizer, FREQUENCY, FilterShape, MAX_BANDS};
 use crate::spectrum::SpectrumFrame;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,18 @@ pub fn fit_profile(
     bands: usize,
     limit_db: f64,
 ) -> Result<Fit> {
+    fit_profile_with_design(target, source, rate, bands, limit_db, EqDesign::Matched)
+}
+
+/// Fit the same filter response the output will apply, including older Classic curves.
+pub fn fit_profile_with_design(
+    target: &Profile,
+    source: Option<&Profile>,
+    rate: u32,
+    bands: usize,
+    limit_db: f64,
+    design: EqDesign,
+) -> Result<Fit> {
     target.validate()?;
     ensure!(
         (1..=MAX_BANDS).contains(&bands),
@@ -149,8 +161,11 @@ pub fn fit_profile(
     residual
         .iter_mut()
         .for_each(|r| *r = r.clamp(-limit_db, limit_db));
-    let mut eq = Equalizer::default();
-    eq.bands.clear();
+    let mut eq = Equalizer {
+        design,
+        bands: Vec::new(),
+        ..Default::default()
+    };
     let (mut boost, mut cut) = (limit_db, limit_db);
     let mut energy = residual.iter().map(|x| x * x).sum::<f64>();
     for _ in 0..bands {
@@ -168,7 +183,7 @@ pub fn fit_profile(
                     gain,
                 );
                 band.q = q;
-                let filter = band.coefficients(rate);
+                let filter = design.coefficients(&band, rate);
                 let next: [f64; SAMPLES] =
                     std::array::from_fn(|i| residual[i] - filter.response_db(frequencies[i], rate));
                 let error = next.iter().map(|x| x * x).sum::<f64>();
@@ -202,6 +217,30 @@ pub fn fit_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fits_the_selected_treble_response() {
+        for design in [EqDesign::Classic, EqDesign::Matched] {
+            // Place the peak exactly on the fit grid, using an available Q.
+            let band = EqBand {
+                q: 1.4,
+                ..EqBand::new(FilterShape::Bell, 20. * 1000f64.powf(115. / 120.), 6.)
+            };
+            let filter = design.coefficients(&band, 48_000);
+            let profile = Profile {
+                points: (0..=120)
+                    .map(|i| {
+                        let hz = 20. * 1000f64.powf(i as f64 / 120.);
+                        [hz, filter.response_db(hz, 48_000)]
+                    })
+                    .collect(),
+            };
+            let fit = fit_profile_with_design(&profile, None, 48_000, 1, 12., design).unwrap();
+            assert_eq!(fit.equalizer.design, design);
+            assert!(fit.max_error_db < 1e-8);
+        }
+    }
+
     #[test]
     fn fits_a_bell_and_nulls_a_uniform_reference_offset() {
         let mut band = EqBand::new(FilterShape::Bell, 1000., -6.);
@@ -242,7 +281,12 @@ mod tests {
                 .equalizer
                 .bands
                 .iter()
-                .map(|b| b.coefficients(44100).response_db(hz as f64, 44100))
+                .map(|b| {
+                    fit.equalizer
+                        .design
+                        .coefficients(b, 44100)
+                        .response_db(hz as f64, 44100)
+                })
                 .sum();
             assert!(db.abs() < 6.0000001);
         }

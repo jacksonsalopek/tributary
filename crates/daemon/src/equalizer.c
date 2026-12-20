@@ -15,7 +15,7 @@ struct band {
     double frequency, gain_db, q;
     double threshold_db, range_db, attack_ms, release_ms;
 };
-extern double tributary_eq_prepare(const struct band *bands, unsigned count, unsigned rate,
+extern double tributary_eq_prepare(const struct band *bands, unsigned count, unsigned rate, unsigned design,
                                    double preamp_db, bool auto_headroom, struct biquad *filters,
                                    struct eq_dynamic *dynamics);
 
@@ -31,7 +31,7 @@ struct equalizer {
     _Atomic unsigned ceiling_bits;
     double limit_gain;
     // Format negotiation and the control API both run on the PipeWire main loop.
-    unsigned sample_rate, count, left, generation;
+    unsigned sample_rate, count, left, generation, design;
     double preamp_db;
     bool auto_headroom;
     struct band bands[EQ_MAX_BANDS];
@@ -54,7 +54,7 @@ static void prepare_filters(struct equalizer *eq)
 {
     if (!eq->sample_rate) return;
     struct eq_bank bank = { .rate = eq->sample_rate, .count = eq->count, .generation = ++eq->generation };
-    bank.gain = tributary_eq_prepare(eq->bands, bank.count, bank.rate, eq->preamp_db,
+    bank.gain = tributary_eq_prepare(eq->bands, bank.count, bank.rate, eq->design, eq->preamp_db,
                                      eq->auto_headroom, bank.filters, bank.dynamics);
     for (unsigned i = 0; i < bank.count; i++) {
         bank.target[i] = eq->bands[i].channel;
@@ -161,10 +161,11 @@ static const struct pw_stream_events playback_events = {
 };
 
 void tributary_eq_set(struct equalizer *eq, const struct band *bands, unsigned count,
-                      double preamp_db, bool auto_headroom)
+                      unsigned design, double preamp_db, bool auto_headroom)
 {
     if (count > EQ_MAX_BANDS) return;
     eq->count = count;
+    eq->design = design;
     eq->preamp_db = preamp_db;
     eq->auto_headroom = auto_headroom;
     memcpy(eq->bands, bands, count * sizeof(*bands));

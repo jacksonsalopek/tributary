@@ -4,6 +4,7 @@ use anyhow::{Result, ensure};
 use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
+mod matched;
 
 pub const MAX_BANDS: usize = 24;
 pub const FREQUENCY: std::ops::RangeInclusive<f64> = 20.0..=20_000.0;
@@ -177,7 +178,7 @@ impl EqBand {
                 && d.range_db != 0.
         })
     }
-    /// Normalized RBJ coefficients, shared by the response display and audio processor.
+    /// Original RBJ response. For configured outputs use `eq.design.coefficients(band, rate)`.
     pub fn coefficients(&self, rate: u32) -> Biquad {
         let (s, c) = (TAU * (self.frequency / f64::from(rate)).min(0.49)).sin_cos();
         let alpha = s / (2. * self.q);
@@ -279,8 +280,37 @@ impl Biquad {
     }
 }
 
+/// Choice of causal filter design. Missing fields in existing files select Classic.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum EqDesign {
+    #[default]
+    Classic,
+    Matched,
+}
+
+impl EqDesign {
+    /// The same normalized coefficients drive the renderer, estimator, fitter and DSP.
+    pub fn coefficients(self, band: &EqBand, rate: u32) -> Biquad {
+        match self {
+            Self::Classic => band.coefficients(rate),
+            Self::Matched => matched::coefficients(band, rate),
+        }
+    }
+
+    pub fn preset(self, preset: EqPreset) -> Equalizer {
+        Equalizer {
+            design: self,
+            ..preset.into()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Equalizer {
+    #[serde(default)]
+    pub design: EqDesign,
     pub enabled: bool,
     pub bands: Vec<EqBand>,
     #[serde(default)]
@@ -337,7 +367,7 @@ pub struct GainStaging {
 }
 impl Default for Equalizer {
     fn default() -> Self {
-        EqPreset::Flat.into()
+        EqDesign::Matched.preset(EqPreset::Flat)
     }
 }
 impl From<EqPreset> for Equalizer {
@@ -349,6 +379,8 @@ impl From<EqPreset> for Equalizer {
             (250., 3000.)
         };
         Self {
+            // Presets stored by name predate selectable designs.
+            design: EqDesign::Classic,
             enabled: true,
             preamp_db: 0.,
             auto_headroom: false,
@@ -384,7 +416,7 @@ impl Equalizer {
                 (
                     b.frequency.min(0.49 * f64::from(rate)),
                     b.channel,
-                    b.coefficients(rate),
+                    self.design.coefficients(b, rate),
                 )
             })
             .collect();
@@ -562,8 +594,10 @@ mod tests {
     #[test]
     fn legacy_output_and_custom_bypassed_bands_round_trip() {
         let mut config = Config::default();
+        assert_eq!(config.output_equalizer("phones").design, EqDesign::Matched);
         config.set_output_preset("phones", EqPreset::Warm);
         let mut eq = config.output_equalizer("phones");
+        assert_eq!(eq.design, EqDesign::Classic);
         assert!(eq.active());
         assert_eq!((eq.bands[2].frequency, eq.bands[2].gain_db), (3000., -6.));
         eq.enabled = false;
@@ -580,10 +614,30 @@ mod tests {
     }
 
     #[test]
+    fn design_round_trips_and_missing_fields_preserve_classic() {
+        for design in [EqDesign::Matched, EqDesign::Classic] {
+            let eq = design.preset(EqPreset::Bright);
+            let mut json = serde_json::to_value(&eq).unwrap();
+            assert_eq!(
+                serde_json::from_value::<Equalizer>(json.clone()).unwrap(),
+                eq
+            );
+            json["design"] = "unknown".into();
+            assert!(serde_json::from_value::<Equalizer>(json.clone()).is_err());
+            json.as_object_mut().unwrap().remove("design");
+            assert_eq!(
+                serde_json::from_value::<Equalizer>(json).unwrap(),
+                EqDesign::Classic.preset(EqPreset::Bright)
+            );
+        }
+    }
+
+    #[test]
     fn preamp_and_static_compensation_follow_the_complete_active_curve() {
         let legacy: Equalizer = serde_json::from_str(r#"{"enabled":true,"bands":[]}"#).unwrap();
         assert_eq!((legacy.preamp_db, legacy.auto_headroom), (0., false));
         let mut eq = Equalizer {
+            design: EqDesign::Matched,
             preamp_db: 3.,
             auto_headroom: true,
             bands: vec![],
@@ -616,6 +670,7 @@ mod tests {
     #[test]
     fn stereo_transfer_preserves_order_and_signed_crossfeed() {
         let mut eq = Equalizer {
+            design: EqDesign::Classic,
             bands: vec![EqBand::new(FilterShape::Bell, 1000., 20. * 2f64.log10()); 2],
             ..Equalizer::default()
         };
@@ -632,6 +687,18 @@ mod tests {
             }
         };
         check(&eq, true, [[3., 1.], [0.5, 1.5]]);
+        let mut matched = eq.clone();
+        matched.design = EqDesign::Matched;
+        let h = matched
+            .design
+            .coefficients(&matched.bands[0], 48000)
+            .response(1000., 48000);
+        let same = (h + 1.) / 2.;
+        let cross = (h - 1.) / 2.;
+        assert_eq!(
+            matched.stereo_response(48000, true).at(1000.),
+            [[h * same, h * cross], [cross, same]]
+        );
         eq.bands.reverse();
         check(&eq, true, [[3., 0.5], [1., 1.5]]);
         eq.bands[1].channel = EqChannel::Side;
