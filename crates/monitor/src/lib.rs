@@ -5,7 +5,7 @@ use anyhow::Result;
 #[cfg(pipewire_monitor)]
 mod native;
 #[cfg(pipewire_monitor)]
-pub use native::{Monitor, play_stereo};
+pub use native::{Monitor, play_notification, play_stereo};
 
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -35,6 +35,10 @@ impl Block<'_> {
 // The CLI can also be built on machines without PipeWire development files.
 #[cfg(not(pipewire_monitor))]
 pub enum Monitor {}
+#[cfg(not(pipewire_monitor))]
+pub fn play_notification(_: &[f32], _: u32, _: impl Fn() -> bool) -> Result<()> {
+    anyhow::bail!("Rebuild with PipeWire development headers for playback")
+}
 #[cfg(not(pipewire_monitor))]
 pub fn play_stereo(_: &str, _: &[f32], _: u32, _: impl Fn() -> bool) -> Result<()> {
     anyhow::bail!("Rebuild with PipeWire development headers for playback")

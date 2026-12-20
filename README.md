@@ -27,6 +27,10 @@ When capture is active, the input picker lists the apps and sources connected in
 
 On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output and selected input mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `toggle-input-mute`, `next-output`, or `next-input`.
 
+Enable **System Sounds** in **Settings → Volume** to give streams marked `Notification` or `Event` their own group in Mixer and Quick Mixer. Choose an output, a starting level or **Mute new alerts**. **Preview** plays a short chime through the same policy when new alerts are audible. Adjusting a live alert leaves the starting settings alone.
+
+**Exclude from app sources** omits those identified streams from application sources in virtual mixes. A recording of the entire output still includes its alerts. Some apps mix alerts into their ordinary playback and those sounds stay with the app. Detection and native level changes are asynchronous, so a very short sound may start before a change takes effect.
+
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
 
 **Mute direct playback** silences an app’s normal output while its enabled source is wired to an enabled virtual device. The virtual device still receives the app’s audio. Enable a monitor to hear the mix. With all monitors off, the app stays silent locally even when no recorder is open. Switch off **Mute direct playback**, disable the source or remove its last wire to restore normal playback. If several sources request this for the same app, playback returns when the last one releases it. Tributary reports when a locked stream or manually wired connection keeps direct playback audible. When the system output and monitor are the same device, leave direct playback muted to hear a single copy of the mix.
@@ -228,6 +232,7 @@ scripts/test-isolated.sh
 cargo build --locked --release -p tributaryd
 TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --density
 scripts/test-isolated.sh --devices
+scripts/test-isolated.sh --capture-rebuild
 scripts/test-isolated.sh --eq-rates
 scripts/test-isolated.sh --loudness
 scripts/test-isolated.sh --stream-eq-audit

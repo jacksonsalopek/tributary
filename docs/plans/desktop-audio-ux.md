@@ -1,6 +1,6 @@
 # Tributary desktop audio roadmap
 
-**Status — everyday controls, desktop integration and microphone tools in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
+**Status — shared components complete. Desktop controls, recording, alerts and professional audio in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
 
 The everyday goal is simple. Someone joining a call should be able to choose headphones, check that the right microphone is picking up their voice, and turn down music without leaving the call. If a device disconnects, they should know where the audio went and how to get it back.
 
@@ -82,7 +82,8 @@ The sketch shows content order after phase 3. Use the existing device picker, ho
 
 - [x] Compose the popover from the controls exercised in phase 0. Keep positioning, row ordering and dismissal local to Quick Mixer. Reuse the shared audio commands, status and value formatting.
 - [x] Put pinned and playing apps first. Keep rows stable under the pointer during a drag. Expand a row for destination, balance and individual streams.
-- [ ] Support keyboard navigation, Escape and dismissal on focus loss. Restore focus to the previous app. Keep the mixer usable when a second window is already open.
+- [x] Support keyboard navigation, Escape and dismissal on focus loss. Keep the mixer usable when a second window is already open.
+- [ ] Verify return of focus to the previous application with real desktop compositors. A private X11 display without a window manager cannot establish compositor focus policy.
 - [x] Let people assign device aliases and icons, hide unused endpoints and reveal hidden devices again. Keep the original hardware name in device details. Renaming a device must preserve its EQ, routes and shortcuts.
 
 ### Consistent volume
@@ -128,7 +129,7 @@ Design references include Apple's [Sound settings](https://support.apple.com/gui
 ## 4. Bluetooth, alerts and scenes
 
 - [ ] Show battery, codec and active headset profile when available. Explain a quality change when an app opens the headset microphone. Offer a separate microphone and restore high-quality playback when the last relevant capture ends. Respect [WirePlumber's Bluetooth and route policies](https://pipewire.pages.freedesktop.org/wireplumber/daemon/configuration/settings.html).
-- [ ] Group identifiable notifications and event streams under **System Sounds**. Provide independent level, mute, output, preview and exclusion from recording mixes. Explain when an application mixes alerts into its ordinary playback stream.
+- [x] Group identifiable notifications and event streams under **System Sounds** on request. Provide independent level, mute, output, preview and exclusion from application sources. Explain the limitations of mixed playback and whole-output recording.
 - [ ] Let users save named scenes, preview which settings will change, activate them manually or by shortcut, and undo the change. Add opt-in triggers for app launch, microphone capture, docking, headset connection and screen sharing where observable.
 
 | Example scene | Output | Input | App and alert behavior |

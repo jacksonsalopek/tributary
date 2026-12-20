@@ -13,7 +13,7 @@ From the repository root build fresh debug binaries with `cargo build --locked -
 | Option | Coverage |
 | --- | --- |
 | No option | DSP, playback, routing, service restarts and configuration recovery |
-| `--devices` | Default selection, pinned playback, microphone controls, capture clients and multichannel mixes across reconnects |
+| `--devices` | Default selection, pinned playback, microphone controls, capture clients, independent alert routing and multichannel mixes across reconnects |
 | `--capture-rebuild` | Repeated capture mute and restoration with two active streams and a nested mix |
 | `--density` | Large graphs, command latency and convergence |
 | `--eq-rates` | EQ response and edit timing across sample rates |

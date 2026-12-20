@@ -1,3 +1,4 @@
+mod alerts;
 mod devices;
 use crate::ui::{self, LabelRow, setting_label};
 use crate::{
@@ -21,6 +22,7 @@ enum Tab {
 pub(super) struct Settings {
     tab: Tab,
     device: Option<devices::Edit>,
+    preview: Option<alerts::Preview>,
     details: bool,
     pub(super) general: Option<Preferences>,
     color_input: Entity<TextInput>,
@@ -112,6 +114,7 @@ impl Settings {
         .detach();
         Self {
             device: None,
+            preview: None,
             details: false,
             tab: if general.is_some() {
                 Tab::General
@@ -146,6 +149,7 @@ impl Settings {
                 controls::action(id, cx, move |view, _, _| {
                     if let Some(Dialog::Settings(settings)) = &mut view.dialog {
                         settings.tab = tab;
+                        settings.preview = None;
                     }
                 })
                 .h(px(33.))
@@ -366,6 +370,8 @@ impl Settings {
             .child(setting_label("Maximum playback volume"))
             .child(segments().children(options))
             .child(subdued("Above 100%, boost can cause clipping. This limit applies to new adjustments in Mixer, Quick Mixer, the tray and shortcuts. Current levels and other apps’ controls stay unchanged.").text_xs())
+            .child(divider())
+            .child(self.system_sounds(view, &doc.config, cx))
     }
 
     fn appearance_page(&self, compact: bool, cx: &Context<View>) -> Div {

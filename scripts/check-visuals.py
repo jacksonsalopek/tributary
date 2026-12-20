@@ -137,17 +137,47 @@ def main():
         capture("settings", win, 820, 690, (793, 23, 1))
         if (directory / "mixer.png").read_bytes() == (directory / "settings.png").read_bytes():
             raise AssertionError("The settings click did not open a dialog")
-        capture("volume-settings", win, 820, 690, (471, 253, 1))
-        editor["key"]("Escape")
-        time.sleep(.25)
-        run("xdotool", "mousemove", "--window", win, 793*scale, 23*scale, "click", 1)
-        time.sleep(.3)
-        capture("devices", win, 820, 690, (395, 253, 1))
         def device_click(x, y):
             run("xdotool", "mousemove", "--window", win, x*scale, y*scale,
                 "click", 1, "mousemove", "--window", win, 10, 10)
             time.sleep(.25)
 
+        capture("volume-settings", win, 820, 690, (471, 253, 1))
+        original = json.loads(call("export"))
+        device_click(596, 506)
+        device_click(410, 469)
+        device_click(596, 559)
+        def grouped():
+            opts = json.loads(call("export")).get("system_sounds", {})
+            return opts.get("grouped") and opts.get("exclude_from_app_sources") and opts.get("starting_percent") == 50
+        until("System sound settings were lost", grouped)
+        capture("system-sounds", win, 820, 690)
+        def chime():
+            run("xdotool", "mousemove", "--window", win, 580*scale, 429*scale, "click", 1)
+        data = audio["record_stereo"](output, physical_ports=True, during=chime)
+        peak = max(abs(x) for (x,) in struct.iter_unpack("<f", data))
+        print(f"Notification preview at 50% peaked at {peak:.5f}", flush=True)
+        assert .008 < peak < .013, peak
+        def preview():
+            return next((a for a in status_mixer()["applications"] if a["key"] == "media.role:Notification"), None)
+        event = preview()
+        assert event and event["name"] == "System Sounds" and abs(event["gain"]-.125) < .002, event
+        until("Alert preview still active", lambda: not preview())
+        device_click(594, 510)
+        until("Alert mute setting did not save", lambda: json.loads(call("export"))["system_sounds"]["mute_new"])
+
+        run("xdotool", "mousemove", "--window", win, 406*scale, 550*scale, "click", "--repeat", 5, 5)
+        time.sleep(.3)
+        device_click(280, 625)
+        capture("system-output", win, 820, 690)
+        until("Alert output was not saved", lambda: json.loads(call("export")).get(
+            "application_outputs", {}).get("media.role:Notification") == output)
+        editor["configuration"](original)
+        editor["key"]("Escape")
+        time.sleep(.25)
+        run("xdotool", "mousemove", "--window", win, 793*scale, 23*scale, "click", 1)
+        time.sleep(.3)
+        capture("devices", win, 820, 690, (395, 253, 1))
         def devices():
             return json.loads(call("export")).get("endpoint_preferences", {})
 

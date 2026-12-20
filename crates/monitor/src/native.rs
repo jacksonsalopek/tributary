@@ -80,6 +80,19 @@ pub fn play_stereo(
     rate: u32,
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
+    play_clip(Some(output), samples, rate, cancelled)
+}
+
+pub fn play_notification(samples: &[f32], rate: u32, cancelled: impl Fn() -> bool) -> Result<()> {
+    play_clip(None, samples, rate, cancelled)
+}
+
+fn play_clip(
+    output: Option<&str>,
+    samples: &[f32],
+    rate: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
     use std::time::{Duration, Instant};
     anyhow::ensure!(
         !samples.is_empty() && samples.len().is_multiple_of(2) && (8000..=192000).contains(&rate),
@@ -88,13 +101,20 @@ pub fn play_stereo(
     if cancelled() {
         return Ok(());
     }
-    let target = CString::new(output)?;
+    let target = output.map(CString::new).transpose()?;
     let frames: u32 = (samples.len() / 2).try_into()?;
     // The private stream borrows the immutable samples until its loop
     // stops. Keep the guard local so it always drops before this call ends.
     let stream = Monitor(
-        NonNull::new(unsafe { preview_open(target.as_ptr(), samples.as_ptr(), frames, rate) })
-            .context("Opening microphone test playback")?,
+        NonNull::new(unsafe {
+            preview_open(
+                target.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                samples.as_ptr(),
+                frames,
+                rate,
+            )
+        })
+        .context("Opening test playback")?,
     );
     let timeout = Duration::from_secs(3 + u64::from(frames / rate));
     let start = Instant::now();
@@ -102,12 +122,9 @@ pub fn play_stereo(
         match unsafe { preview_status(stream.0.as_ptr()) } {
             0 => {}
             1 => break,
-            _ => anyhow::bail!("Microphone test playback disconnected"),
+            _ => anyhow::bail!("Test playback disconnected"),
         }
-        anyhow::ensure!(
-            start.elapsed() < timeout,
-            "Microphone test playback stalled"
-        );
+        anyhow::ensure!(start.elapsed() < timeout, "Test playback stalled");
         std::thread::sleep(Duration::from_millis(8));
     }
     Ok(())

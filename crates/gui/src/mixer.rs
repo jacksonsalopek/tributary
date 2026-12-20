@@ -21,7 +21,7 @@ mod capture;
 mod channel;
 mod diagnosis;
 mod input_test;
-pub(crate) use channel::ChannelMenu;
+pub(crate) use channel::{ChannelMenu, Destination};
 
 impl View {
     pub(super) fn output_limiter(

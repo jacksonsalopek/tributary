@@ -34,7 +34,9 @@ pub(crate) trait ChannelMenu: BalanceControl {
         } else {
             "Automatic"
         };
-        let title = if app_policy {
+        let title = if app_policy && key == tributary_sdk::mixer::SYSTEM_SOUNDS {
+            "System Sounds output"
+        } else if app_policy {
             "App output"
         } else {
             "Stream output"

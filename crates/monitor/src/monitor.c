@@ -232,12 +232,20 @@ struct monitor *preview_open(const char *target, const float *pcm, uint32_t fram
     m->remaining = frames;
     m->loop = pw_thread_loop_new("tributary-preview", NULL);
     if (!m->loop) goto fail;
-    m->stream = pw_stream_new_simple(pw_thread_loop_get_loop(m->loop),
-        "Tributary microphone preview",
-        pw_properties_new(PW_KEY_TARGET_OBJECT, target, PW_KEY_MEDIA_TYPE, "Audio",
+    // Only the notification preview should follow the user's normal
+    // notification routing. Microphone tests stay pinned to one output.
+    struct pw_properties *props = target
+        ? pw_properties_new(PW_KEY_TARGET_OBJECT, target, PW_KEY_MEDIA_TYPE, "Audio",
             PW_KEY_NODE_NAME, "tributary.microphone-preview", PW_KEY_MEDIA_CATEGORY, "Playback",
             PW_KEY_NODE_DONT_RECONNECT, "true", "node.dont-fallback", "true",
-            "node.dont-move", "true", NULL), &playback_events, m);
+            "node.dont-move", "true", NULL)
+        : pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
+            PW_KEY_NODE_NAME, "tributary-alert-preview", PW_KEY_MEDIA_ROLE, "Notification",
+            PW_KEY_MEDIA_NAME, "Alert preview", NULL);
+    if (!props) goto fail;
+    m->stream = pw_stream_new_simple(pw_thread_loop_get_loop(m->loop),
+        target ? "Tributary microphone preview" : "Tributary alert preview", props,
+        &playback_events, m);
     if (!m->stream) goto fail;
     uint8_t storage[512];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
@@ -245,7 +253,8 @@ struct monitor *preview_open(const char *target, const float *pcm, uint32_t fram
         .rate = rate, .channels = 2, .position = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR });
     const struct spa_pod *fmt = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info);
     if (pw_stream_connect(m->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
-        PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_DONT_RECONNECT,
+        PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS |
+            (target ? PW_STREAM_FLAG_DONT_RECONNECT : 0),
         &fmt, 1) < 0 || pw_thread_loop_start(m->loop) < 0) goto fail;
     m->started = 1;
     return m;
