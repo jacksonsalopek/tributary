@@ -22,13 +22,16 @@ def main():
     directory.mkdir(parents=True)
     differences = []
 
-    def capture(name, win, width, height, click=None):
+    def capture(name, win, width, height, click=None, hover=None):
         run("xdotool", "windowmove", win, 0, 0, "windowsize", win, width*scale, height*scale,
             "windowraise", win, "windowfocus", win)
         if click:
             x, y, button = click
             run("xdotool", "mousemove", "--window", win, x*scale, y*scale, "click", button)
-        run("xdotool", "mousemove", 2550, 1550)
+        if hover:
+            run("xdotool", "mousemove", "--window", win, *(v*scale for v in hover))
+        else:
+            run("xdotool", "mousemove", 2550, 1550)
         # Wait through the compositor resize and require two identical, nonblank frames.
         previous = None
 
@@ -90,6 +93,24 @@ def main():
         win = until("Missing Routing", lambda: editor["window"]("Routing"))
         capture("routing", win, 1180, 760)
         capture("patchbay", win, 480, 690)
+    with audio["running"](["target/debug/tributary", "--gallery"]):
+        win = until("Missing component gallery", lambda: editor["window"]("Gallery"))
+        capture("gallery", win, 540, 480)
+        editor["key"]("Tab")
+        capture("gallery-focus", win, 540, 480)
+        capture("gallery-menu", win, 540, 480, (495, 156, 1))
+        editor["key"]("Escape")
+        capture("gallery-hover", win, 540, 480, hover=(220, 156))
+        capture("gallery-light", win, 540, 480, (366, 414, 1))
+        capture("gallery-minimal", win, 540, 480, (431, 414, 1))
+        capture("gallery-violet", win, 540, 480, (500, 414, 1))
+        # A missing menu or a broken focus/hover state can otherwise become
+        # the new baseline on the first run.
+        for left, right in [("gallery", "gallery-focus"), ("gallery-focus", "gallery-menu"),
+                            ("gallery", "gallery-hover"), ("gallery-light", "gallery-minimal"),
+                            ("gallery-minimal", "gallery-violet")]:
+            if (directory / f"{left}.png").read_bytes() == (directory / f"{right}.png").read_bytes():
+                raise AssertionError(f"No visible change between {left} and {right}")
     if differences:
         raise SystemExit("Review changed or missing captures in " + str(directory) + " — " + ", ".join(differences))
 

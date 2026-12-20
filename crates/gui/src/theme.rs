@@ -583,6 +583,17 @@ async fn watch_portal(updates: async_channel::Sender<Change>) {
     }
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn preview(prefs: Preferences, cx: &mut App) {
+    apply(
+        ThemeState {
+            prefs,
+            ..ThemeState::default()
+        },
+        cx,
+    );
+}
+
 pub fn start(cx: &mut App) {
     apply(
         ThemeState {

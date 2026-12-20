@@ -90,6 +90,8 @@ pub(super) fn run() {
     let first = match args.as_slice() {
         [] | ["--routing"] => Workspace::Routing,
         ["--mixer"] => Workspace::Mixer,
+        #[cfg(debug_assertions)]
+        ["--gallery"] => return crate::gallery::run(),
         ["-h" | "--help"] => {
             println!("tributary [--mixer | --routing]");
             return;

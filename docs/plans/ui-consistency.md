@@ -71,9 +71,15 @@ When a new surface needs a variation, extend the shared component or extract the
 | Bluetooth and scenes | Show the active device or scene by name. Put codecs, rule precedence and individual overrides in details. Use the existing notice pattern for a device change with a recovery action. |
 | Professional audio | Keep detailed metering, clock settings and routing tools in the relevant full view. Preserve the space available for the EQ and faders when those tools are closed. |
 
+## Component gallery
+
+Run `cargo run --locked -p tributary -- --gallery` with a debug build. The [gallery](../../crates/gui/src/gallery.rs) uses a fixed in-memory mixer and the [compact playback controls](../../crates/gui/src/compact.rs). It starts independently of the editor. Audio and appearance changes stay in the preview.
+
+Try changing outputs, adjusting a horizontal app slider and muting Browser. Open the Music menu and drag or reset Balance. Use Tab, arrow keys and Escape to check focus and cancellation. The lower panel compares a long menu label and a taller settings row with linked switches. Switch between Dark, Light, Minimal and Violet to check contrast.
+
 ## Comparing layouts
 
-Run the following from the repository root before and after a layout change. Choose new capture directories each time. The harness starts a private audio session and Xvfb display with a silent player, a stereo sink and a connected monitor. It checks settled window pixels and lists differences for review. Keep the host fonts, display scale and renderer the same for both runs. The [editor test dependencies](../audits/performance-and-state.md#reproduction) include ImageMagick and a working Vulkan renderer.
+Run the following from the repository root before and after a layout change. Choose new capture directories each time. The harness starts a private audio session and Xvfb display with a silent player, a stereo sink and a connected monitor. It also captures the gallery with keyboard focus, hover, an open balance menu and four color treatments. It checks settled window pixels and lists differences for review. Keep the host fonts, display scale and renderer the same for both runs. The [editor test dependencies](../audits/performance-and-state.md#reproduction) include ImageMagick and a working Vulkan renderer.
 
 ```sh
 cargo build --locked --workspace

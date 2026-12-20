@@ -51,9 +51,13 @@ pub(crate) enum LabelRow {
 pub(crate) fn labeled_row(label: impl Into<SharedString>, style: LabelRow) -> Div {
     let base = row().justify_between();
     match style {
-        LabelRow::Compact => base
-            .pl(GAP)
-            .child(subdued(label).flex_1().min_w_0().truncate()),
+        LabelRow::Compact => base.pl(GAP).child(
+            subdued(label)
+                .flex_1()
+                .min_w_0()
+                .line_clamp(1)
+                .text_ellipsis(),
+        ),
         LabelRow::Setting(detail) => base.min_h(px(44.)).gap(INSET).child(
             column()
                 .flex_1()

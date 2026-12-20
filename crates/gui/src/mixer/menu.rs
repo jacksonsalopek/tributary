@@ -12,6 +12,8 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone, PartialEq)]
 pub(crate) enum Menu {
     Output,
+    #[cfg(debug_assertions)]
+    Balance(String),
     Input,
     Presets,
     Analyzer,
@@ -170,7 +172,12 @@ pub(crate) trait Menus: Sized + 'static {
         content: impl FnOnce() -> Div,
     ) -> Div {
         let open = self.popup().filter(|p| p.menu == menu);
-        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions);
+        let chevron = match menu {
+            Menu::Help | Menu::BandOptions => false,
+            #[cfg(debug_assertions)]
+            Menu::Balance(_) => false,
+            _ => true,
+        };
         let action = controls::action(id, cx, move |v, w, cx| {
             if v.popup().is_some_and(|p| p.menu == menu) {
                 v.close_menu(w);

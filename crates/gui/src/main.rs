@@ -1,9 +1,13 @@
 mod app_icons;
 mod app_picker;
 mod appearance_settings;
+#[cfg(debug_assertions)]
+mod compact;
 mod controls;
 mod dial;
 mod equalizer;
+#[cfg(debug_assertions)]
+mod gallery;
 mod input;
 mod layout;
 mod meter_layer;
