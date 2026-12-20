@@ -16,12 +16,13 @@ use gpui::{
     Axis, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Window, div,
     prelude::*, px, rgb,
 };
-use tributary_sdk::mixer::PlaybackApp;
+mod players;
 
 pub(crate) const BASE_HEIGHT: f32 = 248.;
 
 pub(crate) struct Compact {
     extra_rows: usize,
+    players: players::Players,
     pub state: State,
     pub focus: FocusHandle,
     popup: Option<Popup>,
@@ -38,6 +39,7 @@ impl Compact {
     pub fn new(state: State, cx: &mut Context<Self>) -> Self {
         Self {
             extra_rows: 0,
+            players: Default::default(),
             state,
             focus: cx.focus_handle(),
             popup: None,
@@ -114,51 +116,6 @@ impl Compact {
             }))
     }
 
-    fn app_row(&self, app: &PlaybackApp, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let key = &app.key;
-        let mut values = app.streams.iter().filter_map(|s| s.balance);
-        let balance = values
-            .next()
-            .map(|first| values.all(|x| (x - first).abs() < 0.0001).then_some(first));
-        row()
-            .id(gpui::SharedString::from(key.clone()))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .w(px(100.))
-                    .min_w_0()
-                    .truncate()
-                    .child(app.name.clone()),
-            )
-            .child(self.app_slider(app, Axis::Horizontal, cx))
-            .when_some(app.muted(), |r, muted| {
-                r.child(self.mute_button(
-                    Playback::Application(key.clone()),
-                    &app.name,
-                    muted,
-                    MuteIcon::Speaker,
-                    cx,
-                ))
-            })
-            .when_some(balance, |r, value| {
-                r.child(self.menu(
-                    "app-settings",
-                    Menu::Balance(key.clone()),
-                    cx,
-                    |b| {
-                        b.child(glyph(icons::MORE)).when(self.control_hints(), |d| {
-                            d.tooltip(controls::hint("Channel settings"))
-                        })
-                    },
-                    || {
-                        ui::labeled_row("Balance", ui::LabelRow::Compact)
-                            .w(px(210.))
-                            .child(self.balance_control(key, value, Playback::Application, cx))
-                    },
-                ))
-            })
-    }
-
     fn has_input(&self) -> bool {
         let status = &self.state.status;
         status.mixer.as_ref().is_some_and(|m| m.can_select_input)
@@ -177,12 +134,7 @@ impl Compact {
         {
             return;
         }
-        let apps = self
-            .state
-            .status
-            .mixer
-            .as_ref()
-            .map_or(0, |m| m.applications.len());
+        let apps = self.players.len();
         let rows = apps.saturating_sub(1).min(5)
             + usize::from(self.has_input())
             + usize::from(self.entry.is_some())
@@ -191,7 +143,7 @@ impl Compact {
             self.extra_rows = rows;
             window.resize(gpui::size(
                 window.viewport_size().width,
-                px(BASE_HEIGHT + rows as f32 * 40.),
+                px(BASE_HEIGHT + rows as f32 * 38.),
             ));
         }
     }
@@ -254,13 +206,7 @@ impl Compact {
             .when(mixer.applications.is_empty(), |c| {
                 c.child(subdued("No apps playing"))
             })
-            .child(
-                column()
-                    .min_h_0()
-                    .id("quick-players")
-                    .overflow_y_scroll()
-                    .children(mixer.applications.iter().map(|app| self.app_row(app, cx))),
-            )
+            .child(self.player_list(mixer, cx))
             .when_some(self.entry.as_ref(), |c, (_, input)| {
                 c.child(
                     row()
@@ -391,6 +337,9 @@ impl Volume for Compact {
 
 impl gpui::Render for Compact {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.volume.is_none() && self.balance.is_none() {
+            self.players.refresh(&self.state);
+        }
         self.fit_panel(window);
         self.begin_popovers();
         let body = self.playback(cx);

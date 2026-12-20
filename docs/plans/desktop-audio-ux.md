@@ -81,7 +81,7 @@ Open Mixer                         Open Routing
 The sketch shows content order after phase 3. Use the existing device picker, horizontal volume rail, speaker button and channel menu from [Mixer](../screenshots/mixer-inline.png). Start with the input picker. Add the input meter and mute once the daemon exposes them.
 
 - [x] Compose the popover from the controls exercised in phase 0. Keep positioning, row ordering and dismissal local to Quick Mixer. Reuse the shared audio commands, status and value formatting.
-- [ ] Put pinned and playing apps first. Keep rows stable under the pointer during a drag. Expand a row for destination, balance and individual streams.
+- [x] Put pinned and playing apps first. Keep rows stable under the pointer during a drag. Expand a row for destination, balance and individual streams.
 - [ ] Support keyboard navigation, Escape and dismissal on focus loss. Restore focus to the previous app. Keep the mixer usable when a second window is already open.
 - [ ] Let people assign device aliases and icons, hide unused endpoints and reveal hidden devices again. Keep the original hardware name in device details. Renaming a device must preserve its EQ, routes and shortcuts.
 
@@ -104,7 +104,8 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 - [ ] Add separate ordered preferences for inputs and outputs. Allow automatic switching on connect, restoration on disconnect and **Never select automatically**. Respect explicit stream pins and manual desktop selections.
 - [ ] Extend device preferences with an associated microphone, preferred volume, maximum volume, EQ and limiter. Expose a preferred sample rate only where supported. Distinguish ports on the same USB device and handle two devices with identical names.
 - [ ] Offer pause-on-unplug for compatible players and an optional policy to keep private playback off speakers. Show the active fallback and why it was selected. Verify actual behavior during hot unplug before promising that audio stays private.
-- [ ] Add shortcuts for output volume, fine adjustment, mute, microphone mute, cycling inputs and outputs, Quick Mixer and focused-app mute. Offer focused-app actions only when the desktop can identify the target reliably.
+- [x] Add shortcuts for output volume, fine adjustment, mute, cycling inputs and outputs, and Quick Mixer.
+- [ ] Add microphone mute and focused-app mute. Offer focused-app actions only when the desktop can identify the target reliably.
 - [ ] Provide an optional on-screen display with device name, volume and mute state. Allow desktop keybindings and overlays to remain in control. Offer opt-in software volume for fixed-level digital outputs when the playback path supports it.
 
 **Acceptance** — unplug and reconnect USB headphones during playback, attach HDMI, suspend and resume, and change the default from another client. Check actual audio at each destination, including a pinned app. One keypress should produce one volume step and one overlay. Test with and without a tray host.

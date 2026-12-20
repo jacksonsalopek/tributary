@@ -12,7 +12,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone, PartialEq)]
 pub(crate) enum Menu {
     Output,
-    Balance(String),
+    QuickChannel(Playback),
     Input,
     Presets,
     Analyzer,
@@ -32,6 +32,7 @@ pub(crate) struct Popup {
     trigger: Option<FocusHandle>,
     position: Option<Point<Pixels>>,
     rendered: Cell<bool>,
+    max_height: Pixels,
 }
 
 impl View {
@@ -126,6 +127,7 @@ pub(crate) trait Menus: Sized + 'static {
             trigger: window.focused(cx),
             focus: focus.clone(),
             rendered: Cell::new(true),
+            max_height: (window.viewport_size().height - px(24.)).min(px(342.)),
         });
         window.focus(&focus);
         cx.notify();
@@ -178,7 +180,7 @@ pub(crate) trait Menus: Sized + 'static {
         content: impl FnOnce() -> Div,
     ) -> Div {
         let open = self.popup().filter(|p| p.menu == menu);
-        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions | Menu::Balance(_));
+        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions | Menu::QuickChannel(_));
         let action = controls::action(id, cx, move |v, w, cx| {
             if v.popup().is_some_and(|p| p.menu == menu) {
                 v.close_menu(w);
@@ -242,7 +244,7 @@ impl Popup {
             .id(SharedString::from(format!("mixer-menu-{id}")))
             .track_focus(&self.focus)
             .occlude()
-            .max_h(px(342.))
+            .max_h(self.max_height)
             .overflow_y_scroll()
             .shadow_lg()
             .text_color(rgb(palette().text))

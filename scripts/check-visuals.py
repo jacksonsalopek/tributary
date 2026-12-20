@@ -135,6 +135,50 @@ def main():
         assert not muted()
         click_quick(420, 78)
         until("Quick Mixer did not unmute Studio", lambda: not status()["mixer"]["outputs"][0]["muted"])
+        player = status()["mixer"]["applications"][0]["key"]
+        def choose(y):
+            click_quick(418, 156)
+            time.sleep(.2)
+            click_quick(213, y)
+            time.sleep(.2)
+
+        choose(74)
+        until("Pin did not persist", lambda: player in json.loads(call("export")).get("pinned_applications", []))
+        choose(228)
+        until("App destination did not persist", lambda:
+              json.loads(call("export")).get("application_outputs", {}).get(player) == output)
+        choose(105)
+        until("Panel did not expand for the stream", lambda:
+              f"HEIGHT={286*scale}" in run("xdotool", "getwindowgeometry", "--shell", quick))
+        capture("quick-stream", quick, 460, 286)
+        click_quick(379, 194)
+        until("Stream mute failed", muted)
+        click_quick(379, 194)
+        until("Stream unmute failed", lambda: muted() is False)
+
+        # A transient group must not receive a gain edit meant for Player.
+        with ExitStack() as extra:
+            run("xdotool", "mousemove", "--window", quick, 251*scale, 156*scale, "mousedown", 1)
+            try:
+                for index in range(8):
+                    name = f"Aux{index}"
+                    extra.enter_context(audio["running"](["pw-cat", "--playback", "--target", output,
+                        *audio["PCM"], "--properties",
+                        f"{{ application.id={name} application.name={name} node.name={name} }}", "-"],
+                        stdin=silence))
+                until("Transient players missing", lambda: len(status()["mixer"]["applications"]) == 9)
+                run("xdotool", "mousemove", "--window", quick, 197*scale, 156*scale)
+                def isolated_edit():
+                    apps = status()["mixer"]["applications"]
+                    return len(apps) == 9 and all(abs(a["gain"] - (.125 if a["key"] == player else 1)) < .01
+                                                   for a in apps)
+                until("Player drag moved another application", isolated_edit)
+                editor["key"]("Escape")
+            finally:
+                run("xdotool", "mouseup", 1)
+            until("Cancelling a drag failed", lambda: all(abs(a["gain"]-1.) < .001 for a in status()["mixer"]["applications"]))
+            capture("quick-busy", quick, 460, 438)
+        until("Transient players remained", lambda: len(status()["mixer"]["applications"]) == 1)
         editor["key"]("Escape")
         until("Quick Mixer stayed open", lambda: not editor["window"]("Quick Mixer"))
         run("target/debug/tributaryctl", "quick-mixer")

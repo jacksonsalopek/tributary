@@ -17,6 +17,9 @@ pub struct Config {
     /// Preferred physical output by stable application key. Stream exceptions live on the graph.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub application_outputs: std::collections::BTreeMap<String, String>,
+    /// Persistent app identities shown first when playing in Quick Mixer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub pinned_applications: std::collections::BTreeSet<String>,
     pub devices: Vec<Device>,
     pub preferences: Preferences,
 }
@@ -30,6 +33,7 @@ impl Default for Config {
             output_equalizers: Default::default(),
             output_limiters: Default::default(),
             application_outputs: Default::default(),
+            pinned_applications: Default::default(),
             devices: Vec::new(),
             preferences: Preferences::default(),
         }
@@ -259,6 +263,12 @@ impl Config {
                 "Output limiter ceiling must be −24 to 0 dBFS on a named output"
             );
         }
+        ensure!(
+            self.pinned_applications
+                .iter()
+                .all(|app| crate::mixer::persistent_app_key(app)),
+            "Only persistent applications can be pinned"
+        );
         for (app, output) in &self.application_outputs {
             ensure!(
                 crate::mixer::persistent_app_key(app),
@@ -578,5 +588,25 @@ mod tests {
         assert_eq!(mic(0, 8), identity(2));
         assert_eq!(mic(2, 8), identity(2));
         assert_eq!(mic(6, 4), identity(4));
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn old_documents_have_no_pins_and_stream_handles_cannot_be_saved() {
+        let old = serde_json::to_string(&Config::default()).unwrap();
+        assert!(!old.contains("pinned_applications"));
+        let mut cfg: Config = serde_json::from_str(&old).unwrap();
+        assert!(cfg.pinned_applications.is_empty());
+        cfg.pinned_applications
+            .insert("application.id:Music".into());
+        cfg.validate().unwrap();
+        let copy: Config = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert_eq!(cfg.pinned_applications, copy.pinned_applications);
+        cfg.pinned_applications.insert("stream:91".into());
+        assert!(cfg.validate().is_err());
     }
 }

@@ -16,89 +16,11 @@ use super::{
 };
 use gpui::{Context, Div, Pixels, SharedString, div, prelude::*, px, rgb};
 use menu::{Menu, Menus};
-use tributary_sdk::mixer::{PlaybackOutput, persistent_app_key};
 
-enum Destination<'a> {
-    Application(&'a str),
-    Stream(&'a str),
-}
+mod channel;
+pub(crate) use channel::ChannelMenu;
 
 impl View {
-    fn destination_choices(
-        &self,
-        target: Destination<'_>,
-        current: Option<&str>,
-        outputs: &[PlaybackOutput],
-        cx: &Context<Self>,
-    ) -> Div {
-        let (key, app_policy) = match target {
-            Destination::Application(key) => (key, true),
-            Destination::Stream(key) => (key, false),
-        };
-        let clear = if app_policy {
-            "No preference"
-        } else {
-            "Automatic"
-        };
-        let title = if app_policy {
-            "App output"
-        } else {
-            "Stream output"
-        };
-        column()
-            .gap_0()
-            .pt_1()
-            .child(menu::title(title))
-            .when_some(
-                current.filter(|key| !outputs.iter().any(|o| &o.key == key)),
-                |c, key| {
-                    c.child(
-                        subdued(format!("{key} (offline)"))
-                            .truncate()
-                            .px_2()
-                            .text_xs(),
-                    )
-                },
-            )
-            .children(
-                std::iter::once((None, clear))
-                    .chain(
-                        outputs
-                            .iter()
-                            .map(|o| (Some(o.key.as_str()), o.name.as_str())),
-                    )
-                    .enumerate()
-                    .map(|(index, (output, name))| {
-                        let key = key.to_owned();
-                        let value = output.map(str::to_owned);
-                        menu::choice(
-                            ("route", index),
-                            name.to_owned(),
-                            current == output,
-                            cx,
-                            move |v| {
-                                if app_policy {
-                                    v.commit(
-                                        |cfg| {
-                                            if let Some(output) = &value {
-                                                cfg.application_outputs
-                                                    .insert(key.clone(), output.clone());
-                                            } else {
-                                                cfg.application_outputs.remove(&key);
-                                            }
-                                        },
-                                        None,
-                                    );
-                                } else {
-                                    v.mixer_command(Command::Route(key.clone(), value.clone()));
-                                }
-                            },
-                        )
-                        .tooltip(controls::hint(name.to_owned()))
-                    }),
-            )
-    }
-
     pub(super) fn output_limiter(
         &self,
         output: &str,

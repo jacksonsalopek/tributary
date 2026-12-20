@@ -1,7 +1,6 @@
 use super::split::Limits;
 use super::*;
 use crate::theme::metrics::CONTROL;
-use crate::ui::{LabelRow, labeled_row};
 use crate::{EndpointKind, app_icons::Identity, volume::fader};
 use gpui::Axis;
 use std::collections::{HashMap, HashSet};
@@ -234,63 +233,12 @@ impl View {
         cx: &Context<Self>,
     ) -> Div {
         let expanded = self.pane.mix().expanded_playback_app.as_ref() == Some(&app.key);
-        let count = app.streams.len();
         let target = Playback::Application(app.key.clone());
         let icon = self.channel_icon(&app.name, icon.mixer_icon(true), &target, app.muted(), cx);
         let strip = strip(self.app_slider(app, Axis::Vertical, cx), icon)
             .when(expanded, |s| s.bg(rgb(palette().card)));
         self.channel_menu(&app.name, target, strip, cx, || {
-            let key = app.key.clone();
-            let mut balances = app.streams.iter().filter_map(|s| s.balance);
-            let balance = balances.next().map(|first| {
-                balances
-                    .all(|v| (v - first).abs() < 0.0001)
-                    .then_some(first)
-            });
-            let action = if expanded { "Hide" } else { "Show" };
-            let streams = if count == 1 { "stream" } else { "streams" };
-            column()
-                .gap_0()
-                .when(count > 0, |c| {
-                    c.child(menu::choice(
-                        "streams",
-                        row()
-                            .child(glyph(icons::WIRING))
-                            .child(format!("{action} {count} {streams}")),
-                        false,
-                        cx,
-                        move |v| {
-                            v.pane.mix_mut().expanded_playback_app =
-                                (!expanded).then(|| key.clone());
-                            if !expanded
-                                && let Some(index) =
-                                    v.state.status.mixer.as_ref().and_then(|m| {
-                                        m.applications.iter().position(|a| a.key == key)
-                                    })
-                            {
-                                v.pane.mix().console_scroll.scroll_to_item(index + 1);
-                            }
-                        },
-                    ))
-                })
-                .when_some(balance, |c, b| {
-                    c.child(
-                        labeled_row("Balance", LabelRow::Compact).child(self.balance_control(
-                            &app.key,
-                            b,
-                            Playback::Application,
-                            cx,
-                        )),
-                    )
-                })
-                .when(persistent_app_key(&app.key), |c| {
-                    c.child(self.destination_choices(
-                        Destination::Application(&app.key),
-                        output,
-                        &mixer.outputs,
-                        cx,
-                    ))
-                })
+            self.app_settings(app, expanded, output, mixer, cx)
         })
     }
 
@@ -308,45 +256,9 @@ impl View {
         };
         let target = Playback::Stream(s.key.clone());
         let icon = self.channel_icon(&media, glyph(icons::WIRING), &target, s.muted, cx);
-        let strip = strip(self.stream_slider(s, cx), icon).bg(rgb(palette().card));
+        let strip = strip(self.stream_slider(s, Axis::Vertical, cx), icon).bg(rgb(palette().card));
         self.channel_menu(&media, target, strip, cx, || {
-            let destinations = s
-                .outputs
-                .iter()
-                .filter_map(|key| {
-                    mixer
-                        .outputs
-                        .iter()
-                        .find(|o| &o.key == key)
-                        .map(|o| o.name.as_str())
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut details = format!("{} ch", s.channels);
-            if !destinations.is_empty() {
-                details.push_str(&format!(" → {destinations}"));
-            }
-            column()
-                .gap_0()
-                .child(subdued(details).px_2().pb_1().text_xs())
-                .when_some(s.balance, |c, b| {
-                    c.child(
-                        labeled_row("Balance", LabelRow::Compact).child(self.balance_control(
-                            &s.key,
-                            Some(b),
-                            Playback::Stream,
-                            cx,
-                        )),
-                    )
-                })
-                .when(s.can_route, |c| {
-                    c.child(self.destination_choices(
-                        Destination::Stream(&s.key),
-                        s.output_override.as_deref(),
-                        &mixer.outputs,
-                        cx,
-                    ))
-                })
+            self.stream_settings(s, mixer, cx)
         })
     }
 

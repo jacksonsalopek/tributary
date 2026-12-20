@@ -375,6 +375,7 @@ pub(crate) trait Volume: PlaybackControls {
     fn stream_slider(
         &self,
         stream: &tributary_sdk::mixer::PlaybackStream,
+        axis: gpui::Axis,
         cx: &Context<Self>,
     ) -> Div {
         self.gain_slider(
@@ -385,7 +386,7 @@ pub(crate) trait Volume: PlaybackControls {
                 enabled: true,
                 muted: stream.muted == Some(true),
             },
-            gpui::Axis::Vertical,
+            axis,
             cx,
         )
     }
