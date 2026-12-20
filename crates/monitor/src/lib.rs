@@ -1,16 +1,18 @@
-//! Read-only native PipeWire sink monitor shared by loudness and the live FFT.
+//! Native PipeWire monitoring and local microphone tests.
 pub mod loudness;
 use anyhow::Result;
 
 #[cfg(pipewire_monitor)]
 mod native;
 #[cfg(pipewire_monitor)]
-pub use native::Monitor;
+pub use native::{Monitor, play_stereo};
 
 #[derive(Clone, Copy)]
 pub enum Mode {
     Loudness,
     Passive,
+    /// Explicitly record a named physical input. Never follow the default.
+    Microphone,
 }
 
 /// One uninterrupted block of interleaved native PCM. An epoch change
@@ -33,6 +35,10 @@ impl Block<'_> {
 // The CLI can also be built on machines without PipeWire development files.
 #[cfg(not(pipewire_monitor))]
 pub enum Monitor {}
+#[cfg(not(pipewire_monitor))]
+pub fn play_stereo(_: &str, _: &[f32], _: u32, _: impl Fn() -> bool) -> Result<()> {
+    anyhow::bail!("Rebuild with PipeWire development headers for playback")
+}
 #[cfg(not(pipewire_monitor))]
 impl Monitor {
     pub fn open(_: &str, _: &[String], _: Mode) -> Result<Self> {

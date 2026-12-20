@@ -249,6 +249,7 @@ impl Graph {
                 }
                 if prop(props, "media.class") == "Stream/Output/Audio"
                     && !name.starts_with("tributary.eq.")
+                    && name != "tributary.microphone-preview"
                 {
                     for property in [AppProperty::Name, AppProperty::Binary, AppProperty::Flatpak] {
                         let value = self.application(props, property);
@@ -1498,7 +1499,7 @@ mod tests {
             2,
             Properties::from([("application.name".into(), "Player".into())]),
         );
-        for id in [99, 42, 11] {
+        for id in [99, 42, 11, 12] {
             let mut props = Properties::from([
                 ("media.class".into(), "Stream/Output/Audio".into()),
                 ("node.name".into(), "same-name".into()),
@@ -1506,6 +1507,8 @@ mod tests {
             ]);
             if id == 11 {
                 props.insert("node.name".into(), "tributary.eq.a.playback".into());
+            } else if id == 12 {
+                props.insert("node.name".into(), "tributary.microphone-preview".into());
             }
             graph.nodes.insert(id, props);
         }

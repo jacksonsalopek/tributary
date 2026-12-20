@@ -12,7 +12,10 @@ unsafe extern "C" {
         labels: *const *const c_char,
         n: u32,
         passive: bool,
+        input: bool,
     ) -> *mut c_void;
+    fn preview_open(target: *const c_char, pcm: *const f32, frames: u32, rate: u32) -> *mut c_void;
+    fn preview_status(m: *mut c_void) -> c_int;
     fn monitor_close(m: *mut c_void);
     fn monitor_read(m: *mut c_void, pcm: *mut *const f32, rate: *mut u32, epoch: *mut u32)
     -> c_int;
@@ -40,10 +43,11 @@ impl Monitor {
                 labels.as_ptr(),
                 labels.len().try_into()?,
                 matches!(mode, Mode::Passive),
+                matches!(mode, Mode::Microphone),
             )
         };
         Ok(Self(
-            NonNull::new(handle).context("Opening the PipeWire output monitor")?,
+            NonNull::new(handle).context("Opening the PipeWire monitor")?,
         ))
     }
 
@@ -66,6 +70,47 @@ impl Monitor {
             owner: self,
         }))
     }
+}
+
+/// Play one interleaved stereo clip from a worker thread. Closing the
+/// panel interrupts playback even when the server stops delivering audio.
+pub fn play_stereo(
+    output: &str,
+    samples: &[f32],
+    rate: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+    anyhow::ensure!(
+        !samples.is_empty() && samples.len().is_multiple_of(2) && (8000..=192000).contains(&rate),
+        "Invalid stereo clip"
+    );
+    if cancelled() {
+        return Ok(());
+    }
+    let target = CString::new(output)?;
+    let frames: u32 = (samples.len() / 2).try_into()?;
+    // The private stream borrows the immutable samples until its loop
+    // stops. Keep the guard local so it always drops before this call ends.
+    let stream = Monitor(
+        NonNull::new(unsafe { preview_open(target.as_ptr(), samples.as_ptr(), frames, rate) })
+            .context("Opening microphone test playback")?,
+    );
+    let timeout = Duration::from_secs(3 + u64::from(frames / rate));
+    let start = Instant::now();
+    while !cancelled() {
+        match unsafe { preview_status(stream.0.as_ptr()) } {
+            0 => {}
+            1 => break,
+            _ => anyhow::bail!("Microphone test playback disconnected"),
+        }
+        anyhow::ensure!(
+            start.elapsed() < timeout,
+            "Microphone test playback stalled"
+        );
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    Ok(())
 }
 
 impl Drop for Block<'_> {

@@ -20,6 +20,7 @@ use menu::{Menu, Menus};
 mod capture;
 mod channel;
 mod diagnosis;
+mod input_test;
 pub(crate) use channel::ChannelMenu;
 
 impl View {
@@ -277,6 +278,16 @@ pub(crate) enum MuteIcon {
 
 pub(crate) trait PlaybackControls: Menus {
     fn playback_state(&self) -> &crate::service::State;
+    fn reconcile_input_test(&mut self) {
+        if self
+            .popup()
+            .and_then(|popup| popup.test.as_ref())
+            .is_some_and(|test| !test.current(self.playback_state()))
+            && let Some(popup) = self.popup_mut()
+        {
+            popup.test = None;
+        }
+    }
     fn mixer_command(&mut self, command: Command) -> bool;
     fn control_hints(&self) -> bool;
     fn mute_button(
@@ -498,6 +509,9 @@ pub(crate) trait PlaybackControls: Menus {
                                 .tooltip(controls::hint(description))
                             }),
                     )
+                    .when_some(source, |panel, mic| {
+                        panel.child(input_test::panel(self, &mic.key, cx))
+                    })
                     .when_some(interface, |panel, ep| {
                         let endpoint = ep.clone();
                         let title = if input {

@@ -1,4 +1,5 @@
 //! Shared, mutually exclusive popovers for the mixer and expanded EQ.
+use super::PlaybackControls;
 use super::balance::BalanceControl;
 use crate::theme::metrics::CONTROL;
 use crate::{View, column, controls, glyph, heading, icons, palette, service::Playback, subdued};
@@ -28,12 +29,13 @@ pub(crate) enum Menu {
 
 pub(crate) struct Popup {
     menu: Menu,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     trigger: Option<FocusHandle>,
     position: Option<Point<Pixels>>,
     rendered: Cell<bool>,
     max_height: Pixels,
     pub(super) inspecting: bool,
+    pub(super) test: Option<super::input_test::Session>,
 }
 
 impl View {
@@ -42,6 +44,7 @@ impl View {
             self.popup = None;
         }
         self.reconcile_loudness(self.popup.as_ref().is_some_and(|p| p.menu == Menu::Gain));
+        self.reconcile_input_test();
         self.begin_popovers();
     }
 
@@ -133,6 +136,7 @@ pub(crate) trait Menus: Sized + 'static {
             focus: focus.clone(),
             rendered: Cell::new(true),
             inspecting: false,
+            test: None,
             max_height: (window.viewport_size().height - px(24.)).min(px(342.)),
         });
         window.focus(&focus);

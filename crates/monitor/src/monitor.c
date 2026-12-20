@@ -1,4 +1,4 @@
-// A read-only PipeWire sink monitor. Only the consumer performs analysis.
+// PipeWire monitoring and in-memory microphone preview. Only the consumer performs analysis.
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -27,6 +27,9 @@ struct monitor {
     uint8_t *slots;
     atomic_uint written, read;
     atomic_int error;
+    const float *preview;
+    uint32_t remaining;
+    atomic_bool drained;
 };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "monitor needs lock-free counters");
 
@@ -124,7 +127,8 @@ void monitor_close(struct monitor *m) {
     free(m->slots);
     free(m);
 }
-struct monitor *monitor_open(const char *target, const char *const *labels, uint32_t n, bool passive) {
+struct monitor *monitor_open(const char *target, const char *const *labels, uint32_t n,
+                             bool passive, bool input) {
     pw_init(NULL, NULL);
     if (n == 0 || n > CHANNELS) return NULL;
     struct monitor *m = calloc(1, sizeof(*m));
@@ -141,10 +145,11 @@ struct monitor *monitor_open(const char *target, const char *const *labels, uint
     m->loop = pw_thread_loop_new("tributary-monitor", NULL);
     if (!m->slots || !m->loop) goto fail;
     m->stream = pw_stream_new_simple(pw_thread_loop_get_loop(m->loop),
-        passive ? "Tributary analyzer" : "Tributary loudness",
+        input ? "Tributary microphone test" : passive ? "Tributary analyzer" : "Tributary loudness",
         pw_properties_new(PW_KEY_TARGET_OBJECT, target, PW_KEY_MEDIA_TYPE, "Audio",
-            PW_KEY_NODE_NAME, passive ? "tributary.meter.analyzer" : "tributary.meter.loudness",
-            PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_STREAM_CAPTURE_SINK, "true",
+            PW_KEY_NODE_NAME, input ? "tributary.microphone-test" :
+                              passive ? "tributary.meter.analyzer" : "tributary.meter.loudness",
+            PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_STREAM_CAPTURE_SINK, input ? "false" : "true",
             PW_KEY_NODE_PASSIVE, passive ? "true" : "false",
             PW_KEY_STREAM_DONT_REMIX, "true", PW_KEY_NODE_DONT_RECONNECT, "true",
             "node.dont-fallback", "true", "node.dont-move", "true", NULL), &events, m);
@@ -177,4 +182,78 @@ int monitor_read(struct monitor *m, const float **pcm, uint32_t *rate, uint32_t 
 }
 void monitor_release(struct monitor *m) {
     atomic_fetch_add_explicit(&m->read, 1, memory_order_release);
+}
+
+// The input has already closed. Copy a finite stereo clip on the private
+// loop and signal completion only when the server drains the last buffer.
+static void preview_process(void *data) {
+    struct monitor *m = data;
+    if (!m->remaining) return;
+    struct pw_buffer *b = pw_stream_dequeue_buffer(m->stream);
+    if (!b) return;
+    struct spa_buffer *buf = b->buffer;
+    const uint32_t stride = 2 * sizeof(float);
+    if (buf->n_datas != 1 || !buf->datas[0].data || !buf->datas[0].chunk ||
+        buf->datas[0].maxsize < stride) {
+        atomic_store(&m->error, -EIO);
+        pw_stream_return_buffer(m->stream, b);
+        return;
+    }
+    struct spa_data *d = &buf->datas[0];
+    uint32_t frames = SPA_MIN(m->remaining, d->maxsize / stride);
+    if (b->requested && b->requested < frames) frames = b->requested;
+    memcpy(d->data, m->preview, frames * stride);
+    *d->chunk = (struct spa_chunk){ .stride = stride, .size = frames * stride };
+    b->size = frames;
+    m->remaining -= frames;
+    m->preview += frames * 2;
+    if (pw_stream_queue_buffer(m->stream, b) < 0 ||
+        (!m->remaining && pw_stream_flush(m->stream, true) < 0))
+        atomic_store(&m->error, -EIO);
+}
+
+static void preview_drained(void *data) {
+    struct monitor *m = data;
+    atomic_store(&m->drained, true);
+}
+
+static const struct pw_stream_events playback_events = {
+    PW_VERSION_STREAM_EVENTS, .state_changed = state, .process = preview_process,
+    .drained = preview_drained,
+};
+
+struct monitor *preview_open(const char *target, const float *pcm, uint32_t frames, uint32_t rate) {
+    pw_init(NULL, NULL);
+    struct monitor *m = calloc(1, sizeof(*m));
+    if (!m) return NULL;
+    atomic_init(&m->error, 0);
+    atomic_init(&m->drained, false);
+    m->preview = pcm;
+    m->remaining = frames;
+    m->loop = pw_thread_loop_new("tributary-preview", NULL);
+    if (!m->loop) goto fail;
+    m->stream = pw_stream_new_simple(pw_thread_loop_get_loop(m->loop),
+        "Tributary microphone preview",
+        pw_properties_new(PW_KEY_TARGET_OBJECT, target, PW_KEY_MEDIA_TYPE, "Audio",
+            PW_KEY_NODE_NAME, "tributary.microphone-preview", PW_KEY_MEDIA_CATEGORY, "Playback",
+            PW_KEY_NODE_DONT_RECONNECT, "true", "node.dont-fallback", "true",
+            "node.dont-move", "true", NULL), &playback_events, m);
+    if (!m->stream) goto fail;
+    uint8_t storage[512];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
+    struct spa_audio_info_raw info = SPA_AUDIO_INFO_RAW_INIT(.format = SPA_AUDIO_FORMAT_F32,
+        .rate = rate, .channels = 2, .position = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR });
+    const struct spa_pod *fmt = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info);
+    if (pw_stream_connect(m->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
+        PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_DONT_RECONNECT,
+        &fmt, 1) < 0 || pw_thread_loop_start(m->loop) < 0) goto fail;
+    m->started = 1;
+    return m;
+fail:
+    monitor_close(m);
+    return NULL;
+}
+
+int preview_status(struct monitor *m) {
+    return atomic_load(&m->drained) ? 1 : atomic_load(&m->error);
 }

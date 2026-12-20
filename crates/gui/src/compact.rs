@@ -361,6 +361,7 @@ impl gpui::Render for Compact {
             self.players.refresh(&self.state);
         }
         self.fit_panel(window);
+        self.reconcile_input_test();
         self.begin_popovers();
         let body = self.playback(cx);
         self.end_popovers();

@@ -19,6 +19,8 @@ Choose **Defaults** when editing an output to pair a microphone, set a starting 
 
 Open the microphone picker in Mixer or Quick Mixer to adjust the selected input up to 100% or toggle its native mute. Quick Mixer also has a mute button beside the microphone name. A slashed microphone means that source is muted. Other sources in a virtual mix can remain audible.
 
+Choose **Test microphone** in either picker to see the input peak in dBFS and a clipping warning. Opening the picker alone leaves the mic idle. With a playback device selected, **Record 3 seconds** keeps a local clip in memory. Capture stops before you can play it. Close the picker, end the test or switch devices to discard the clip. The meter checks up to eight named channels. A mono clip plays on both sides and a multichannel clip uses the first two channels.
+
 When capture is active, the input picker lists the apps and sources connected in PipeWire. Orange marks microphone capture, purple marks system audio and a wiring icon identifies a virtual mix. A client can stay connected to a muted microphone. Tributary shows the connections it can observe, which cannot establish whether an app is saving audio or what permissions it has.
 
 On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output and selected input mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `toggle-input-mute`, `next-output`, or `next-input`.

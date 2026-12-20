@@ -115,7 +115,7 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 ## 3. Microphones and recording
 
 - [x] Show native input gain and mute in both input pickers and a direct mute action in Quick Mixer.
-- [ ] Add a live level and clipping meter and a short local record-and-playback test to the Input view. Show which source a mute affects, especially when a virtual microphone combines several sources.
+- [x] Add an opt-in peak and clipping meter and a three-second, in-memory recording test to both input pickers. Close the input before playback. Identify each muted hardware source separately from connected virtual mixes.
 - [ ] Add global microphone mute and push-to-talk. Report any inputs the daemon cannot control. On lost key release or disconnection, return push-to-talk to its muted state.
 - [x] Show active capture clients and the sources they receive. Pair icons and labels with orange for microphone capture, purple for system audio capture, red for mute and gray for inactivity. Show capture and mute independently when both apply. Exclude Tributary's own metering taps and label unidentified clients. PipeWire activity shows observable connections and cannot establish system-wide permission enforcement.
 - [ ] Offer **Raw**, **Natural**, **Voice Isolation** and **Broadcast** presets. Expose noise suppression, echo cancellation with a playback reference, gate, compressor, voice EQ and optional sidetone. Keep an unprocessed path available and prevent monitoring feedback.
