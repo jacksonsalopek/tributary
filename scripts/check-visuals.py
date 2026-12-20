@@ -97,6 +97,26 @@ def main():
         def muted():
             return status()["mixer"]["applications"][0]["streams"][0]["muted"]
 
+        sink = "@DEFAULT_AUDIO_SINK@"
+
+        def matches_volume(percent):
+            actual = float(run("wpctl", "get-volume", sink).split()[1])
+            gain = status()["mixer"]["outputs"][0]["gain"]
+            return abs(actual*100 - percent) < .01 and abs(gain ** (1/3)*100 - percent) < .5
+
+        # Studio's 100% tick is 208 logical px from the start. Allow time
+        # between presses so the second one cannot become a double-click reset.
+        for percent in (0, 25, 50, 75, 100):
+            time.sleep(.45)
+            click_quick(round(35 + 2.08 * percent), 78)
+            until(f"Quick Mixer volume disagrees with wpctl at {percent}%",
+                  lambda: matches_volume(percent))
+        run("xdotool", "mousemove", "--window", quick, 6*scale, 6*scale)
+        run("wpctl", "set-volume", sink, "50%")
+        until("External 50% change missing", lambda: matches_volume(50))
+        capture("quick-external", quick, 460, 248)
+        run("wpctl", "set-volume", sink, "100%")
+        until("External unity change missing", lambda: matches_volume(100))
         click_quick(379, 156)
         until("Quick Mixer did not mute Player", muted)
         assert not status()["mixer"]["outputs"][0]["muted"]

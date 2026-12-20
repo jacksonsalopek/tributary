@@ -5,6 +5,21 @@ pub use equalizer::*;
 
 use serde::{Deserialize, Serialize};
 
+/// Native playback commands use linear amplitude up to +12.04 dB.
+pub const MAX_PLAYBACK_GAIN: f32 = 4.;
+
+/// WirePlumber desktop percentage for nonnegative linear amplitude. Do not
+/// round here: numeric displays, pointer input and keyboard steps differ.
+pub fn desktop_percent(gain: f32) -> f32 {
+    100. * gain.cbrt()
+}
+
+/// Convert a desktop percentage back to linear amplitude. The caller owns
+/// validation and limits. Saved route levels are already linear.
+pub fn desktop_gain(percent: f32) -> f32 {
+    (percent / 100.).powi(3)
+}
+
 /// Measurements of one complete post-EQ, post-limiter block before native device gain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, zbus::zvariant::Type)]
 pub struct OutputLevels {
@@ -143,7 +158,25 @@ impl EqPreset {
 
 #[cfg(test)]
 mod tests {
-    use super::PlaybackApp;
+    use super::*;
+
+    #[test]
+    fn native_volume_scale_is_reversible_without_integer_rounding() {
+        for (percent, gain) in [
+            (0., 0.),
+            (25., 0.015625),
+            (50., 0.125),
+            (75., 0.421875),
+            (100., 1.),
+            (150., 3.375),
+        ] {
+            assert_eq!(desktop_gain(percent), gain);
+            assert!((desktop_percent(gain) - percent).abs() < 0.0001);
+        }
+        for gain in [0.00001, 0.314159, 1.01, MAX_PLAYBACK_GAIN] {
+            assert!((desktop_gain(desktop_percent(gain)) - gain).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn older_daemons_supply_group_volume_without_native_mute_or_stream_controls() {

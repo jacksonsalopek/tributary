@@ -209,9 +209,9 @@ def check_inline(win):
     # Grab just inside the lower edge of the unity handle. Keeping the
     # grab offset through a half-scale move should land at 50%.
     drag_up(win, 425, 276, -136)
-    until("Fader lost the grab offset", lambda: abs(stream()["gain"] - .50) < .001)
+    until("Fader lost the grab offset", lambda: abs(stream()["gain"] ** (1/3) - .50) < .005)
     key("shift+Up")
-    until("Fader keyboard step failed", lambda: abs(stream()["gain"] - .60) < .001)
+    until("Fader keyboard step failed", lambda: abs(stream()["gain"] - .60**3) < .001)
     double_click(win, 425, 374)
     until("Fader did not reset to unity", lambda: abs(stream()["gain"] - 1.) < .001)
     print("Fader edge drag, keyboard step and reset passed", flush=True)

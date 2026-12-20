@@ -1,6 +1,6 @@
 //! Application faders and their shared scale use the same gain transform as
 //! the pointer. A handle's center marks its gain, even at either endpoint.
-use super::{MAX_GAIN, Track};
+use super::{MAX_GAIN, Scale, Track, desktop_gain, desktop_percent};
 use crate::palette;
 use gpui::{
     App, Bounds, Div, FontFeatures, FontWeight, Hsla, Pixels, Point, TextAlign, Window, canvas,
@@ -21,7 +21,7 @@ fn snap(value: Pixels, scale: f32) -> Pixels {
 
 // The ruler, idle strips and interactive faders all use the full control bounds.
 pub(super) fn track(bounds: Bounds<Pixels>) -> Track {
-    Track::from_bounds(bounds.inset(px(5.)), true)
+    Track::from_bounds(bounds.inset(px(5.)), true, Scale::Desktop)
 }
 
 fn label(
@@ -63,14 +63,29 @@ pub(crate) fn scale(on_right: bool) -> Div {
                 } else {
                     (bounds.right(), TextAlign::Right)
                 };
-                for gain in [4., 3., 2., 1., 0.75, 0.5, 0.25, 0.] {
-                    if (gain == 2. || gain == 3.) && track.length < px(144.) {
+                for percent in [
+                    desktop_percent(MAX_GAIN),
+                    140.,
+                    120.,
+                    100.,
+                    75.,
+                    50.,
+                    25.,
+                    0.,
+                ] {
+                    if (percent == 120. || percent == 140.) && track.length < px(154.) {
                         continue;
                     }
                     label(
-                        format!("{:.0}%", gain * 100.),
-                        point(x, snap(-track.axis(gain), window.scale_factor())),
-                        if gain == 1. {
+                        format!("{percent:.0}%"),
+                        point(
+                            x,
+                            snap(
+                                -track.axis(Scale::Desktop.gain(percent)),
+                                window.scale_factor(),
+                            ),
+                        ),
+                        if percent == 100. {
                             palette().text
                         } else {
                             palette().muted
@@ -113,7 +128,7 @@ pub(super) fn paint(
         Hsla::from(rgb(color)).opacity(if subdued { amount * 0.5 } else { amount })
     };
 
-    // The linear gain scale changes slope at 100%. Match the tick
+    // The desktop percentage scale changes slope at 100%. Match the tick
     // positions to the ruler on both sides of that point.
     let (low_steps, high_steps) = if track.length >= px(260.) {
         (20, 6)
@@ -124,11 +139,18 @@ pub(super) fn paint(
     for n in 0..=low_steps + high_steps {
         let unity = n == low_steps;
         let (gain, major) = if n <= low_steps {
-            (n as f32 / low_steps as f32, n % (low_steps / 4) == 0)
+            (
+                desktop_gain(100. * n as f32 / low_steps as f32),
+                n % (low_steps / 4) == 0,
+            )
         } else {
             let step = n - low_steps;
             (
-                1. + 3. * step as f32 / high_steps as f32,
+                if step == high_steps {
+                    MAX_GAIN
+                } else {
+                    desktop_gain(100. + 60. * step as f32 / high_steps as f32)
+                },
                 step % (high_steps / 3) == 0,
             )
         };
@@ -169,7 +191,7 @@ pub(super) fn paint(
     window.paint_quad(fill(cap.dilate(px(1.)), rgb(edge)).corner_radii(px(6.)));
     window.paint_quad(fill(cap, rgb(surface)).corner_radii(px(5.)));
     label(
-        format!("{:.0}%", gain * 100.),
+        format!("{:.0}%", desktop_percent(gain)),
         axis(y),
         text,
         TextAlign::Center,

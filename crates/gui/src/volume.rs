@@ -13,23 +13,53 @@ use gpui::{
     fill, point, prelude::*, px, rgb, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
+use tributary_sdk::mixer::{MAX_PLAYBACK_GAIN, desktop_gain, desktop_percent};
 use tributary_sdk::model::{Config, Device};
 
-const MAX_GAIN: f32 = 4.;
+const MAX_GAIN: f32 = MAX_PLAYBACK_GAIN;
 const UNITY_POSITION: f32 = 2. / 3.;
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(16);
 const THUMB: f32 = 10.;
 
-fn position(gain: f32) -> f32 {
-    if gain <= 1. {
-        gain * UNITY_POSITION
-    } else {
-        UNITY_POSITION + (gain - 1.) / (MAX_GAIN - 1.) * (1. - UNITY_POSITION)
+#[derive(Clone, Copy, PartialEq)]
+enum Scale {
+    Route,
+    Desktop,
+}
+
+impl Scale {
+    fn percent(self, gain: f32) -> f32 {
+        match self {
+            Self::Route => gain * 100.,
+            Self::Desktop => desktop_percent(gain),
+        }
+    }
+
+    fn gain(self, percent: f32) -> f32 {
+        if percent >= self.percent(MAX_GAIN) {
+            return MAX_GAIN;
+        }
+        match self {
+            Self::Route => percent / 100.,
+            Self::Desktop => desktop_gain(percent),
+        }
+        .max(0.)
+    }
+
+    fn position(self, gain: f32) -> f32 {
+        let percent = self.percent(gain);
+        if percent <= 100. {
+            percent / 100. * UNITY_POSITION
+        } else {
+            UNITY_POSITION
+                + (percent - 100.) / (self.percent(MAX_GAIN) - 100.) * (1. - UNITY_POSITION)
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 struct Track {
+    scale: Scale,
     start: Pixels,
     length: Pixels,
     vertical: bool,
@@ -56,7 +86,7 @@ impl Track {
         }
     }
 
-    fn from_bounds(bounds: Bounds<Pixels>, vertical: bool) -> Self {
+    fn from_bounds(bounds: Bounds<Pixels>, vertical: bool, scale: Scale) -> Self {
         let (start, length) = if vertical {
             (-bounds.bottom(), bounds.size.height)
         } else {
@@ -64,6 +94,7 @@ impl Track {
         };
         let handle = Self::handle_size(vertical);
         Self {
+            scale,
             start: start + handle / 2.,
             length: (length - handle).max(px(1.)),
             vertical,
@@ -80,7 +111,7 @@ impl Track {
     }
 
     fn axis(self, gain: f32) -> Pixels {
-        self.start + self.length * position(gain)
+        self.start + self.length * self.scale.position(gain)
     }
 
     fn gain(self, x: Pixels) -> f32 {
@@ -88,26 +119,31 @@ impl Track {
         if (x - self.axis(1.)).abs() <= px(2.) {
             return 1.;
         }
-        let gain = if fraction <= UNITY_POSITION {
-            fraction / UNITY_POSITION
+        let percent = if fraction <= UNITY_POSITION {
+            fraction / UNITY_POSITION * 100.
         } else {
-            1. + (fraction - UNITY_POSITION) / (1. - UNITY_POSITION) * (MAX_GAIN - 1.)
+            100. + (fraction - UNITY_POSITION) / (1. - UNITY_POSITION)
+                * (self.scale.percent(MAX_GAIN) - 100.)
         };
-        (gain * 100.).round() / 100.
+        match self.scale {
+            Scale::Route => self.scale.gain(percent.round()),
+            Scale::Desktop if fraction == 1. => MAX_GAIN,
+            Scale::Desktop => self.scale.gain(percent),
+        }
     }
 }
 
-fn keyboard_gain(key: &str, shift: bool, gain: f32) -> Option<f32> {
-    let percent = (gain * 100.).round();
+fn keyboard_gain(scale: Scale, key: &str, shift: bool, gain: f32) -> Option<f32> {
+    let percent = scale.percent(gain).round();
     let step = if shift { 10. } else { 1. };
     let next = match key {
         "left" | "down" => percent - step,
         "right" | "up" => percent + step,
         "home" => 0.,
-        "end" => MAX_GAIN * 100.,
+        "end" => scale.percent(MAX_GAIN),
         _ => return None,
     };
-    Some((next / 100.).clamp(0., MAX_GAIN))
+    Some(scale.gain(next))
 }
 
 #[derive(Clone, PartialEq)]
@@ -381,6 +417,10 @@ pub(crate) trait Volume: PlaybackControls {
             enabled,
             muted,
         } = slider;
+        let scale = match &target {
+            Target::Route { .. } => Scale::Route,
+            Target::Live(_) => Scale::Desktop,
+        };
         let vertical = axis == gpui::Axis::Vertical;
         let colors = palette().gain_colors(enabled, muted);
         let active = self.volume_drag().filter(|drag| drag.target == target);
@@ -412,7 +452,7 @@ pub(crate) trait Volume: PlaybackControls {
                     );
                     return;
                 }
-                let track = Track::from_bounds(bounds, false);
+                let track = Track::from_bounds(bounds, false, scale);
                 bounds_for_paint.set(Some(track));
                 let center = bounds.center().y;
                 let rail = Bounds::new(
@@ -514,6 +554,7 @@ pub(crate) trait Volume: PlaybackControls {
                         if view.volume_drag().is_none()
                             && let Some(current) = view.current_gain(&key_target)
                             && let Some(next) = keyboard_gain(
+                                scale,
                                 &event.keystroke.key,
                                 event.keystroke.modifiers.shift,
                                 current,
@@ -533,7 +574,7 @@ pub(crate) trait Volume: PlaybackControls {
                         .text_right()
                         .text_xs()
                         .text_color(rgb(colors.detail))
-                        .child(format!("{:.0}%", value * 100.)),
+                        .child(format!("{:.0}%", scale.percent(value))),
                 )
             })
     }
@@ -546,6 +587,7 @@ mod tests {
     #[test]
     fn pointer_scale_preserves_range_and_has_an_exact_unity_detent() {
         let track = Track {
+            scale: Scale::Route,
             start: px(10.),
             length: px(120.),
             vertical: false,
@@ -556,6 +598,34 @@ mod tests {
         assert_eq!(track.gain(track.axis(1.) + px(1.)), 1.);
         assert_eq!(track.gain(px(-100.)), 0.);
         assert_eq!(track.gain(px(200.)), 4.);
+    }
+
+    #[test]
+    fn desktop_tracks_share_exact_stops_and_steps_with_output_volume() {
+        let track = Track {
+            scale: Scale::Desktop,
+            start: px(0.),
+            length: px(300.),
+            vertical: false,
+        };
+        for percent in [0., 0.8, 25., 50., 75., 100., 125., 150.] {
+            let gain = desktop_gain(percent);
+            assert!((track.gain(track.axis(gain)) - gain).abs() < 1e-5);
+        }
+        assert!((track.gain(px(100.)) - 0.125).abs() < 1e-6);
+        assert_eq!(track.gain(px(300.)), MAX_GAIN);
+        assert_eq!(
+            keyboard_gain(Scale::Desktop, "up", true, 0.125),
+            Some(desktop_gain(60.))
+        );
+        assert_eq!(
+            keyboard_gain(Scale::Desktop, "down", false, 1.),
+            Some(desktop_gain(99.))
+        );
+        assert_eq!(
+            keyboard_gain(Scale::Desktop, "end", false, 1.),
+            Some(MAX_GAIN)
+        );
     }
 
     #[test]
@@ -578,6 +648,7 @@ mod tests {
         let track = Track::from_bounds(
             Bounds::new(gpui::Point::default(), size(px(100.), px(200.))),
             true,
+            Scale::Desktop,
         );
         let offset = px(fader::HIT_HEIGHT / 2. - 1.);
         let edge = track.axis(0.5) + offset;
@@ -597,6 +668,7 @@ mod tests {
     #[test]
     fn double_click_resets_anywhere_and_other_presses_grab_or_seek() {
         let track = Track {
+            scale: Scale::Route,
             start: px(10.),
             length: px(120.),
             vertical: false,
@@ -620,12 +692,12 @@ mod tests {
 
     #[test]
     fn keyboard_changes_volume_in_percent_and_reaches_both_limits() {
-        assert_eq!(keyboard_gain("right", false, 1.), Some(1.01));
-        assert_eq!(keyboard_gain("left", true, 1.), Some(0.9));
-        assert_eq!(keyboard_gain("down", false, 0.), Some(0.));
-        assert_eq!(keyboard_gain("up", true, 3.99), Some(4.));
-        assert_eq!(keyboard_gain("home", false, 1.), Some(0.));
-        assert_eq!(keyboard_gain("end", false, 1.), Some(4.));
-        assert_eq!(keyboard_gain("tab", false, 1.), None);
+        assert_eq!(keyboard_gain(Scale::Route, "right", false, 1.), Some(1.01));
+        assert_eq!(keyboard_gain(Scale::Route, "left", true, 1.), Some(0.9));
+        assert_eq!(keyboard_gain(Scale::Route, "down", false, 0.), Some(0.));
+        assert_eq!(keyboard_gain(Scale::Route, "up", true, 3.99), Some(4.));
+        assert_eq!(keyboard_gain(Scale::Route, "home", false, 1.), Some(0.));
+        assert_eq!(keyboard_gain(Scale::Route, "end", false, 1.), Some(4.));
+        assert_eq!(keyboard_gain(Scale::Route, "tab", false, 1.), None);
     }
 }
