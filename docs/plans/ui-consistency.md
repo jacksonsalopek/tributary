@@ -71,6 +71,20 @@ When a new surface needs a variation, extend the shared component or extract the
 | Bluetooth and scenes | Show the active device or scene by name. Put codecs, rule precedence and individual overrides in details. Use the existing notice pattern for a device change with a recovery action. |
 | Professional audio | Keep detailed metering, clock settings and routing tools in the relevant full view. Preserve the space available for the EQ and faders when those tools are closed. |
 
+## Comparing layouts
+
+Run the following from the repository root before and after a layout change. Choose new capture directories each time. The harness starts a private audio session and Xvfb display with a silent player, a stereo sink and a connected monitor. It checks settled window pixels and lists differences for review. Keep the host fonts, display scale and renderer the same for both runs. The [editor test dependencies](../audits/performance-and-state.md#reproduction) include ImageMagick and a working Vulkan renderer.
+
+```sh
+cargo build --locked --workspace
+scripts/test-isolated.sh --visuals /tmp/tributary-before
+# Make the change and rebuild.
+cargo build --locked --workspace
+scripts/test-isolated.sh --visuals /tmp/tributary-after /tmp/tributary-before
+```
+
+Set `GPUI_X11_SCALE_FACTOR=2` for high density and `TRIBUTARY_VISUAL_THEME=light` for a custom violet accent on light surfaces or `minimal` for Minimal color. Use a separate pair of directories for each combination. Inspect both windows and any changed detail before accepting a new reference.
+
 ## Review checklist
 
 Use this checklist for each visible change. Record any intentional difference and its user benefit alongside the comparison.

@@ -1,6 +1,6 @@
 # Tributary desktop audio roadmap
 
-**Status — proposed.** This plan describes future work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
+**Status — phase 0 in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
 
 The everyday goal is simple. Someone joining a call should be able to choose headphones, check that the right microphone is picking up their voice, and turn down music without leaving the call. If a device disconnects, they should know where the audio went and how to get it back.
 
@@ -36,7 +36,7 @@ Prepare the existing GPUI controls for reuse before building Quick Mixer. Migrat
 
 Start with the layouts already repeated across the GUI. Extract each pattern together with its existing uses so the first comparison is against a working screen.
 
-- [ ] Capture the current layouts. Move the [row, column and text helpers](../../crates/gui/src/main.rs) into shared modules. Give recurring gaps, insets, corner radii, control heights and text styles names alongside the [theme](../../crates/gui/src/theme.rs). Preserve the existing values and scaling behavior.
+- [ ] [Capture the current layouts](ui-consistency.md#comparing-layouts). Move the [row, column and text helpers](../../crates/gui/src/main.rs) into shared modules. Give recurring gaps, insets, corner radii, control heights and text styles names alongside the [theme](../../crates/gui/src/theme.rs). Preserve the existing values and scaling behavior.
 - [ ] Share the [Mixer header and master bar](../../crates/gui/src/mixer.rs) layout. Both repeat the same padding, gap and shrinking rules. Let the caller choose the separator edge and supply the controls.
 - [ ] Extract the repeated app and stream balance rows in the [channel menus](../../crates/gui/src/mixer/console.rs). Reuse their label and trailing control arrangement in [Settings](../../crates/gui/src/appearance_settings.rs), preserving the taller rows and optional description there.
 - [ ] Apply the [layout guidelines](ui-consistency.md#layout-primitives) to repeated panel frames, section headers, separators and action groups. Keep specialized geometry local. Migrate existing screens before composing Quick Mixer.

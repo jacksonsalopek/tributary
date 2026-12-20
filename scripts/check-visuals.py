@@ -1,0 +1,98 @@
+"""Compare a deterministic, silent session to a separate capture on the same host."""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import time
+
+editor = runpy.run_path("scripts/check-eq-editor.py")
+audio = editor["audio"]
+call, until, run = editor["call"], editor["until"], editor["run"]
+output = editor["OUTPUT"]
+
+
+def main():
+    directory = Path(os.environ["TRIBUTARY_CAPTURE_DIR"])
+    reference = os.getenv("TRIBUTARY_REFERENCE_DIR")
+    scale = int(os.getenv("GPUI_X11_SCALE_FACTOR", "1"))
+    if scale not in (1, 2) or "WAYLAND_DISPLAY" in os.environ:
+        raise SystemExit("Use scripts/test-isolated.sh --visuals with X11 scale 1 or 2")
+    directory.mkdir(parents=True)
+    differences = []
+
+    def capture(name, win, width, height, click=None):
+        run("xdotool", "windowmove", win, 0, 0, "windowsize", win, width*scale, height*scale,
+            "windowraise", win, "windowfocus", win)
+        if click:
+            x, y, button = click
+            run("xdotool", "mousemove", "--window", win, x*scale, y*scale, "click", button)
+        run("xdotool", "mousemove", 2550, 1550)
+        # Wait through the compositor resize and require two identical, nonblank frames.
+        previous = None
+
+        def settled():
+            nonlocal previous
+            data = subprocess.check_output(["import", "-window", win, "-depth", "8", "rgb:-"], timeout=5)
+            stable = (len(data) == width * height * scale**2 * 3
+                      and data == previous and len(set(data[::137])) > 12)
+            previous = data
+            return stable
+
+        time.sleep(.3)
+        until(f"{name} did not settle at {width} × {height}", settled)
+        target = directory / f"{name}.png"
+        subprocess.run(["magick", "-size", f"{width*scale}x{height*scale}", "-depth", "8",
+                        "rgb:-", "-strip", target], input=previous, check=True, timeout=5)
+        if reference:
+            base = Path(reference) / target.name
+            if not base.is_file() or subprocess.run(
+                    ["magick", "compare", "-metric", "AE", base, target, "null:"],
+                    capture_output=True, timeout=10).returncode:
+                differences.append(name)
+        print(f"Captured {name}", flush=True)
+
+    def status():
+        return json.loads(call("status"))
+
+    prefs = Path(os.environ["XDG_CONFIG_HOME"]) / "tributary/appearance.json"
+    theme = os.getenv("TRIBUTARY_VISUAL_THEME", "dark")
+    prefs.write_text(json.dumps(dict(system=False, mode="light" if theme == "light" else "dark",
+                                     minimal=theme == "minimal",
+                                     primary=0x8462ff if theme == "light" else 0x77dfd3)))
+    run("pw-cli", "create-node", "adapter",
+        f'{{ factory.name=support.null-audio-sink node.name={output} node.description="Studio" '
+        'media.class=Audio/Sink audio.position=[ FL FR ] device.id=9001 object.linger=true }')
+    until("Missing output", lambda: (status().get("mixer") or {}).get("selected_output") == output)
+    with ExitStack() as stack:
+        silence = stack.enter_context(open("/dev/zero", "rb"))
+        stack.enter_context(audio["running"](["pw-cat", "--playback", "--target", output, *audio["PCM"],
+            "--properties", "{ application.id=Player application.name=Player node.name=Player }", "-"],
+            stdin=silence))
+        until("Missing player", lambda: status()["mixer"]["applications"])
+        stack.enter_context(audio["running"](["target/debug/tributary", "--mixer"]))
+        win = until("Missing Mixer", editor["window"])
+        capture("mixer", win, 820, 690)
+        capture("settings", win, 820, 690, (793, 23, 1))
+        editor["key"]("Escape")
+        capture("stacked", win, 740, 690)
+        config = json.loads(call("export"))
+        config["preferences"]["inline_faders"] = True
+        editor["configuration"](config)
+        capture("inline", win, 480, 690)
+        capture("menu", win, 480, 690, (425, 573, 3))
+        editor["key"]("Escape")
+        device = call("create", "Broadcast Mix")
+        monitor = call("monitor", device, output)
+        until("Monitor did not connect", lambda: f"{device}/{monitor}" in status()["live_routes"])
+        run("target/debug/tributary", "--routing")
+        win = until("Missing Routing", lambda: editor["window"]("Routing"))
+        capture("routing", win, 1180, 760)
+        capture("patchbay", win, 480, 690)
+    if differences:
+        raise SystemExit("Review changed or missing captures in " + str(directory) + " — " + ", ".join(differences))
+
+
+if __name__ == "__main__":
+    main()

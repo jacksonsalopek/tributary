@@ -88,6 +88,13 @@ start_policy
 start_daemon
 wait_for_service
 pw-metadata -n settings 0 clock.force-quantum 256 >/dev/null
+if [ "${2:-}" = --visuals ]; then
+    : "${3:?Supply a new capture directory and optionally a reference directory}"
+    unset WAYLAND_DISPLAY WAYLAND_SOCKET
+    TRIBUTARY_CAPTURE_DIR=$3 TRIBUTARY_REFERENCE_DIR=${4:-} \
+        xvfb-run -a -s '-screen 0 2600x1600x24 -dpi 96' python3 scripts/check-visuals.py
+    exit
+fi
 if [ "${2:-}" = --density ]; then
     TRIBUTARY_PRIVATE_DENSITY_TEST=1 python3 scripts/check-density.py
     exit
