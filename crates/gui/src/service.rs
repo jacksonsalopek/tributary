@@ -34,6 +34,9 @@ pub(super) struct State {
     // coalesce into the same daemon revision.
     pub generation: u64,
     pub saving: bool,
+    /// Keep technical failures out of short-lived control notices.
+    pub last_failure: Option<Arc<str>>,
+    pub reconnecting: bool,
 }
 
 impl State {
@@ -77,7 +80,7 @@ enum Update {
     Rejected(String, Snapshot),
     Status(Status),
     CommandFinished(Option<String>),
-    Disconnected,
+    Disconnected(Option<String>),
     Refresh,
 }
 
@@ -156,6 +159,7 @@ impl Store {
     fn receive(&mut self, update: Update) -> Option<String> {
         match update {
             Update::Connected(session, snapshot) => {
+                self.state.reconnecting = false;
                 self.session = Some(session);
                 self.load(snapshot);
             }
@@ -191,7 +195,14 @@ impl Store {
             }
             Update::Rejected(error, current) => {
                 self.load(current);
-                return Some(format!("Changes weren't saved. {error}"));
+                let message =
+                    if error.to_lowercase().contains("revision") || error.contains("conflict") {
+                        "Settings changed elsewhere. Check the restored values and try again."
+                    } else {
+                        "Settings weren’t saved. Check Diagnostics and try again."
+                    };
+                self.state.last_failure = Some(error.into());
+                return Some(message.into());
             }
             Update::Status(status) => {
                 if let Some(revision) = status.config_revision
@@ -208,7 +219,7 @@ impl Store {
                 }
             }
             Update::CommandFinished(error) => {
-                self.commands.pop_front();
+                let completed = self.commands.pop_front();
                 if let Some(next) = self.commands.front() {
                     self.session
                         .as_ref()?
@@ -216,13 +227,26 @@ impl Store {
                         .try_send(next.clone())
                         .ok()?;
                 }
-                return error;
+                if let Some(error) = error {
+                    let message = completed
+                        .as_ref()
+                        .map_or("Playback change failed. Check Diagnostics.", |command| {
+                            command.recovery(&error)
+                        });
+                    self.state.last_failure = Some(error.into());
+                    return Some(message.into());
+                }
             }
-            Update::Disconnected => {
+            Update::Disconnected(error) => {
                 let interrupted = self.state.saving || !self.commands.is_empty();
                 let generation = self.state.generation + 1;
+                let failure = error
+                    .map(Arc::from)
+                    .or_else(|| self.state.last_failure.take());
                 *self = Self::default();
                 self.state.generation = generation;
+                self.state.last_failure = failure;
+                self.state.reconnecting = true;
                 if interrupted {
                     return Some(
                         "Audio service disconnected during an edit. Check the restored settings."
@@ -363,6 +387,33 @@ mod tests {
     }
 
     #[test]
+    fn technical_failures_are_separate_from_actionable_feedback_and_retry_state() {
+        let mut store = Store::default();
+        let (_writes, _mixer) = connect(&mut store, 4);
+        store
+            .command(Command::Select {
+                key: "desk".into(),
+                input: false,
+            })
+            .unwrap();
+        let raw = "org.freedesktop.DBus.Error.Failed: output unavailable";
+        let feedback = store
+            .receive(Update::CommandFinished(Some(raw.into())))
+            .unwrap();
+        assert!(feedback.contains("output") && !feedback.contains("freedesktop"));
+        assert_eq!(store.state.last_failure.as_deref(), Some(raw));
+        assert!(!store.state.reconnecting);
+        store.receive(Update::Disconnected(Some("Service vanished".into())));
+        assert!(store.state.reconnecting);
+        let _ = connect(&mut store, 5);
+        assert!(!store.state.reconnecting);
+        assert_eq!(
+            store.state.last_failure.as_deref(),
+            Some("Service vanished")
+        );
+    }
+
+    #[test]
     fn two_windows_share_a_draft_and_coalesce_while_storage_is_slow() {
         let mut store = Store::default();
         let (edits, _mixer) = connect(&mut store, 17);
@@ -490,7 +541,7 @@ mod tests {
         assert!(matches!(mixer.try_recv(), Ok(Command::Gain(_, 0.99))));
         store.receive(Update::CommandFinished(None));
         assert!(matches!(mixer.try_recv(), Ok(Command::Mute(_, true))));
-        assert!(store.receive(Update::Disconnected).is_some());
+        assert!(store.receive(Update::Disconnected(None)).is_some());
         assert!(store.state.snapshot.is_none());
         let (_, next) = connect(&mut store, 1);
         assert!(next.is_empty() && store.commands.is_empty());

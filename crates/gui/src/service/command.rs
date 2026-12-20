@@ -42,6 +42,29 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    pub(super) fn recovery(&self, error: &str) -> &'static str {
+        if error.contains("AccessDenied") || error.contains("Permission denied") {
+            return "Audio control was denied. Check audio permissions in the desktop settings.";
+        }
+        if error.contains("ended") {
+            return "Playback ended. Start the app’s audio again to adjust it.";
+        }
+        match self {
+            Self::Select { input: true, .. } => {
+                "Input didn’t switch. Choose a connected microphone."
+            }
+            Self::Select { input: false, .. } => "Output didn’t switch. Choose a connected output.",
+            Self::Route(..) => {
+                "Stream didn’t move. Check its output in the app or choose Automatic."
+            }
+            Self::Balance(..) => {
+                "Balance didn’t change. Check that stereo playback is active above zero."
+            }
+            Self::Mute(..) => "Mute didn’t change. Check the device or app’s own mute control.",
+            Self::Gain(..) => "Volume didn’t change. Check the device or app’s own volume control.",
+        }
+    }
+
     pub(super) async fn apply(&self, proxy: &AsyncRouterProxy<'_>) -> anyhow::Result<()> {
         use Playback::*;
         match self {

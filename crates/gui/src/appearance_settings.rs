@@ -21,6 +21,7 @@ enum Tab {
 pub(super) struct Settings {
     tab: Tab,
     device: Option<devices::Edit>,
+    details: bool,
     pub(super) general: Option<Preferences>,
     color_input: Entity<TextInput>,
     color_text: String,
@@ -111,6 +112,7 @@ impl Settings {
         .detach();
         Self {
             device: None,
+            details: false,
             tab: if general.is_some() {
                 Tab::General
             } else {
@@ -167,14 +169,45 @@ impl Settings {
             Tab::Diagnostics => column()
                 .py_2()
                 .gap_2()
-                .child(heading(if view.state.status.connected {
+                .child(heading(if view.state.reconnecting {
+                    "Reconnecting to the audio service…"
+                } else if view.state.status.connected {
                     "PipeWire connected"
                 } else {
                     "PipeWire disconnected"
                 }))
-                .when_some(view.state.status.error.as_ref(), |col, error| {
-                    col.child(subdued(error.clone()))
-                })
+                .when(
+                    view.state.status.error.is_some() || view.state.last_failure.is_some(),
+                    |col| {
+                        let label = if self.details {
+                            "Hide technical details"
+                        } else {
+                            "Show technical details"
+                        };
+                        col.child(controls::button(
+                            "diagnostic-details",
+                            label,
+                            cx,
+                            |v, _, _| {
+                                if let Some(Dialog::Settings(s)) = v.dialog.as_mut() {
+                                    s.details = !s.details;
+                                }
+                            },
+                        ))
+                        .when(self.details, |col| {
+                            col.when_some(view.state.status.error.as_ref(), |c, error| {
+                                c.child(subdued(error.clone()).text_xs())
+                            })
+                            .when_some(
+                                view.state.last_failure.as_ref(),
+                                |c, error| {
+                                    c.child(heading("Last failed operation"))
+                                        .child(subdued(error.to_string()).text_xs())
+                                },
+                            )
+                        })
+                    },
+                )
                 .children(
                     view.state
                         .status

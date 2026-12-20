@@ -292,7 +292,13 @@ pub fn connection_status(
     concise: bool,
     show_hint: bool,
 ) -> Stateful<Div> {
-    let (status, short, color) = if state.snapshot.is_none() {
+    let (status, short, color) = if state.reconnecting {
+        (
+            "Reconnecting to the audio service…",
+            "Reconnecting",
+            0xe6a126,
+        )
+    } else if state.snapshot.is_none() {
         ("Waiting for service", "Waiting", 0x929baa)
     } else if state.status.error.is_some() {
         (

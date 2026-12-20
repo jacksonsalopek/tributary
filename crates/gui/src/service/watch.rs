@@ -11,8 +11,8 @@ const REPAIR: Duration = Duration::from_secs(2);
 
 pub(super) async fn run(sender: Sender<Update>) {
     while !sender.is_closed() {
-        let _ = session(&sender).await;
-        if sender.send(Update::Disconnected).await.is_err() {
+        let failure = session(&sender).await.err().map(|error| error.to_string());
+        if sender.send(Update::Disconnected(failure)).await.is_err() {
             break;
         }
         Timer::after(RETRY).await;

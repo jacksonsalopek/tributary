@@ -90,8 +90,8 @@ impl Compact {
             self.entry = None;
         }
         self.state = state;
-        if error.is_some() {
-            self.error = Some("Audio change failed. Check the device in Mixer.".into());
+        if let Some(error) = error {
+            self.error = Some(error.into());
         }
         if changed || error.is_some() {
             cx.notify();
@@ -151,7 +151,11 @@ impl Compact {
     fn playback(&self, cx: &Context<Self>) -> Div {
         let status = &self.state.status;
         let Some(mixer) = status.mixer.as_ref() else {
-            return subdued("Waiting for audio…");
+            return subdued(if self.state.reconnecting {
+                "Reconnecting to the audio service…"
+            } else {
+                "Waiting for audio…"
+            });
         };
         let selected = mixer
             .outputs
