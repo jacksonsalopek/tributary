@@ -41,12 +41,16 @@ impl View {
         if self.dialog.is_some() {
             self.popup = None;
         }
+        self.reconcile_loudness(self.popup.as_ref().is_some_and(|p| p.menu == Menu::Gain));
         self.begin_popovers();
     }
 
     pub(crate) fn end_mixer_layout(&mut self) {
         // A stream or device can disappear without a click.
         self.end_popovers();
+        if self.popup.is_none() {
+            self.reconcile_loudness(false);
+        }
     }
 
     pub(super) fn channel_menu(

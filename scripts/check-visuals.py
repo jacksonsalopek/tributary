@@ -1,6 +1,10 @@
 """Compare a deterministic, silent session to a separate capture on the same host."""
 from contextlib import ExitStack
+import ctypes.util
 import json
+import math
+import struct
+import tempfile
 import os
 from pathlib import Path
 import runpy
@@ -11,6 +15,52 @@ editor = runpy.run_path("scripts/check-eq-editor.py")
 audio = editor["audio"]
 call, until, run = editor["call"], editor["until"], editor["run"]
 output = editor["OUTPUT"]
+
+
+def check_loudness(directory, win, scale):
+    if not ctypes.util.find_library("ebur128"):
+        print("Skipping native loudness panel test. Install libebur128 to enable it.")
+        editor["key"]("Escape")
+        return
+
+    def click(x, y):
+        run("xdotool", "mousemove", "--window", win, x*scale, y*scale, "click", 1,
+            "mousemove", 2550, 1550)
+
+    def meters():
+        return {audio["properties"](n).get("object.serial") for n in audio["graph"]()
+                if n["type"] == "PipeWire:Interface:Node"
+                and audio["properties"](n).get("node.name") == "tributary.meter.loudness"}
+
+    assert not meters(), "Opening the output menu activated the meter"
+    with tempfile.TemporaryFile() as signal:
+        signal.write(b"".join(struct.pack("<ff", x, x) for i in range(48000)
+                              for x in [.1 * math.sin(math.tau * 1000 * i / 48000)]) * 20)
+        signal.seek(0)
+        with audio["running"](["pw-cat", "--playback", "--target", output, *audio["PCM"], "-"],
+                              stdin=signal):
+            until("Tone did not start", lambda: len(status_mixer()["applications"]) == 2)
+            click(645, 566)
+            before = until("Missing native meter", meters)
+            reading = json.loads(call("loudness", output, "4").splitlines()[-1])
+            for key in ("momentary_lufs", "short_term_lufs", "integrated_lufs"):
+                assert abs(reading[key] + 20.) < .25, reading
+            assert not status_mixer().get("capture_links"), "Loudness counted as external recording"
+            # Elapsed time and the live spectrum vary. Keep this frame for review only.
+            run("import", "-window", win, directory / "live-loudness.png")
+            print(f"Concurrent four-second loudness reference {reading}", flush=True)
+            click(758, 413)
+            def replaced():
+                now = meters()
+                return len(now) == 1 and not before & now
+            until("Reset did not replace the previous meter", replaced)
+    editor["key"]("Escape")
+    until("Output meter still active after closing", lambda: not meters())
+    until("Tone did not stop", lambda: len(status_mixer()["applications"]) == 1)
+
+
+def status_mixer():
+    return json.loads(call("status"))["mixer"]
 
 
 def main():
@@ -82,6 +132,8 @@ def main():
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
         assert not status()["mixer"].get("capture_links"), "Analyzer reported as an external capture"
+        capture("output-controls", win, 820, 690, (735, 615, 1))
+        check_loudness(directory, win, scale)
         capture("settings", win, 820, 690, (793, 23, 1))
         if (directory / "mixer.png").read_bytes() == (directory / "settings.png").read_bytes():
             raise AssertionError("The settings click did not open a dialog")

@@ -4,6 +4,7 @@ mod drawing;
 mod dynamics;
 mod history;
 mod levels;
+mod loudness;
 mod monitor;
 pub(super) use monitor::OutputVu;
 mod toolbar;
@@ -40,6 +41,7 @@ use viewport::Viewport;
 #[derive(Default)]
 pub(super) struct Editor {
     sessions: HashMap<String, Session>,
+    loudness: Option<loudness::Session>,
     audition: Option<audition::Listen>,
     ranges: HashMap<String, Viewport>,
     expanded: bool,

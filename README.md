@@ -136,6 +136,8 @@ tributaryctl dynamic "$OUTPUT" 1 -30 -6 15 160
 tributaryctl limit "$OUTPUT" -1
 ```
 
+In Mixer, open **Output → Measure loudness** under the EQ. The panel shows momentary, short-term and integrated LUFS, the highest channel true peak in dBTP, and measured duration. **Reset** clears the history. Closing the panel, switching outputs or changing the speaker layout ends the measurement. The digital sink monitor reflects PipeWire’s monitor gain policy. Hardware amplifier volume and acoustic sound pressure are outside this measurement.
+
 The optional loudness command reads the selected sink monitor for the requested number of seconds. It reports momentary, short-term and integrated LUFS and per-channel dBTP. Native installs use libebur128 1.2.6 or later (ABI 1). The Flatpak includes the library. Channel support, reset behavior and measurements are in the [metering audit](docs/audits/output-loudness.md).
 
 To match material, capture comparable passages on the reference and source routes. A capture averages 16 measured FFT windows by default. Use `pre` or `post` for an active output processor or `route` for a Routing meter key. Supply the intended processing rate in Hz to the fitter. Both fit commands apply the resulting bands and print the fitted EQ, covered frequency interval and residual errors. Export the previous EQ first to keep a copy.

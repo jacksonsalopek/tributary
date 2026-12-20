@@ -140,7 +140,7 @@ Design references include Apple's [Sound settings](https://support.apple.com/gui
 ## 5. Professional audio
 
 - [ ] Add multi-output groups, speaker layout and channel tests, per-output delay adjustment, clock and drift status, sample rate and buffer controls where supported. Distinguish measured hardware latency from the graph's buffer duration. Use [Audio MIDI Setup](https://support.apple.com/guide/audio-midi-setup/set-aggregate-device-settings-ams094c7edb4/mac) as a workflow reference.
-- [ ] Bring the [CLI loudness measurements](../audits/output-loudness.md) into Mixer with momentary, short-term and integrated LUFS, true peak, reset and an explicit measurement point.
+- [x] Bring the [CLI loudness measurements](../audits/output-loudness.md) into Mixer with momentary, short-term and integrated LUFS, true peak, reset and an explicit measurement point.
 - [ ] Revisit application and stream EQ after resolving the [filter ownership and playback continuity failures](../audits/stream-eq-insertion.md). Preserve filters owned by other clients and keep explicit output pins intact.
 - [ ] Support **Focusrite**, **RME** and **Universal Audio (UA)** interfaces in Mixer and Routing. Let users select individual inputs or stereo pairs and send separate mixes to named outputs where available. Show model-specific controls such as preamp gain, direct monitoring and loopback in device details when Linux exposes them. Clearly distinguish hardware monitoring from listening through Tributary.
 

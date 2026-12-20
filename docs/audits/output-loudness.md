@@ -33,6 +33,12 @@ Run `cargo build -p tributaryctl -p tributaryd`, then `scripts/test-isolated.sh 
 | Capture process stopped for 250 ms and resumed | Segment advanced from 1 to 2 and the command completed after 144,000 contiguous frames in segment 2 |
 | New session at a forced 96 kHz graph rate | First report contained 96,000 frames at 96 kHz |
 
-`cargo test -p tributary-monitor -- --include-ignored` includes the runtime-dependent test. It checks LFE exclusion with independent true peak, surround channel weighting, history reset and startup windows at 44.1, 48, 96 and 192 kHz. A separate test verifies reversed stereo wire order and unsupported layout rejection. The GUI and existing daemon meter APIs continue to expose their original measurements.
+`cargo test -p tributary-monitor -- --include-ignored` includes the runtime-dependent test. It checks LFE exclusion with independent true peak, surround channel weighting, history reset and startup windows at 44.1, 48, 96 and 192 kHz. A separate test verifies reversed stereo wire order and unsupported layout rejection. The existing daemon block measurements remain separate from this sink monitor.
+
+## Mixer comparison
+
+**Output → Measure loudness** starts a worker using the [same meter](../../crates/monitor/src/loudness.rs) as the CLI. Only the latest reading waits for the UI. The panel shows the maximum channel true peak, updates once per second and indicates when a capture gap restarts the measurement. Reset starts a new monitor. Closing the panel or losing the selected output releases it.
+
+The isolated `--visuals` run, when libebur128 is present, plays the 1 kHz stereo fixture and runs both meters together. At four seconds the panel showed −20.0 LUFS for all three windows and −20.0 dBTP. The CLI reported −19.993, −19.993 and −19.953 LUFS, with −20.000 dBTP on both channels. Inspect `live-loudness.png` alongside the printed CLI reference. The elapsed time and live spectrum exclude this frame from exact image comparisons.
 
 The completed GNOME 51 Flatpak also opened the bundled runtime library and captured 48,000 frames in a one-second stereo silence test. The private PipeWire socket was mounted at the standard in-sandbox runtime path.

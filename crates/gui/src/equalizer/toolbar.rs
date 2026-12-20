@@ -327,6 +327,9 @@ impl View {
     }
 
     fn output_gain(&self, output: &PlaybackOutput, eq: &Equalizer, cx: &Context<Self>) -> Div {
+        if let Some(panel) = self.loudness_panel() {
+            return panel;
+        }
         let key = output.key.clone();
         let expected = eq.clone();
         let preamp = controls::action("eq-preamp", cx, move |v, window, cx| {
@@ -407,6 +410,7 @@ impl View {
                 .pb_2(),
             )
             .child(self.output_limiter(&output.key, ceiling, cx))
+            .child(self.loudness_button(&output.key, cx))
             .when(output.eq_sample_rate.is_some(), |c| {
                 c.child(self.pane.mix().level_details.clone())
             })
