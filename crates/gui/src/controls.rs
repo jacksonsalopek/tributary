@@ -37,6 +37,13 @@ pub mod icons {
     pub const DUPLICATE: &str = "duplicate.svg";
     pub const ANALYZER: &str = "analyzer.svg";
     pub const PHASE: &str = "phase.svg";
+    pub const LATENCY_NONE: &str = "latency-none.svg";
+    pub const LATENCY_LOW: &str = "latency-low.svg";
+    pub const LATENCY_MEDIUM: &str = "latency-medium.svg";
+    pub const LATENCY_HIGH: &str = "latency-high.svg";
+    pub const ZOOM_IN: &str = "zoom-in.svg";
+    pub const ZOOM_OUT: &str = "zoom-out.svg";
+    pub const RESET: &str = "reset.svg";
     pub const HELP: &str = "help.svg";
     pub const APP: &str = "app.svg";
     pub const INPUT_MUTED: &str = "input-muted.svg";

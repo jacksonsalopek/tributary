@@ -42,8 +42,8 @@ impl View {
 
     pub(super) fn loudness_button(&self, output: &str, cx: &Context<Self>) -> Div {
         let output = output.to_owned();
-        row().pt_1().child(
-            controls::button("loudness", "Measure loudness", cx, move |view, _, cx| {
+        row().child(
+            super::menu::detail("loudness", "Measure loudness", cx, move |view, _, cx| {
                 let Some(ep) = view
                     .state
                     .status
@@ -62,8 +62,7 @@ impl View {
                     panel,
                 });
             })
-            .flex_1()
-            .text_center(),
+            .flex_1(),
         )
     }
 }

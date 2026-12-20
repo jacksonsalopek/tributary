@@ -307,7 +307,8 @@ def main():
 
         level("A, 3 dB bell", .1 * 10**(3/20))
         assert initial["design"] == "classic"
-        for design, y in [("matched", 423), ("natural", 486), ("linear", 517), ("linear_high", 548)]:
+        # The five processing rows sit directly above the footer, 31 px apart.
+        for design, y in [("matched", 451), ("natural", 513), ("linear", 544), ("linear_high", 575)]:
             run("xdotool", "mousemove", "--window", win, 250, 615, "click", 1,
                 "sleep", .25, "mousemove", "--window", win, 309, y, "click", 1)
             until(f"{design} changed the bands", lambda: current() == dict(initial, design=design))

@@ -1,5 +1,5 @@
-use crate::theme::metrics::CONTROL;
-use crate::ui::{Edge, bar};
+use crate::theme::metrics::{CONTROL, GLYPH};
+use crate::ui::{Edge, bar, separator};
 use crate::volume::Volume;
 pub(crate) mod balance;
 use balance::BalanceControl;
@@ -10,12 +10,13 @@ pub(super) use split::MixerSplit;
 pub(super) mod menu;
 pub(super) mod running;
 use super::{
-    View, Workspace, button, column, controls, glyph, heading, icon_button, icons, palette, row,
+    View, Workspace, column, controls, glyph, heading, icon_button, icons, palette, row,
     service::{Command, Playback},
     subdued, windows,
 };
 use gpui::{Context, Div, Pixels, SharedString, div, prelude::*, px, rgb};
 use menu::{Menu, Menus};
+use tributary_sdk::mixer::MixerState;
 
 mod capture;
 mod channel;
@@ -48,58 +49,43 @@ impl View {
                 );
             },
         );
-        column()
-            .border_t_1()
-            .border_color(rgb(palette().border))
-            .pt_1()
-            .gap_1()
-            .child(
-                row()
-                    .justify_between()
-                    .child("Sample-peak limiter")
-                    .child(toggle),
-            )
+        row()
+            .child(div().flex_1().child("Limiter"))
             .when_some(ceiling, |row, db| {
                 let key = output.to_owned();
-                row.child(button(
+                row.child(menu::value(
                     "limiter-ceiling",
-                    format!("Ceiling {db:.1} dBFS"),
+                    format!("{db:.1} dBFS"),
+                    "Limiter ceiling (−24 to 0 dBFS)",
+                    db.to_string(),
                     cx,
-                    move |view, window, cx| {
-                        let key = key.clone();
-                        view.text_dialog(
-                            "Limiter ceiling (−24 to 0 dBFS)",
-                            &db.to_string(),
-                            move |view, text| {
-                                let Some(value) = text
-                                    .parse::<f32>()
-                                    .ok()
-                                    .filter(|v| (-24.0..=0.0).contains(v))
-                                else {
-                                    view.notice("Enter a ceiling between −24 and 0 dBFS.", None);
-                                    return false;
-                                };
-                                view.try_commit(
-                                    |cfg| {
-                                        let current = cfg
-                                            .output_limiters
-                                            .get_mut(&key)
-                                            .ok_or("The limiter was disabled")?;
-                                        if *current != db {
-                                            return Err("The ceiling changed in another client");
-                                        }
-                                        *current = value;
-                                        Ok(())
-                                    },
-                                    None,
-                                )
+                    move |view, text| {
+                        let Some(value) = text
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| (-24.0..=0.0).contains(v))
+                        else {
+                            view.notice("Enter a ceiling between −24 and 0 dBFS.", None);
+                            return false;
+                        };
+                        view.try_commit(
+                            |cfg| {
+                                let current = cfg
+                                    .output_limiters
+                                    .get_mut(&key)
+                                    .ok_or("The limiter was disabled")?;
+                                if *current != db {
+                                    return Err("The ceiling changed in another client");
+                                }
+                                *current = value;
+                                Ok(())
                             },
-                            window,
-                            cx,
-                        );
+                            None,
+                        )
                     },
                 ))
             })
+            .child(toggle)
     }
 
     pub(super) fn mixer(&mut self, width: Pixels, height: Pixels, cx: &mut Context<Self>) -> Div {
@@ -331,10 +317,102 @@ pub(crate) trait PlaybackControls: Menus {
         })
     }
 
+    fn device_row(
+        &self,
+        mixer: &MixerState,
+        input: bool,
+        key: &str,
+        name: &str,
+        device_icon: &'static str,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div>
+    where
+        Self: Volume,
+    {
+        let state = self.playback_state();
+        let selected = if input {
+            &mixer.selected_input
+        } else {
+            &mixer.selected_output
+        };
+        let active = selected.as_deref() == Some(key);
+        let mute = if input {
+            mixer
+                .inputs
+                .iter()
+                .find(|mic| mic.key == key)
+                .and_then(|mic| mic.muted)
+        } else {
+            None
+        };
+        let mut item = row()
+            .when(mute.is_none() || device_icon != icons::INPUT, |r| {
+                r.child(glyph(device_icon))
+            })
+            .child(div().flex_1().min_w_0().truncate().child(name.to_owned()));
+        if !input
+            && let Some(ep) = state
+                .status
+                .endpoint(tributary_sdk::EndpointKind::Output, key)
+        {
+            let channels = match ep.channels {
+                0 => None,
+                1 => Some("Mono".into()),
+                2 if ep.channel_positions == ["FL", "FR"] => Some("Stereo".into()),
+                n => Some(format!("{n} ch")),
+            };
+            item = item.when_some(channels, |r, label| {
+                r.child(subdued(label).text_xs().flex_shrink_0())
+                    .when(!active, |r| r.child(div().w(GLYPH).flex_shrink_0()))
+            });
+        }
+        let mut device = row()
+            .id(SharedString::from(format!("device-{key}")))
+            .gap_1();
+        if !input || mixer.can_select_input {
+            let target = key.to_owned();
+            device = device.child(
+                menu::choice("select", item, active, cx, move |v| {
+                    v.mixer_command(Command::Select {
+                        key: target.clone(),
+                        input,
+                    });
+                })
+                .flex_1()
+                .min_w_0()
+                .when(self.volume_drag().is_none(), |b| {
+                    b.tooltip(controls::hint(format!("{name} · {key}")))
+                }),
+            );
+        } else {
+            device = device.child(
+                item.px_2()
+                    .flex_1()
+                    .h(CONTROL)
+                    .when(active, |r| r.child(glyph(icons::CHECK))),
+            );
+        }
+        device.when_some(mute, |r, muted| {
+            let action = if muted { "Unmute" } else { "Mute" };
+            r.child(
+                self.mute_button(
+                    Playback::Input(key.to_owned()),
+                    name,
+                    muted,
+                    MuteIcon::Microphone,
+                    cx,
+                )
+                .when(self.volume_drag().is_none(), |b| {
+                    b.tooltip(controls::hint(format!("{action} {name}")))
+                }),
+            )
+        })
+    }
+
     fn device_picker(
         &self,
         input: bool,
-        mixer: &tributary_sdk::mixer::MixerState,
+        mixer: &MixerState,
         endpoints: &[tributary_sdk::Endpoint],
         compact: bool,
         cx: &Context<Self>,
@@ -446,16 +524,12 @@ pub(crate) trait PlaybackControls: Menus {
                     })
             },
             || {
-                let muted_inputs: std::collections::HashSet<_> = mixer
-                    .inputs
-                    .iter()
-                    .filter(|mic| input && mic.muted == Some(true))
-                    .map(|mic| mic.key.as_str())
-                    .collect();
+                let devices = choices.into_iter().map(|(key, name)| {
+                    self.device_row(mixer, input, key, name, selected_icon(key), cx)
+                });
                 column()
                     .gap_0()
-                    .w(px(290.))
-                    .child(menu::title(if muted { "Input muted" } else { title }))
+                    .w(px(if input { 290. } else { 256. }))
                     .when_some(source, |panel, mic| {
                         if mic.muted.is_none() && mic.gain.is_none() {
                             return panel.child(menu::title("Read-only input"));
@@ -465,24 +539,13 @@ pub(crate) trait PlaybackControls: Menus {
                                 .id("native-input")
                                 .px_1()
                                 .when_some(mic.gain, |r, gain| {
-                                    r.child(self.input_slider(mic, name, gain, cx))
+                                    r.child(subdued("Gain").w(CONTROL).text_xs())
+                                        .child(self.input_slider(mic, name, gain, cx))
                                 })
                                 .when(mic.gain.is_none(), |r| {
-                                    r.child(subdued("Fixed level").flex_1())
-                                })
-                                .when_some(mic.muted, |r, muted| {
-                                    r.child(self.mute_button(
-                                        Playback::Input(mic.key.clone()),
-                                        name,
-                                        muted,
-                                        MuteIcon::Microphone,
-                                        cx,
-                                    ))
+                                    r.child(subdued("Fixed level").text_xs())
                                 }),
                         )
-                    })
-                    .when(input && mixer.inputs.len() > 1, |panel| {
-                        panel.child(capture::mute_all(state, mixer, cx))
                     })
                     .when_some(reason, |panel, reason| {
                         panel.child(menu::title(match reason {
@@ -497,55 +560,36 @@ pub(crate) trait PlaybackControls: Menus {
                     .when(input && !mixer.can_select_input, |panel| {
                         panel.child(menu::title("Input selection unavailable"))
                     })
-                    .children(
-                        choices
-                            .into_iter()
-                            .filter(|_| !input || mixer.can_select_input)
-                            .enumerate()
-                            .map(|(index, (key, name))| {
-                                let active = selected == Some(key);
-                                let (icon, description) = if muted_inputs.contains(key.as_str()) {
-                                    (icons::INPUT_MUTED, format!("{name} · Muted · {key}"))
-                                } else {
-                                    (selected_icon(key), format!("{name} · {key}"))
-                                };
-                                let item = row()
-                                    .child(glyph(icon))
-                                    .child(div().min_w_0().truncate().child(name.to_owned()));
-                                let key = key.clone();
-                                menu::choice(("device", index), item, active, cx, move |v| {
-                                    v.mixer_command(Command::Select {
-                                        key: key.clone(),
-                                        input,
-                                    });
-                                })
-                                .tooltip(controls::hint(description))
-                            }),
-                    )
+                    .children(devices)
+                    .when(input && mixer.inputs.len() > 1, |panel| {
+                        panel.child(capture::mute_all(state, mixer, cx))
+                    })
+                    .when(source.is_some() || interface.is_some(), |panel| {
+                        panel.child(separator(gpui::Axis::Horizontal).mx_1().mt_1())
+                    })
                     .when_some(source, |panel, mic| {
                         panel.child(input_test::panel(self, &mic.key, cx))
                     })
                     .when_some(interface, |panel, ep| {
                         let endpoint = ep.clone();
                         let title = if input {
-                            "Route input channels…"
+                            "Route input channels"
                         } else {
-                            "Send a mix to outputs…"
+                            "Send a mix to outputs"
                         };
                         panel.child(
                             row().p_1().child(
-                                controls::button("route-ports", title, cx, move |v, window, cx| {
+                                menu::detail("route-ports", title, cx, move |v, window, cx| {
                                     v.close_menu(window);
                                     let ep = endpoint.clone();
                                     cx.defer(move |cx| windows::route_ports(&ep, cx));
                                 })
-                                .flex_1()
-                                .text_center(),
+                                .flex_1(),
                             ),
                         )
                     })
                     .when(capturing, |panel| {
-                        panel.child(capture::details(state, mixer, &muted_inputs))
+                        panel.child(capture::details(state, mixer))
                     })
             },
         )

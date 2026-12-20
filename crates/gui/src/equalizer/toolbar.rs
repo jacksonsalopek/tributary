@@ -2,8 +2,22 @@ use super::*;
 use crate::controls::{glyph, hint, icon_button};
 use crate::mixer::menu::Menus;
 use crate::theme::metrics::{CONTROL, GLYPH};
+use tributary_sdk::channels::{channel_label, endpoint_labels};
 use tributary_sdk::mixer::EqDesign;
 use tributary_sdk::spectrum::{FFT_SIZES, WindowFunction};
+
+fn analyzer_row(label: &'static str) -> Div {
+    row().child(subdued(label).text_xs().w(px(64.)).flex_shrink_0())
+}
+
+fn latency(design: EqDesign) -> (&'static str, &'static str) {
+    match design {
+        EqDesign::Matched | EqDesign::Classic => (icons::LATENCY_NONE, "No added latency"),
+        EqDesign::Natural => (icons::LATENCY_LOW, "Low latency"),
+        EqDesign::Linear => (icons::LATENCY_MEDIUM, "Medium latency"),
+        EqDesign::LinearHigh => (icons::LATENCY_HIGH, "High latency"),
+    }
+}
 
 impl View {
     pub(super) fn eq_toolbar(
@@ -194,7 +208,6 @@ impl View {
 
     fn analyzer(&self, output: &PlaybackOutput, cx: &Context<Self>) -> Div {
         let key = &output.key;
-        let channels = self.output_channels(key);
         let settings = self
             .pane
             .eq()
@@ -202,7 +215,6 @@ impl View {
             .get(key)
             .map(|s| s.spectrum_settings)
             .unwrap_or_default();
-        let channel = self.spectrum_channel(key);
         let colors = crate::theme::analyzer();
         self.menu(
             "analyzer",
@@ -224,8 +236,8 @@ impl View {
                 })
             },
             || {
-                let traces = row().justify_between().child(heading("Spectrum")).child(
-                    row().gap_1().children(
+                let traces = analyzer_row("Spectrum").child(
+                    row().flex_1().gap_1().children(
                         [
                             ("Pre", colors.pre, settings.traces.pre, true),
                             ("Post", colors.post, settings.traces.post, false),
@@ -243,93 +255,147 @@ impl View {
                                 }
                             })
                             .flex()
-                            .h(px(28.))
+                            .flex_1()
+                            .h(CONTROL)
                             .items_center()
+                            .justify_center()
+                            .text_xs()
                             .gap_1()
-                            .px_2()
                             .rounded_md()
-                            .bg(rgb(palette().control))
-                            .when(active, |b| b.bg(rgb(colors.surface)).text_color(rgb(tint)))
+                            .bg(rgb(palette().background))
+                            .text_color(rgb(palette().muted))
+                            .when(active, |b| {
+                                b.bg(rgb(palette().control)).text_color(rgb(palette().text))
+                            })
                             .hover(|s| s.border_color(rgb(palette().muted)))
-                            .child(div().rounded_full().size(px(6.)).bg(rgb(if active {
-                                tint
-                            } else {
-                                palette().muted
-                            })))
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .size(px(7.))
+                                    .border_1()
+                                    .border_color(rgb(if active { tint } else { palette().muted }))
+                                    .when(active, |d| d.bg(rgb(tint))),
+                            )
                             .child(label)
                         }),
                     ),
                 );
-                let sizes = menu::segments().children(FFT_SIZES.into_iter().map(|size| {
-                    let key = key.clone();
-                    menu::segment(
-                        ("fft-size", size),
-                        size.to_string(),
-                        settings.size == size,
-                        cx,
-                        move |v| {
-                            v.pane.eq_mut().session(&key).spectrum_settings.size = size;
-                        },
-                    )
+                let sizes = menu::segments()
                     .flex_1()
-                }));
-                let windows =
-                    menu::segments().children(WindowFunction::ALL.into_iter().map(|window| {
+                    .children(FFT_SIZES.into_iter().map(|size| {
                         let key = key.clone();
-                        let label = match window {
-                            WindowFunction::Hann => "Hann",
-                            WindowFunction::Blackman => "Blackman",
-                            WindowFunction::Rectangular => "Rectangular",
-                        };
                         menu::segment(
-                            window.name(),
-                            label,
-                            settings.window == window,
+                            ("fft-size", size),
+                            size.to_string(),
+                            settings.size == size,
                             cx,
                             move |v| {
-                                v.pane.eq_mut().session(&key).spectrum_settings.window = window;
+                                v.pane.eq_mut().session(&key).spectrum_settings.size = size;
                             },
                         )
                         .flex_1()
                     }));
+                let windows =
+                    menu::segments()
+                        .flex_1()
+                        .children(WindowFunction::ALL.into_iter().map(|window| {
+                            let key = key.clone();
+                            let label = match window {
+                                WindowFunction::Hann => "Hann",
+                                WindowFunction::Blackman => "Blackman",
+                                WindowFunction::Rectangular => "Rectangular",
+                            };
+                            menu::segment(
+                                window.name(),
+                                label,
+                                settings.window == window,
+                                cx,
+                                move |v| {
+                                    v.pane.eq_mut().session(&key).spectrum_settings.window = window;
+                                },
+                            )
+                            .flex_grow()
+                        }));
                 column()
-                    .w(px(282.))
+                    .w(px(306.))
                     .p_2()
                     .gap_2()
                     .child(traces)
-                    .when(output.eq_sample_rate.is_none(), |c| {
-                        c.child(subdued("Pre and Post share the native output monitor.").text_xs())
+                    .when_some(self.analyzer_channels(output, cx), |c, channels| {
+                        c.child(channels)
                     })
-                    .child(subdued("FFT size").text_xs())
-                    .child(sizes)
-                    .child(subdued("Window").text_xs())
-                    .child(windows)
-                    .when(channels > 1, |c| {
-                        c.child(subdued("Channel").text_xs()).child(
-                            menu::segments()
-                                .flex_wrap()
-                                .children((0..channels).map(|n| {
-                                    let key = key.clone();
-                                    let label = match (output.stereo_eq, n) {
-                                        (true, 0) => "1 · Left".into(),
-                                        (true, 1) => "2 · Right".into(),
-                                        _ => (n + 1).to_string(),
-                                    };
-                                    menu::segment(
-                                        ("spectrum-channel", n as usize),
-                                        label,
-                                        n == channel,
-                                        cx,
-                                        move |v| {
-                                            v.pane.eq_mut().session(&key).spectrum_channel = n;
-                                        },
-                                    )
-                                    .when(channels <= 4, |b| b.flex_1())
-                                })),
-                        )
-                    })
+                    .child(analyzer_row("FFT size").child(sizes))
+                    .child(analyzer_row("Window").child(windows))
             },
         )
+    }
+
+    fn analyzer_channels(&self, output: &PlaybackOutput, cx: &Context<Self>) -> Option<Div> {
+        let key = &output.key;
+        let channels = self.output_channels(key);
+        if channels <= 1 {
+            return None;
+        }
+        let active = self.spectrum_channel(key);
+        let endpoint = self
+            .state
+            .status
+            .endpoint(tributary_sdk::EndpointKind::Output, key);
+        let names = endpoint_labels(endpoint, channels as usize);
+        let stereo = output.stereo_eq && channels == 2;
+        // Show short speaker positions directly. Keep numbered ports for large
+        // interfaces, duplicate labels and names that would crowd the buttons.
+        let named = stereo
+            || (channels <= 8
+                && names
+                    .iter()
+                    .enumerate()
+                    .all(|(i, name)| name.len() <= 4 && !names[..i].contains(name)));
+        let columns = if named && channels > 4 {
+            channels.div_ceil(2)
+        } else {
+            channels.min(8)
+        };
+        let selector =
+            menu::segments()
+                .grid()
+                .grid_cols(columns as u16)
+                .children((0..channels).map(|n| {
+                    let key = key.clone();
+                    let label = match (stereo, n) {
+                        (true, 0) => "Left".to_owned(),
+                        (true, 1) => "Right".to_owned(),
+                        _ if named => names[n as usize].clone(),
+                        _ => (n + 1).to_string(),
+                    };
+                    menu::segment(
+                        ("spectrum-channel", n as usize),
+                        label,
+                        n == active,
+                        cx,
+                        move |v| {
+                            v.pane.eq_mut().session(&key).spectrum_channel = n;
+                        },
+                    )
+                    .when(!stereo, |b| {
+                        b.tooltip(hint(channel_label(n as usize, &names[n as usize])))
+                    })
+                }));
+        Some(if named {
+            analyzer_row("Channel").child(selector.flex_1())
+        } else {
+            let name = channel_label(active as usize, &names[active as usize]);
+            column()
+                .gap_1()
+                .child(
+                    row()
+                        .justify_between()
+                        .text_xs()
+                        .child(subdued("Channel"))
+                        .child(div().min_w_0().truncate().child(name)),
+                )
+                .child(selector)
+        })
     }
 
     fn output_gain(&self, output: &PlaybackOutput, eq: &Equalizer, cx: &Context<Self>) -> Div {
@@ -338,31 +404,22 @@ impl View {
         }
         let key = output.key.clone();
         let expected = eq.clone();
-        let preamp = controls::action("eq-preamp", cx, move |v, window, cx| {
-            let before = expected.clone();
-            let key = key.clone();
-            v.text_dialog(
-                "Output preamp (−24 to +24 dB)",
-                &expected.preamp_db.to_string(),
-                move |v, text| {
-                    let Some(db) = text.parse::<f64>().ok().filter(|v| PREAMP.contains(v)) else {
-                        v.notice("Enter a preamp gain between −24 and +24 dB.", None);
-                        return false;
-                    };
-                    let mut next = before.clone();
-                    next.preamp_db = db;
-                    v.write_eq(&key, &before, next)
-                },
-                window,
-                cx,
-            );
-        })
-        .rounded_md()
-        .bg(rgb(palette().control))
-        .px_2()
-        .py_1()
-        .hover(|s| s.bg(rgb(palette().hover)))
-        .child(format!("{:+.1} dB", eq.preamp_db));
+        let preamp = menu::value(
+            "eq-preamp",
+            format!("{:+.1} dB", eq.preamp_db),
+            "Output preamp (−24 to +24 dB)",
+            eq.preamp_db.to_string(),
+            cx,
+            move |v, text| {
+                let Some(db) = text.parse::<f64>().ok().filter(|v| PREAMP.contains(v)) else {
+                    v.notice("Enter a preamp gain between −24 and +24 dB.", None);
+                    return false;
+                };
+                let mut next = expected.clone();
+                next.preamp_db = db;
+                v.write_eq(&key, &expected, next)
+            },
+        );
         let key = output.key.clone();
         let before = eq.clone();
         let staging = self.pane.eq().gain_staging(
@@ -392,7 +449,6 @@ impl View {
             .w(px(274.))
             .p_2()
             .gap_1()
-            .child(heading("Output gain").pb_1())
             .child(row().justify_between().child("Preamp").child(preamp))
             .child(
                 row()
@@ -403,19 +459,23 @@ impl View {
                     .child(compensation),
             )
             .child(
-                subdued(format!(
-                    "Static headroom {:+.1} dB{}",
-                    staging.headroom_db,
-                    if output.eq_sample_rate.is_some() {
-                        ""
+                row()
+                    .justify_between()
+                    .text_xs()
+                    .pb_1()
+                    .child(subdued(if output.eq_sample_rate.is_some() {
+                        "Headroom"
                     } else {
-                        " · 48 kHz preview"
-                    }
-                ))
-                .text_xs()
-                .pb_2(),
+                        "Headroom · preview"
+                    }))
+                    .child(subdued(if staging.headroom_db.abs() < 0.05 {
+                        "0.0 dB".to_owned()
+                    } else {
+                        format!("{:+.1} dB", staging.headroom_db)
+                    })),
             )
             .child(self.output_limiter(&output.key, ceiling, cx))
+            .child(crate::ui::separator(gpui::Axis::Horizontal))
             .child(self.loudness_button(&output.key, cx))
             .when(output.eq_sample_rate.is_some(), |c| {
                 c.child(self.pane.mix().level_details.clone())
@@ -423,88 +483,44 @@ impl View {
     }
 
     fn processing(&self, output: &PlaybackOutput, eq: &Equalizer, cx: &Context<Self>) -> Div {
-        let rate = output.eq_sample_rate.unwrap_or(48_000);
         let hints = self.show_workspace_hints();
-        let delay = |design: EqDesign| {
-            let frames = design.latency_frames();
-            if frames == 0 {
-                "0 ms".to_owned()
-            } else {
-                format!("{:.1} ms", frames as f64 * 1000. / f64::from(rate))
-            }
-        };
         self.menu(
             "eq-processing",
             Menu::Processing,
             cx,
             |b| {
                 b.px_1().child(glyph(icons::PHASE)).when(hints, |b| {
-                    b.tooltip(hint(format!(
-                        "EQ processing · {} · {}",
-                        eq.design.label(),
-                        delay(eq.design)
-                    )))
+                    b.tooltip(hint(format!("EQ processing · {}", eq.design.label())))
                 })
             },
             || {
                 let choices = [
-                    (
-                        EqDesign::Matched,
-                        "Matched",
-                        "Match treble curves across sample rates",
-                    ),
-                    (EqDesign::Classic, "Classic", "Use the original filters"),
-                    (
-                        EqDesign::Natural,
-                        "Natural Phase",
-                        "Follow analog phase with 4× oversampling",
-                    ),
-                    (
-                        EqDesign::Linear,
-                        "Linear Phase",
-                        "Apply equal delay across frequencies",
-                    ),
-                    (
-                        EqDesign::LinearHigh,
-                        "Linear Phase · High",
-                        "Use a longer filter for finer bass detail",
-                    ),
+                    EqDesign::Matched,
+                    EqDesign::Classic,
+                    EqDesign::Natural,
+                    EqDesign::Linear,
+                    EqDesign::LinearHigh,
                 ];
                 column()
                     .gap_0()
-                    .w(px(248.))
+                    .w(px(232.))
                     .child(menu::title("EQ processing"))
-                    .children(choices.into_iter().map(|(design, label, description)| {
+                    .children(choices.into_iter().map(|design| {
                         let key = output.key.clone();
                         let expected = eq.clone();
-                        let content = row().justify_between().child(label).child(
-                            row()
-                                .child(subdued(delay(design)).text_xs())
-                                .when(eq.design != design, |r| {
-                                    r.child(div().w(GLYPH).flex_shrink_0())
-                                }),
-                        );
-                        menu::choice(label, content, eq.design == design, cx, move |v| {
+                        let selected = eq.design == design;
+                        let (icon, description) = latency(design);
+                        let content = row()
+                            .child(div().flex_1().child(design.label()))
+                            .child(glyph(icon))
+                            .when(!selected, |r| r.child(div().w(GLYPH).flex_shrink_0()));
+                        menu::choice(design.label(), content, selected, cx, move |v| {
                             let mut next = expected.clone();
                             next.design = design;
                             v.write_eq(&key, &expected, next);
                         })
-                        .when(hints, |b| b.tooltip(hint(description)))
+                        .tooltip(hint(description))
                     }))
-                    .child(
-                        subdued(format!(
-                            "Added delay at {:.1} kHz{}",
-                            rate as f64 / 1000.,
-                            if output.eq_sample_rate.is_none() {
-                                " · preview"
-                            } else {
-                                ""
-                            }
-                        ))
-                        .text_xs()
-                        .px_2()
-                        .py_1(),
-                    )
                     .when(
                         eq.bands
                             .iter()

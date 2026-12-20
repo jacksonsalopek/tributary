@@ -63,7 +63,7 @@ pub(super) fn panel<V: PlaybackControls>(view: &V, input: &str, cx: &Context<V>)
     }
     let key = input.to_owned();
     panel = panel.child(
-        controls::button("test-input", "Test microphone…", cx, move |v, w, cx| {
+        super::menu::detail("test-input", "Test microphone", cx, move |v, w, cx| {
             let state = v.playback_state();
             let Some(mixer) = &state.status.mixer else {
                 return;
@@ -106,7 +106,6 @@ pub(super) fn panel<V: PlaybackControls>(view: &V, input: &str, cx: &Context<V>)
                 });
             }
         })
-        .text_center()
         .tooltip(controls::hint(
             "Start a live level meter and optional local recording",
         )),

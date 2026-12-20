@@ -53,9 +53,18 @@ pub(super) fn mute_all<V: PlaybackControls>(
                 .justify_between()
                 .child(subdued(format!("{muted} of {count} muted")).text_xs())
                 .child(
-                    controls::button("mute-all-inputs", "Mute all inputs", cx, |v, _, _| {
+                    controls::action("mute-all-inputs", cx, |v, _, _| {
                         v.mixer_command(Command::MuteAllInputs);
                     })
+                    .flex()
+                    .items_center()
+                    .h(crate::theme::metrics::CONTROL)
+                    .gap_2()
+                    .px_2()
+                    .rounded_md()
+                    .hover(|s| s.bg(rgb(palette().hover)))
+                    .child(glyph(icons::INPUT_MUTED))
+                    .child("Mute all inputs")
                     .tooltip(controls::hint(
                         "Mute every connected physical input, including hidden devices",
                     )),
@@ -77,11 +86,7 @@ pub(super) fn mute_all<V: PlaybackControls>(
         )
 }
 
-pub(super) fn details(
-    state: &State,
-    mixer: &MixerState,
-    muted: &std::collections::HashSet<&str>,
-) -> Div {
+pub(super) fn details(state: &State, mixer: &MixerState) -> Div {
     crate::column()
         .gap_0()
         .child(menu::title("Active capture"))
@@ -118,13 +123,19 @@ pub(super) fn details(
                         )
                         .child(subdued(format!("{label} · {name}")).text_xs().truncate()),
                 )
-                .when(muted.contains(link.source.as_str()), |r| {
-                    r.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette().meter_clip))
-                            .child("Muted"),
-                    )
-                })
+                .when(
+                    mixer
+                        .inputs
+                        .iter()
+                        .any(|mic| mic.key == link.source && mic.muted == Some(true)),
+                    |r| {
+                        r.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette().meter_clip))
+                                .child("Muted"),
+                        )
+                    },
+                )
         }))
 }

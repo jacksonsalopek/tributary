@@ -328,6 +328,48 @@ pub(crate) fn title(label: &'static str) -> Div {
     subdued(label).text_xs().px_2().pt_1().pb_1()
 }
 
+// The menu may abbreviate a value (20 kHz), while the editor takes its native units (20000).
+pub(crate) fn value(
+    id: &'static str,
+    label: String,
+    title: &'static str,
+    value: String,
+    cx: &Context<View>,
+    apply: impl Fn(&mut View, String) -> bool + Clone + 'static,
+) -> Stateful<Div> {
+    controls::action(id, cx, move |v, w, cx| {
+        v.text_dialog(title, &value, apply.clone(), w, cx);
+    })
+    .tooltip(controls::hint(title))
+    .flex()
+    .items_center()
+    .justify_center()
+    .h(CONTROL)
+    .px_2()
+    .rounded_md()
+    .bg(rgb(palette().control))
+    .hover(|s| s.bg(rgb(palette().hover)))
+    .child(label)
+}
+
+pub(crate) fn detail<V: Menus>(
+    id: &'static str,
+    label: &'static str,
+    cx: &Context<V>,
+    open: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    controls::action(id, cx, open)
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(CONTROL)
+        .px_2()
+        .rounded_md()
+        .hover(|s| s.bg(rgb(palette().hover)))
+        .child(label)
+        .child(glyph(icons::CHEVRON_RIGHT))
+}
+
 pub(crate) fn choice<V: Menus>(
     id: impl Into<gpui::ElementId>,
     label: impl IntoElement,
