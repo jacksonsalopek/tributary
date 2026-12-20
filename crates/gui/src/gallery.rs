@@ -39,6 +39,8 @@ fn sample() -> State {
             balance: Some(0.),
             channels: 2,
             outputs: vec![],
+            virtual_links: Vec::new(),
+            capture_muted: false,
             can_route: false,
             output_override: None,
         }],

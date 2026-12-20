@@ -33,6 +33,7 @@ pub(crate) struct Popup {
     position: Option<Point<Pixels>>,
     rendered: Cell<bool>,
     max_height: Pixels,
+    pub(super) inspecting: bool,
 }
 
 impl View {
@@ -127,6 +128,7 @@ pub(crate) trait Menus: Sized + 'static {
             trigger: window.focused(cx),
             focus: focus.clone(),
             rendered: Cell::new(true),
+            inspecting: false,
             max_height: (window.viewport_size().height - px(24.)).min(px(342.)),
         });
         window.focus(&focus);

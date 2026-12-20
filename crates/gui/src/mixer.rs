@@ -18,6 +18,7 @@ use gpui::{Context, Div, Pixels, SharedString, div, prelude::*, px, rgb};
 use menu::{Menu, Menus};
 
 mod channel;
+mod diagnosis;
 pub(crate) use channel::ChannelMenu;
 
 impl View {

@@ -554,12 +554,11 @@ impl Graph {
             });
             app.gain = app.gain.max(gain);
             let media = prop(p, "media.name");
+            let path = destinations.remove(id).unwrap_or_default();
             app.streams.push(mixer::PlaybackStream {
-                outputs: destinations
-                    .remove(id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect(),
+                outputs: path.outputs.into_iter().collect(),
+                virtual_links: path.virtual_links.into_iter().collect(),
+                capture_muted: path.capture_muted,
                 can_route: metadata.can_route(*id, stream),
                 output_override: metadata.manual_output(*id, self),
                 key: stream.key.clone(),

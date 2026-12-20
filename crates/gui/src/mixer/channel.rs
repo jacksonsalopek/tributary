@@ -12,6 +12,9 @@ pub(crate) enum Destination<'a> {
 }
 
 pub(crate) trait ChannelMenu: BalanceControl {
+    fn inspecting(&self) -> bool {
+        self.popup().is_some_and(|p| p.inspecting)
+    }
     fn save_playback(&mut self, edit: impl FnOnce(&mut Config));
     fn expand_app(&mut self, key: &str, expanded: bool);
 
@@ -104,6 +107,9 @@ pub(crate) trait ChannelMenu: BalanceControl {
         mixer: &MixerState,
         cx: &Context<Self>,
     ) -> Div {
+        if self.inspecting() {
+            return diagnosis::panel(self.playback_state(), mixer, &app.key, &app.streams, cx);
+        }
         let count = app.streams.len();
         let key = app.key.clone();
         let mut balances = app.streams.iter().filter_map(|s| s.balance);
@@ -139,6 +145,7 @@ pub(crate) trait ChannelMenu: BalanceControl {
                     )),
                 )
             })
+            .when(count > 0, |c| c.child(diagnosis::toggle(cx, false)))
             .when(persistent_app_key(&app.key), |c| {
                 c.child(self.destination_choices(
                     Destination::Application(&app.key),
@@ -150,6 +157,20 @@ pub(crate) trait ChannelMenu: BalanceControl {
     }
 
     fn stream_settings(&self, s: &PlaybackStream, mixer: &MixerState, cx: &Context<Self>) -> Div {
+        if self.inspecting() {
+            let key = mixer
+                .applications
+                .iter()
+                .find(|a| a.streams.iter().any(|x| x.key == s.key))
+                .map_or("", |a| &a.key);
+            return diagnosis::panel(
+                self.playback_state(),
+                mixer,
+                key,
+                std::slice::from_ref(s),
+                cx,
+            );
+        }
         let destinations = s
             .outputs
             .iter()
@@ -179,6 +200,7 @@ pub(crate) trait ChannelMenu: BalanceControl {
                     )),
                 )
             })
+            .child(diagnosis::toggle(cx, false))
             .when(s.can_route, |c| {
                 c.child(self.destination_choices(
                     Destination::Stream(&s.key),

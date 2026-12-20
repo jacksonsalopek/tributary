@@ -175,8 +175,12 @@ def main():
         click_quick(379, 156)
         until("Quick Mixer did not mute Player", muted)
         assert not status()["mixer"]["outputs"][0]["muted"]
-        click_quick(379, 156)
-        until("Quick Mixer did not unmute Player", lambda: muted() is False)
+        click_quick(418, 156)
+        time.sleep(.25)
+        capture("quick-diagnosis", quick, 460, 248, (223, 135, 1))
+        click_quick(241, 225)
+        until("Diagnostics did not unmute Player", lambda: muted() is False)
+        editor["key"]("Escape")
         click_quick(420, 78)
         until("Quick Mixer did not mute Studio", lambda: status()["mixer"]["outputs"][0]["muted"])
         assert not muted()
@@ -189,12 +193,12 @@ def main():
             click_quick(213, y)
             time.sleep(.2)
 
-        choose(74)
+        choose(44)
         until("Pin did not persist", lambda: player in json.loads(call("export")).get("pinned_applications", []))
         choose(228)
         until("App destination did not persist", lambda:
               json.loads(call("export")).get("application_outputs", {}).get(player) == output)
-        choose(105)
+        choose(75)
         until("Panel did not expand for the stream", lambda:
               f"HEIGHT={286*scale}" in run("xdotool", "getwindowgeometry", "--shell", quick))
         capture("quick-stream", quick, 460, 286)

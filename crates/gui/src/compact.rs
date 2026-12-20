@@ -2,7 +2,7 @@
 use crate::{
     TextInput, Workspace, column, controls, glyph, heading, icons,
     mixer::{
-        BalanceDrag, MuteIcon, PlaybackControls,
+        BalanceDrag, ChannelMenu, MuteIcon, PlaybackControls,
         balance::{self, BalanceControl},
         menu::{Menu, Menus, Popup},
     },
@@ -71,6 +71,7 @@ impl Compact {
 
     fn receive(&mut self, state: State, error: Option<&str>, cx: &mut Context<Self>) {
         let changed = self.state.status.mixer != state.status.mixer
+            || (self.inspecting() && self.state.status.live_routes != state.status.live_routes)
             || self.state.status.endpoints != state.status.endpoints
             || self.state.status.connected != state.status.connected
             || self.state.status.error != state.status.error

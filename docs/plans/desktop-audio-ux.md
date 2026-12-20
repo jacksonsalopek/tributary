@@ -95,7 +95,7 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 ### Recovery and diagnostics
 
 - [x] Translate known failures into plain language and an appropriate action. For example, offer **Choose output** when a device disconnects. Say **Reconnecting** only while the service is retrying. Put the underlying D-Bus error in expandable diagnostics.
-- [ ] Add **Why can't I hear anything?** Trace the selected app through its actual destination, overrides, mute and gain, virtual connections, output and hardware availability. Highlight the first confirmed problem and offer a reversible fix.
+- [x] Add **Why can't I hear anything?** Trace the selected app through its actual destination, overrides, mute and gain, virtual connections, output and hardware availability. Highlight the first confirmed problem and offer a reversible fix.
 
 **Acceptance** — compare 0%, 25%, 50%, 75% and 100% against `wpctl` on a stereo test sink. Change volume externally while both windows and the popover are open. All views must converge without a jump in playback. Repeat with many streams starting and stopping and verify that a drag never changes another app.
 

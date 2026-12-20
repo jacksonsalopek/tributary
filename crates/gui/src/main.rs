@@ -33,6 +33,7 @@ use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px, rgb};
 use input::TextInput;
 use layout::Patchbay;
 use meter_layer::WindowRoot;
+use mixer::ChannelMenu;
 use mixer::balance::BalanceControl;
 use mixer::menu::Menus;
 use std::{
@@ -166,7 +167,10 @@ impl View {
                 || old.endpoints != new.endpoints
                 || match self.pane.kind() {
                     Workspace::Routing => old.live_routes != new.live_routes,
-                    Workspace::Mixer => old.mixer != new.mixer,
+                    Workspace::Mixer => {
+                        old.mixer != new.mixer
+                            || (self.inspecting() && old.live_routes != new.live_routes)
+                    }
                 });
         let applying = self.state.applying() != state.applying();
         if changed {

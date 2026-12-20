@@ -103,6 +103,13 @@ pub struct PlaybackStream {
     /// Outputs actually linked to this stream (including an output behind a Tributary EQ).
     #[serde(default)]
     pub outputs: Vec<String>,
+    /// Observed links to a virtual device sink (device ID) or an application
+    /// capture route (device ID/source ID). A link alone does not imply recording.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub virtual_links: Vec<String>,
+    /// This stream is linked to the silent sink used by capture mute.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture_muted: bool,
     #[serde(default)]
     pub can_route: bool,
     /// Active manual destination set through this service.
@@ -176,6 +183,19 @@ mod tests {
         for gain in [0.00001, 0.314159, 1.01, MAX_PLAYBACK_GAIN] {
             assert!((desktop_gain(desktop_percent(gain)) - gain).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn virtual_links_are_optional_and_round_trip_separately_from_physical_outputs() {
+        let mut stream: PlaybackStream =
+            serde_json::from_str(r#"{"key":"s","name":"S","gain":1,"channels":2}"#).unwrap();
+        assert!(stream.virtual_links.is_empty() && !stream.capture_muted);
+        stream.virtual_links = vec!["mix/route".into()];
+        stream.capture_muted = true;
+        let restored: PlaybackStream =
+            serde_json::from_value(serde_json::to_value(&stream).unwrap()).unwrap();
+        assert_eq!(stream, restored);
+        assert!(restored.outputs.is_empty());
     }
 
     #[test]

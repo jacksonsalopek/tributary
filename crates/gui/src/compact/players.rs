@@ -1,7 +1,7 @@
 //! Quick Mixer owns ordering and scroll. The full and compact workspaces
 //! share channel menus, overrides and configuration writes.
 use super::*;
-use crate::mixer::{ChannelMenu, menu};
+use crate::mixer::menu;
 use std::collections::HashMap;
 use tributary_sdk::{
     mixer::{MixerState, PlaybackApp, PlaybackStream, persistent_app_key},
@@ -187,7 +187,7 @@ impl Compact {
         column()
             .w(px(252.))
             .gap_0()
-            .when(persistent_app_key(&key), |c| {
+            .when(!self.inspecting() && persistent_app_key(&key), |c| {
                 c.child(menu::choice(
                     "pin",
                     if pinned {

@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(in crate::engine) const CLAIM_KEY: &str = "tributary.playback.route";
+#[derive(Default)]
+pub(super) struct Destinations {
+    pub outputs: BTreeSet<String>,
+    pub virtual_links: BTreeSet<String>,
+    pub capture_muted: bool,
+}
+
 type NativeTarget = (String, String);
 
 // Keep the value we replaced on the node's metadata so a daemon restart can
@@ -239,7 +246,7 @@ impl Metadata {
 }
 
 impl Graph {
-    pub(super) fn stream_outputs(&self) -> HashMap<u32, BTreeSet<String>> {
+    pub(super) fn stream_outputs(&self) -> HashMap<u32, Destinations> {
         let mut destinations = HashMap::new();
         let mut sinks = HashMap::new();
         for (id, props) in &self.nodes {
@@ -251,14 +258,27 @@ impl Graph {
                 }
             }
         }
+        let silent = self.node(SILENT_SINK);
         for (source, sink) in self.linked_nodes() {
-            if self.streams.contains_key(&source)
-                && let Some(name) = sinks.get(&sink)
+            if !self.streams.contains_key(&source) {
+                continue;
+            }
+            let path = destinations
+                .entry(source)
+                .or_insert_with(Destinations::default);
+            if let Some(name) = sinks.get(&sink) {
+                path.outputs.insert((*name).into());
+            } else if Some(sink) == silent {
+                path.capture_muted = true;
+            } else if let Some(props) = self.nodes.get(&sink)
+                && let Some(name) = prop(props, "node.name").strip_prefix("tributary.")
             {
-                destinations
-                    .entry(source)
-                    .or_insert_with(BTreeSet::new)
-                    .insert((*name).into());
+                if let Some(id) = name.strip_suffix(".sink") {
+                    path.virtual_links.insert(id.into());
+                } else if let Some((device, route)) = name.split_once(".route.") {
+                    path.virtual_links
+                        .insert(tributary_sdk::metering::route_key(device, route));
+                }
             }
         }
         destinations

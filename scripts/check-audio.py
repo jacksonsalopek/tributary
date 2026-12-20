@@ -686,6 +686,12 @@ def check_capture_mute(stereo):
                     expect_signal(f"{mode} direct playback enabled", target, 0.25)
                     call("control", stereo, route, "capture-mute", "true")
                     expect_signal(f"{mode} direct playback with no recorder or monitor", target, 0.)
+                    def captured_path(_):
+                        apps = json.loads(call("status"))["mixer"]["applications"]
+                        return any(stream.get("capture_muted") and
+                                   f"{stereo}/{route}" in stream.get("virtual_links", [])
+                                   for app in apps for stream in app["streams"])
+                    await_graph(f"{mode} silent sink and capture route missing from playback status", captured_path)
                     with running([*record, virtual, *PCM, "-"], stdout=subprocess.DEVNULL):
                         expect_signal(f"{mode} playback during capture", target, 0.)
                         expect_signal(f"{mode} captured signal", virtual, 0.25, monitor=False)
