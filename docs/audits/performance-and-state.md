@@ -54,9 +54,13 @@ The release daemon was retested with the shared Quick Mixer model, device priori
 
 The 128-route mix retained the expected peaks at unity and half gain. The steady recording contained 42,528 frames with zero counter discontinuities during 48 edits. The subscriber received 127 VU frames at a requested 120 Hz. A separate notification exposed the updated mixer gain in 1.73 ms. All 32 independent players entered and left both inventories. The editor changed only the last of 128 sources, then reversed the edit in the narrow view.
 
+The same workload at `1072a4b`, including System Sounds support and WirePlumber session settings, produced a 1.28 ms p95 mixer reply and 90.6 ms convergence at 128 sources. The recording again had zero counter discontinuities across 42,528 frames and 48 edits. A separate stereo pass-through check measured zero added samples against the 256-frame budget. These are individual runs on a private server. Hardware round-trip latency still needs a physical loopback measurement.
+
 **Capture mute recovery** — Rebuilding a virtual device could leave two playback streams on the physical speakers even though their metadata named the silent sink. PipeWire reported a port configuration change on an already running adapter. With a session manager present, Tributary now waits for it to configure the virtual endpoints and owns the manually wired ports of its internal DSP and meter nodes. The isolated rebuild check passed four consecutive 50-cycle runs. Each run checked both stream paths at every transition and sampled the speaker ports before and after the cycles. This verifies the settled paths. It does not guarantee silence at every sample during a transition.
 
 **Interface scope** — The device test recorded separate left and right signals on pairs 1–2 and 3–4 of a simulated four-channel sink. The assignments survived removal and recreation. The test cannot establish USB or Thunderbolt reconnect behavior, hardware monitoring, inter-device clock drift or support for any particular Focusrite, RME or Universal Audio model.
+
+**Desktop behavior** — The headless Mutter 51.2 check returned focus and keyboard input to a separate GTK text field after Quick Mixer closed, with Mixer both open and closed. WirePlumber pause-on-unplug changes reached the live mixer from the CLI and from `wpctl`. With the policy enabled through Tributary, removing the test output sent an MPRIS pause request. Ordinary capture handoffs kept the player running. This test cannot guarantee that an arbitrary app will stop playing before the desktop selects a fallback.
 
 ## Reproduction
 
@@ -71,6 +75,8 @@ scripts/test-isolated.sh --devices
 scripts/test-isolated.sh --capture-rebuild
 scripts/test-isolated.sh --eq-rates
 scripts/test-isolated.sh --loudness
+# Optional Wayland focus check with Mutter and GTK 4
+scripts/test-isolated.sh --focus
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET TRIBUTARY_TEST_EDITOR=1 \
   xvfb-run -a -s '-screen 0 1440x1000x24' scripts/test-isolated.sh --density
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET TRIBUTARY_TEST_EDITOR=1 \
