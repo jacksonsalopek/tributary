@@ -4,7 +4,10 @@ import json
 from contextlib import contextmanager
 import math
 import os
+import queue
 import selectors
+import signal
+import statistics
 import struct
 import subprocess
 import sys
@@ -147,6 +150,471 @@ def running(command, **kwargs):
             process.wait(timeout=5)
 
 
+def mixer_tone():
+    # Sample many phases of the treble tone so its measured peak survives resampling.
+    return b"".join(struct.pack("<ff", .2 * math.sin(i * math.tau * 80 / 48000),
+                                .2 * math.sin(i * math.tau * 11513 / 48000)) for i in range(48000))
+
+
+def check_restored_mixer():
+    output = "test-mixer-phones"
+    saved = json.loads(call("export"))["output_equalizers"]
+    assert saved[output]["bands"][0]["q"] == 4
+    assert not saved["test-mixer-speakers"]["enabled"]
+    await_graph("Saved output EQ did not reconnect", lambda objects: any(
+        properties(o).get("node.name") == f"tributary.eq.{output}.input" for o in objects))
+    with tempfile.TemporaryFile() as audio:
+        audio.write(mixer_tone() * 8)
+        audio.seek(0)
+        with running(["pw-cat", "--playback", "--target", output, *PCM, "--properties",
+                      '{ application.name="EQ restoration probe" }', "-"], stdin=audio):
+            bass, treble = record_stereo_peak(output, physical_ports=True)
+            assert treble > .02 and abs(bass / treble - 10 ** (-9 / 20)) < .025, (bass, treble)
+    print("Daemon restart restored the selected output's EQ response")
+
+
+def check_service_exit(daemon_pid):
+    output = "test-mixer-phones"
+    with tempfile.TemporaryFile() as audio:
+        audio.write(mixer_tone() * 16)
+        audio.seek(0)
+        with running(["pw-cat", "--playback", "--target", output, *PCM, "-"], stdin=audio) as player:
+            before = record_stereo_peak(output, physical_ports=True)
+            assert before[1] > .02 and abs(before[0] / before[1] - 10**(-9/20)) < .025, before
+            captured = record_stereo(output, physical_ports=True,
+                                     during=lambda: os.kill(daemon_pid, signal.SIGTERM))
+            await_graph("Processing node survived daemon termination", lambda objs: all(
+                not properties(o).get("node.name", "").startswith("tributary.eq.")
+                for o in objs))
+            after = record_stereo_peak(output, physical_ports=True)
+            assert player.poll() is None and min(after) > .02 and abs(after[0] / after[1] - 1.) < .025, after
+            windows = [max(abs(r) for _, r in struct.iter_unpack("<ff", captured[i*8:(i+2400)*8]))
+                       for i in range(0, 48000, 2400)]
+            silent = sum(v < .01 for v in windows)
+            print(f"Daemon exit during playback: bass/treble {before[0]/before[1]:.3f} → "
+                  f"{after[0]/after[1]:.3f}, {silent}/20 silent 50 ms windows", flush=True)
+            assert silent == 0, "Native fallback lost a complete 50 ms signal window"
+
+
+def check_stream_routing(speakers, phones, mixer_call, measure):
+    app_id = "audio.test.TributaryRoutingProbe"
+    app_key = "application.id:" + app_id
+    def preference(output):
+        config = json.loads(call("export"))
+        rules = config.setdefault("application_outputs", {})
+        if output:
+            rules[app_key] = output
+        else:
+            rules.pop(app_key, None)
+        subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+
+    def stream_at(output):
+        def find(_):
+            apps = json.loads(call("status"))["mixer"]["applications"]
+            return next((s for a in apps if a["key"] == app_key
+                         for s in a["streams"] if s["outputs"] == [output]), None)
+        try:
+            return await_graph(f"Stream did not route to {output}", find)
+        except AssertionError as error:
+            objects = graph()
+            nodes = [properties(o) for o in objects if properties(o).get("node.name") == "mixer-routing-probe"]
+            ids = [p.get("client.id") for p in nodes]
+            props = [{k:v for k,v in p.items() if k.startswith(("application.", "node.", "target.", "media."))}
+                     for p in nodes + [properties(o) for o in objects if o["id"] in ids]]
+            raise AssertionError(f"{error}: {json.loads(call('status'))['mixer']['applications']}, graph {props}") from error
+
+    @contextmanager
+    def player(pinned=None):
+        with tempfile.TemporaryFile() as audio:
+            audio.write(struct.pack("<ff", .14, .14) * (48000 * 35))
+            audio.seek(0)
+            target = ["--target", pinned] if pinned else []
+            with running(["pw-cat", "--playback", *target, *PCM, "--properties",
+                          f'{{ application.id={app_id} application.name="Routing probe" node.name=mixer-routing-probe }}',
+                          "-"], stdin=audio):
+                yield
+            await_graph("Previous player handle still visible", lambda _: all(
+                a["key"] != app_key for a in json.loads(call("status"))["mixer"]["applications"]))
+
+    try:
+        with player():
+            stream = stream_at(speakers)
+            mixer_call("RouteStream", stream["key"], phones)
+            stream_at(phones)
+            measure(phones, (.14, .14))
+            preference(speakers)
+            assert stream_at(phones)["output_override"] == phones
+            mixer_call("RouteStream", stream["key"], "")
+            stream_at(speakers)
+            measure(speakers, (.14, .14))
+            preference(phones)
+            stream_at(phones)
+        with player():
+            stream = stream_at(phones)
+            measure(phones, (.14, .14))
+            device = call("create", "App policy capture")
+            try:
+                app_name = next(a["name"] for a in json.loads(call("status"))["mixer"]["applications"] if a["key"] == app_key)
+                call("source", device, "app", "name", app_name)
+                await_graph("Capture mute did not reserve the stream route", lambda _: any(
+                    s["key"] == stream["key"] and not s["can_route"]
+                    for app in json.loads(call("status"))["mixer"]["applications"] for s in app["streams"]))
+                preference(speakers)
+                measure(phones, (0., 0.))
+                measure(speakers, (0., 0.))
+            finally:
+                call("delete", device)
+            stream_at(speakers)
+            preference(phones)
+            stream_at(phones)
+            node = next(o["id"] for o in graph() if properties(o).get("node.name") == "mixer-routing-probe")
+            subprocess.run(["pw-metadata", "-n", "default", str(node), "target.object", speakers, "Spa:String"],
+                           check=True, stdout=subprocess.DEVNULL)
+            stream_at(speakers)
+            measure(speakers, (.14, .14))
+            mixer_call("RouteStream", stream["key"], phones)
+            stream_at(phones)
+            mixer_call("RouteStream", stream["key"], "")
+            stream_at(speakers)
+        with player(speakers):
+            stream_at(speakers)
+            measure(speakers, (.14, .14))
+        with player():
+            stream_at(phones)
+            preference(None)
+            stream_at(speakers)
+            measure(speakers, (.14, .14))
+        print("Stream routing, app policy replay, explicit pins, external moves and native release passed")
+    finally:
+        preference(None)
+
+
+def check_mixer_balance(app_key, streams, stereo_key, mono, speakers, phones, measure, mixer_call):
+    assert mono.get("balance") is None
+    assert subprocess.run([CLI, "balance", "stream", mono["key"], "0.8"],
+                          capture_output=True).returncode != 0
+    call("balance", "stream", stereo_key, "1")
+    measure(speakers, (0., .05))
+    # A surround stream in the same group keeps its independent channel trim.
+    with open("/dev/zero", "rb") as silence, running(
+            ["pw-cat", "--playback", "--target", phones, "--raw", "--format", "f32",
+             "--channels", "4", "--channel-map", "FL,FR,RL,RR", "--properties",
+             '{ application.name="Mixer test player" node.name=mixer-quad-player }', "-"],
+            stdin=silence):
+        quad = await_graph("Surround stream missing", lambda _: next(
+            (s for s in streams() if s["channels"] == 4), None))
+        assert quad.get("balance") is None
+        def quad_params(objects):
+            return next((p for o in objects if properties(o).get("node.name") == "mixer-quad-player"
+                         for p in o["info"]["params"]["Props"] if "channelVolumes" in p), {})
+        quad_id = next(o["id"] for o in graph() if properties(o).get("node.name") == "mixer-quad-player")
+        trim = [.125, .25, .375, .5]
+        subprocess.run(["pw-cli", "set-param", str(quad_id), "Props",
+                        "{ channelVolumes: [ 0.125 0.25 0.375 0.5 ] }"], check=True, stdout=subprocess.DEVNULL)
+        await_graph("Surround trim did not apply", lambda objs: quad_params(objs).get("channelVolumes") == trim)
+        call("balance", "app", app_key, "-0.5")
+        await_graph("App balance did not reach stereo stream", lambda _: any(
+            s["key"] == stereo_key and s.get("balance") == -.5 for s in streams()))
+        assert quad_params(graph())["channelVolumes"] == trim
+    measure(speakers, (.05, .025))
+    measure(phones, (.04, .04))
+    stereo_node = next(o for o in graph() if properties(o).get("node.name") == "mixer-stereo-player")
+    native = next(p for p in stereo_node["info"]["params"]["Props"] if "channelVolumes" in p)
+    assert native["channelMap"] == ["FL", "FR"] and native["channelVolumes"] == [.25, .125], native
+    subprocess.run(["pw-cli", "set-param", str(stereo_node["id"]), "Props",
+                    "{ channelVolumes: [ 0.0625 0.25 ] }"], check=True, stdout=subprocess.DEVNULL)
+    await_graph("External channel balance missing from mixer", lambda _: any(
+        s["key"] == stereo_key and s.get("balance") == .75 for s in streams()))
+    measure(speakers, (.0125, .05))
+    call("balance", "stream", stereo_key, "0")
+    call("balance", "output", speakers, "-1")
+    measure(speakers, (.05, 0.))
+    mixer_call("SetOutputVolume", speakers, "0.5")
+    measure(speakers, (.025, 0.))
+    await_graph("Output lost balance on gain change", lambda _: any(
+        o["key"] == speakers and o.get("balance") == -1. and o["gain"] == .5
+        for o in json.loads(call("status"))["mixer"]["outputs"]))
+    call("balance", "output", speakers, "0")
+    mixer_call("SetOutputVolume", speakers, "1.0")
+
+
+def check_mixer():
+    speakers, phones = "test-mixer-speakers", "test-mixer-phones"
+    for key, name in [(speakers, "Studio Speakers"), (phones, "Headphones")]:
+        subprocess.run(["pw-cli", "create-node", "adapter",
+                        f'{{ factory.name=support.null-audio-sink node.name={key} node.description="{name}" '
+                       'media.class=Audio/Sink device.id=9001 monitor.channel-volumes=true audio.position=[ FL FR ] object.linger=true }'],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    def mixer_call(method, *args):
+        subprocess.run(["gdbus", "call", "--session", "--dest", "audio.fluid.Tributary.Daemon",
+                        "--object-path", "/audio/fluid/Tributary", "--method",
+                        "audio.fluid.Tributary1." + method, *args], check=True, stdout=subprocess.DEVNULL)
+
+    def preset(output, value):
+        config = json.loads(call("export"))
+        if value == "flat":
+            config.get("output_presets", {}).pop(output, None)
+        else:
+            config.setdefault("output_presets", {})[output] = value
+        subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+
+    def custom(output, bands, enabled=True, **options):
+        config = json.loads(call("export"))
+        config.get("output_presets", {}).pop(output, None)
+        config.setdefault("output_equalizers", {})[output] = {"enabled": enabled, "bands": bands, **options}
+        subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+        time.sleep(.5)
+
+    def select(key):
+        mixer_call("SelectOutput", key)
+        await_graph("Output did not switch", lambda _: json.loads(call("status"))["mixer"]["selected_output"] == key)
+
+    def measure(key, expected):
+        levels = record_stereo_peak(key, physical_ports=True)
+        print(f"Desktop mixer on {key}: {levels}, expected {expected}", flush=True)
+        assert all(abs(actual - wanted) < .008 for actual, wanted in zip(levels, expected)), levels
+
+    def outputs_ready(objects):
+        mixer = json.loads(call("status"))["mixer"]
+        if not mixer or mixer["selected_output"] not in (speakers, phones):
+            return False
+        sinks = {o["id"] for o in objects if properties(o).get("node.name") in (speakers, phones)}
+        return len(sinks) == 2 and all(any(properties(o).get("node.id") == sink and
+            properties(o).get("port.name") == "playback_FR" for o in objects) for sink in sinks)
+    await_graph("Audio policy has not configured the mixer outputs", outputs_ready)
+    select(speakers)
+    check_stream_routing(speakers, phones, mixer_call, measure)
+    with tempfile.TemporaryFile() as audio:
+        audio.write(mixer_tone() * 160)
+        audio.seek(0)
+        with running(["pw-cat", "--playback", *PCM, "--properties",
+                      '{ application.name="Mixer test player" node.name=mixer-stereo-player }', "-"], stdin=audio):
+            app = await_graph("Playing app missing from mixer", lambda _: next((a for a in
+                json.loads(call("status"))["mixer"]["applications"] if a["name"] == "Mixer test player"), None))
+            mixer_call("SetAppVolume", app["key"], "1.0")
+            measure(speakers, (.2, .2))
+            speaker_id = str(next(o["id"] for o in graph() if properties(o).get("node.name") == speakers))
+            mixer_call("SetOutputVolume", speakers, "0.5")
+            measure(speakers, (.1, .1))
+            mixer_call("SetOutputMute", speakers, "true")
+            measure(speakers, (0., 0.))
+            subprocess.run(["wpctl", "set-mute", speaker_id, "0"], check=True)
+            subprocess.run(["wpctl", "set-volume", speaker_id, "1.0"], check=True)
+            await_graph("External output changes missing from mixer", lambda _: any(
+                o["key"] == speakers and o["gain"] == 1. and o["muted"] is False
+                for o in json.loads(call("status"))["mixer"]["outputs"]))
+            measure(speakers, (.2, .2))
+            mixer_call("SetAppVolume", app["key"], "0.5")
+            measure(speakers, (.1, .1))
+            # A second, mono stream from the same app should share its single
+            # slider. Pin it to the other output so its amplitude can be read alone.
+            with tempfile.TemporaryFile() as mono:
+                mono.write(struct.pack("<f", .16) * (48000 * 45))
+                mono.seek(0)
+                with running(["pw-cat", "--playback", "--target", phones, "--raw", "--format", "f32",
+                              "--rate", "48000", "--channels", "1", "--properties",
+                              '{ application.name="Mixer test player" node.name=mixer-mono-player }', "-"], stdin=mono):
+                    stereo_key = app["streams"][0]["key"]
+                    def streams():
+                        return next(a["streams"] for a in json.loads(call("status"))["mixer"]["applications"]
+                                    if a["key"] == app["key"])
+                    def second_stream(_):
+                        # An adapter can publish default stereo Props before
+                        # negotiating a mono stream with the chosen sink.
+                        return next((s for s in streams() if s["key"] != stereo_key
+                                     and s["muted"] is not None and phones in s["outputs"]), None)
+                    second = await_graph("Concurrent stream did not reach its pinned output", second_stream)
+                    mono_key = second["key"]
+                    assert second["channels"] == 1, second
+                    mixer_call("SetAppVolume", app["key"], "0.25")
+                    measure(phones, (.04, .04))
+                    measure(speakers, (.05, .05))
+                    check_mixer_balance(app["key"], streams, stereo_key, second, speakers, phones, measure, mixer_call)
+                    mixer_call("SetStreamVolume", mono_key, "0.5")
+                    measure(phones, (.08, .08))
+                    measure(speakers, (.05, .05))
+                    mixer_call("SetStreamMute", mono_key, "true")
+                    measure(phones, (0., 0.))
+                    measure(speakers, (.05, .05))
+                    node_id = next(o["id"] for o in graph() if properties(o).get("node.name") == "mixer-mono-player")
+                    subprocess.run(["wpctl", "set-mute", str(node_id), "0"], check=True)
+                    await_graph("External mute change missing from mixer", lambda _: any(
+                        s["key"] == mono_key and s["muted"] is False for s in streams()))
+                    measure(phones, (.08, .08))
+                    mixer_call("SetAppMute", app["key"], "true")
+                    measure(speakers, (0., 0.))
+                    await_graph("Native app mute not reflected in mixer", lambda _: all(s["muted"] for s in streams()))
+                    mixer_call("SetAppMute", app["key"], "false")
+                    measure(speakers, (.05, .05))
+                    measure(phones, (.08, .08))
+                await_graph("Ended stream still present", lambda _: all(s["key"] != mono_key for s in streams()))
+                mono.seek(0)
+                with running(["pw-cat", "--playback", "--target", phones, "--raw", "--format", "f32",
+                              "--rate", "48000", "--channels", "1", "--properties",
+                              '{ application.name="Mixer test player" node.name=mixer-mono-player }', "-"], stdin=mono):
+                    replacement = await_graph("Replacement stream missing", second_stream)
+                    assert replacement["key"] != mono_key
+                    mixer_call("SetStreamVolume", replacement["key"], "0.5")
+                    try:
+                        mixer_call("SetStreamVolume", mono_key, "0")
+                    except subprocess.CalledProcessError:
+                        pass
+                    else:
+                        raise AssertionError("A stale stream handle was accepted")
+                    measure(phones, (.08, .08))
+                measure(speakers, (.05, .05))
+            mixer_call("SetAppVolume", app["key"], "0.5")
+            preset(speakers, "warm")
+            time.sleep(.6)
+            measure(speakers, (.1, .05))
+            select(phones)
+            measure(phones, (.1, .1))
+            preset(phones, "bright")
+            time.sleep(.6)
+            measure(phones, (.05, .1))
+            select(speakers)
+            measure(speakers, (.1, .05))
+            # Capture mute should still isolate the raw mix while the selected
+            # output EQ processes only the audible monitor.
+            device = call("create", "Mixer capture check")
+            try:
+                call("source", device, "app", "name", "Mixer test player")
+                time.sleep(.6)
+                measure(speakers, (0., 0.))
+                raw = record_stereo_peak(f"tributary.{device}.source")
+                assert all(abs(v - .1) < .008 for v in raw), raw
+                call("monitor", device, speakers)
+                time.sleep(.6)
+                measure(speakers, (.1, .05))
+            finally:
+                call("delete", device)
+            preset(speakers, "voice")
+            time.sleep(.6)
+            measure(speakers, (.05, .063))
+            preset(speakers, "flat")
+            time.sleep(.6)
+            measure(speakers, (.1, .1))
+            bands = [dict(shape="bell", frequency=80, gain_db=6, q=4, enabled=True),
+                     dict(shape="bell", frequency=11513, gain_db=-6, q=2, enabled=True)]
+            custom(speakers, bands)
+            measure(speakers, (.2, .05))
+            bands[0]["frequency"] = 120
+            bands[0]["q"] = 0.4
+            custom(speakers, bands)
+            measure(speakers, (.185, .05))
+            bands[0]["q"] = 8
+            custom(speakers, bands)
+            measure(speakers, (.102, .05))
+            bands[1]["enabled"] = False
+            custom(speakers, bands)
+            measure(speakers, (.102, .1))
+            custom(speakers, bands, enabled=False)
+            measure(speakers, (.1, .1))
+            # All 23 all-pass sections run. Only the 24th section changes amplitude.
+            dense = [dict(shape="all_pass", frequency=200 + i * 180, gain_db=0, q=.707, enabled=True)
+                     for i in range(23)]
+            custom(speakers, dense + [dict(shape="bell", frequency=80, gain_db=-9, q=4, enabled=True)])
+            measure(speakers, (.0355, .1))
+            saved = call("eq-export", speakers)
+            call("eq-reset", speakers)
+            time.sleep(.5)
+            measure(speakers, (.1, .1))
+            subprocess.run([CLI, "eq-import", speakers], input=saved, text=True, check=True)
+            time.sleep(.5)
+            measure(speakers, (.0355, .1))
+            profiles = json.loads(call("output-spectrum", speakers, "1"))
+            pre, post = profiles["pre"], profiles["post"]
+            output_state = next(o for o in json.loads(call("status"))["mixer"]["outputs"] if o["key"] == speakers)
+            assert pre["sample_rate"] == post["sample_rate"] == output_state["eq_sample_rate"]
+            peak = max(range(len(pre["magnitudes"])), key=pre["magnitudes"].__getitem__)
+            assert abs(peak * pre["sample_rate"] / pre["fft_size"] - 80) < pre["sample_rate"] / pre["fft_size"]
+            ratio = post["magnitudes"][peak] / pre["magnitudes"][peak]
+            assert abs(20 * math.log10(ratio) + 9) < .6, ratio
+            print(f"24-band EQ, aligned pre/post FFT at {pre['sample_rate']} Hz: {20*math.log10(ratio):.2f} dB", flush=True)
+            for size, window in ((256, "rectangular"), (4096, "blackman")):
+                pair = json.loads(call("output-spectrum", speakers, "2", str(size), window))
+                for pane in pair.values():
+                    assert pane["fft_size"] == size and len(pane["magnitudes"]) == size // 2 + 1, pane["fft_size"]
+                    i = max(range(1, len(pane["magnitudes"])), key=pane["magnitudes"].__getitem__)
+                    assert abs(i * pane["sample_rate"] / size - 11513) < pane["sample_rate"] / size
+                    assert .060 < pane["magnitudes"][i] <= .101
+                print(f"Aligned {size}-point {window} FFT resolved the 11513 Hz right channel")
+            bell = [dict(shape="bell", frequency=80, gain_db=6, q=2, enabled=True)]
+            custom(speakers, bell, auto_headroom=True)
+            measure(speakers, (.1, .0501))
+            custom(speakers, bell, auto_headroom=True, preamp_db=-6)
+            measure(speakers, (.0501, .0251))
+            saved = call("eq-export", speakers)
+            call("eq-bypass-all", "true")
+            time.sleep(.2)
+            measure(speakers, (.1, .1))
+            assert call("eq-export", speakers) == saved
+            call("eq-bypass-all", "false")
+            time.sleep(.2)
+            measure(speakers, (.0501, .0251))
+            for target, expected_left, expected_cross in [
+                ("left", .2, 0.), ("right", .1, 0.), ("mid", .15, .05), ("side", .15, -.05),
+            ]:
+                bell[0].update(channel=target, gain_db=20*math.log10(2))
+                custom(speakers, bell)
+                pcm = record_stereo(speakers, physical_ports=True)
+                frames = list(struct.iter_unpack("<ff", pcm[24000*8:48000*8]))
+                # Recover the complex 80 Hz response. Its sign distinguishes mid and side.
+                l, r = [sum(z[c] * complex(math.cos(i*math.tau/600), -math.sin(i*math.tau/600))
+                            for i, z in enumerate(frames)) * 2 / len(frames) for c in range(2)]
+                assert abs(abs(l) - expected_left) < .005, (target, l)
+                cross = r * l.conjugate() / abs(l)
+                assert abs(cross - expected_cross) < .005, (target, cross)
+            dynamic_band = [dict(shape="bell", frequency=80, gain_db=0, q=4, enabled=True)]
+            custom(speakers, dynamic_band)
+            call("dynamic", speakers, "1", "-40", "-12", "1", "20")
+            time.sleep(.4)
+            measure(speakers, (.0251, .1))
+            activity = next(o for o in json.loads(call("status"))["mixer"]["outputs"] if o["key"] == speakers)
+            assert activity["dynamic_gain_db"]["0"] < -11, activity
+            call("dynamic", speakers, "1", "off")
+            time.sleep(.2)
+            measure(speakers, (.1, .1))
+            # Drive both planes over full scale internally, then enforce a sample ceiling.
+            custom(speakers, [], preamp_db=24)
+            block = json.loads(call("output-levels", speakers))
+            assert max(block["peaks"]) > 1.55 and block["limiter_reduction_db"] == 0., block
+            call("limit", speakers, "-6")
+            time.sleep(.2)
+            measure(speakers, (.5012, .5012))
+            block = json.loads(call("output-levels", speakers))
+            assert max(block["peaks"]) <= .50120 and block["limiter_reduction_db"] > 9.8, block
+            assert 0.30 < block["rms"][1] < .40 and block["frames"] > 0, block
+            call("limit", speakers, "off")
+            custom(speakers, dynamic_band, preamp_db=-1.)
+            reference = subprocess.check_output([CLI, "profile-capture", "pre", speakers, "1", "3"])
+            with tempfile.NamedTemporaryFile() as imported:
+                imported.write(reference)
+                imported.flush()
+                matched = json.loads(call("eq-match", speakers, "48000", imported.name, imported.name))
+                assert not matched["equalizer"]["bands"] and matched["max_error_db"] < 1e-6
+            target = {"points": [[40, 0], [75, -5.7], [80, -6], [85, -5.7], [160, 0], [12000, 0]]}
+            fit = json.loads(subprocess.check_output([CLI, "eq-fit", speakers, "48000", "6", "9"],
+                             input=json.dumps(target), text=True))
+            assert fit["rms_error_db"] < 1 and not fit["target_clipped"], fit
+            time.sleep(.3)
+            measure(speakers, (.05, .1))
+            custom(speakers, [], preamp_db=-6)
+            measure(speakers, (.0501, .0501))
+            custom(speakers, bands, enabled=False)
+            # Removing the active output should let playback fall back to the
+            # other device with its own saved preset.
+            sink_id = next(o["id"] for o in graph() if properties(o).get("node.name") == speakers)
+            subprocess.run(["pw-cli", "destroy", str(sink_id)], check=True)
+            await_graph("Mixer did not follow output removal", lambda _: json.loads(call("status"))["mixer"]["selected_output"] == phones)
+            measure(phones, (.05, .1))
+            bands = [dict(shape="bell", frequency=80, gain_db=-6, q=4, enabled=True),
+                     dict(shape="bell", frequency=11513, gain_db=3, q=2, enabled=True)]
+            custom(phones, bands)
+            measure(phones, (.05, .141))
+
+
 def check_capture_mute(stereo):
     speakers = "tributary-test-speakers"
     headphones = "tributary-test-headphones-mute"
@@ -176,11 +644,12 @@ def check_capture_mute(stereo):
         entry.get("key") == "default.audio.sink" and entry.get("value", {}).get("name") == speakers
         for item in objects for entry in item.get("metadata", [])))
 
-    def expect_signal(label, target, signal, expected_right=0.0, monitor=True, rebuilding=False):
+    def expect_signal(label, target, signal, expected_right=0.0, monitor=True, rebuilding=False, during=None):
         # Re-enabling an entire route creates new nodes, ports and links asynchronously.
         deadline = time.monotonic() + (5 if rebuilding else 0)
         while True:
-            left, right = record_stereo_peak(target, monitor)
+            left, right = record_stereo_peak(target, monitor, physical_ports=monitor, during=during)
+            during = None
             channels = ((left, signal), (right, expected_right))
             if all(abs(actual - wanted) < (0.012 if wanted else 0.001) for actual, wanted in channels):
                 print(f"{label}: L={left:.4f} R={right:.4f}")
@@ -274,7 +743,7 @@ def check_monitor_handoff(device, source, default, alternate, expect_signal):
     # the virtual source would change the conditions of the reported transition.
     monitor = call("monitor", device, default)
     expect_signal("Monitor on default output, direct muted", default, 0.25, 0.125)
-    samples = record_stereo(default, monitor=True, during=lambda: call(
+    samples = record_stereo(default, physical_ports=True, during=lambda: call(
         "control", device, source, "capture-mute", "false"))
     # The second stream carries constant positive samples on R. Read across
     # the handoff to catch a pause even when output has recovered by the end.
@@ -300,23 +769,56 @@ def check_monitor_handoff(device, source, default, alternate, expect_signal):
     expect_signal("Disabling source restores both streams", default, 0.25, 0.125)
     call("control", device, source, "enable")
     expect_signal("Re-enabling source silences both streams", default, 0., rebuilding=True)
-    call("disable", device)
-    expect_signal("Disabling virtual device restores both streams", default, 0.25, 0.125)
+    # Acquire both monitor ports before removing the device. Opening a
+    # recorder mid-teardown can leave just one input linked. Measure the
+    # same active recorder across the transition, without retrying audio.
+    expect_signal("Disabling virtual device restores both streams", default, 0.25, 0.125,
+                  during=lambda: call("disable", device))
     call("enable", device)
     expect_signal("Restored virtual device silences both streams", default, 0., rebuilding=True)
     call("remove-route", device, monitor)
 
 
-def record_stereo(target, monitor=False, during=None):
+def connect_output_probe(target, probe):
+    def ready(objects):
+        owners = {o["id"]: properties(o).get("node.name") for o in objects if o["type"].endswith(":Node")}
+        ports = {(owners.get(p.get("node.id")), p.get("port.name"))
+                 for o in objects if o["type"].endswith(":Port") and (p := properties(o))}
+        return all((target, "monitor_" + ch) in ports and (probe, "input_" + ch) in ports
+                   for ch in ("FL", "FR"))
+
+    # Negotiate both ends before linking. Each disposable recorder has a unique name.
+    await_graph(f"Missing stereo monitor ports on {target} or inputs on {probe}", ready)
+    for channel in ("FL", "FR"):
+        subprocess.run(["pw-link", f"{target}:monitor_{channel}", f"{probe}:input_{channel}"], check=True)
+
+
+def record_stereo(target, monitor=False, during=None, physical_ports=False):
     # The measuring client has an explicitly negotiated stereo format. Give its
     # adapter DSP ports at creation, including when WirePlumber is enumerating
     # hundreds of unrelated ports from the 64-channel device.
     stream_options = "{ adapter.auto-port-config = { mode = dsp monitor = false position = preserve }"
     if monitor:
         stream_options += " stream.capture.sink = true"
-    args = ["pw-cat", "--record", "--target", target, *PCM, "--properties", stream_options + " }"]
+    if physical_ports:
+        # A policy-managed sink recording can follow the smart filter and tap its input.
+        # Wire this probe to the hardware monitor ports to measure the processed output.
+        probe = f"mixer-output-probe-{time.monotonic_ns()}"
+        stream_options += f" node.name={probe}"
+    args = ["pw-cat", "--record", "--target", "0" if physical_ports else target, *PCM,
+            "--properties", stream_options + " }"]
     for attempt in range(2):
         with running([*args, "-"], stdout=subprocess.PIPE) as recorder:
+            if physical_ports:
+                try:
+                    connect_output_probe(target, probe)
+                except subprocess.CalledProcessError as error:
+                    # A policy change can replace a port between pw-dump and
+                    # pw-link. Reopen the disposable recorder before sampling.
+                    if attempt or error.cmd[0] != "pw-link":
+                        raise
+                    print(f"Reopening PCM probe for {target} after a failed monitor link")
+                    continue
             samples = bytearray()
             deadline = time.monotonic() + 5
             with selectors.DefaultSelector() as ready:
@@ -347,8 +849,8 @@ def record_stereo(target, monitor=False, during=None):
                                  f"linked={bool(attached)})")
 
 
-def record_stereo_peak(target, monitor=False):
-    samples = record_stereo(target, monitor)
+def record_stereo_peak(target, monitor=False, physical_ports=False, during=None):
+    samples = record_stereo(target, monitor, during=during, physical_ports=physical_ports)
     # Skip stream startup and the gain ramp. Compare a quarter-second of settled audio.
     frames = list(struct.iter_unpack("<ff", samples[36000 * 8:48000 * 8]))
     return tuple(max(abs(frame[channel]) for frame in frames) for channel in (0, 1))
@@ -435,16 +937,46 @@ def check_channel_levels(output):
         call("delete", device)
 
 
+def check_default_input(mic):
+    other = "mixer-default-input-alternate"
+    subprocess.run(["pw-cli", "create-node", "adapter",
+                    f'{{ factory.name=audiotestsrc node.name={other} media.class=Audio/Source device.id=9001 '
+                    'audio.position=[ MONO ] object.linger=true }'], check=True, stdout=subprocess.DEVNULL)
+
+    def node_id(objects, name):
+        return next((o["id"] for o in objects if properties(o).get("node.name") == name), None)
+
+    alt_id = await_graph("Alternate capture source missing", lambda objs: node_id(objs, other))
+    try:
+        subprocess.run(["gdbus", "call", "--session", "--dest", "audio.fluid.Tributary.Daemon",
+                        "--object-path", "/audio/fluid/Tributary", "--method", "audio.fluid.Tributary1.SelectInput",
+                        other], check=True, stdout=subprocess.DEVNULL)
+        await_graph("WirePlumber default source did not change", lambda _: json.loads(
+            call("status"))["mixer"]["selected_input"] == other)
+        with running(["pw-cat", "--record", *PCM, "--properties", "{ node.name=mixer-input-probe }", "-"],
+                     stdout=subprocess.DEVNULL):
+            await_graph("New recorder did not use the selected input", lambda objs: any(
+                properties(o).get("link.output.node") == alt_id and
+                properties(o).get("link.input.node") == node_id(objs, "mixer-input-probe") for o in objs))
+        subprocess.run(["wpctl", "set-default", str(node_id(graph(), mic))], check=True)
+        await_graph("External default source did not reach mixer", lambda _: json.loads(
+            call("status"))["mixer"]["selected_input"] == mic)
+        print("Default input selection routed a new recording and followed an external change")
+    finally:
+        subprocess.run(["pw-cli", "destroy", str(alt_id)], check=True)
+
+
 def check_mono_monitor():
     mic = "tributary-test-mono-mic"
-    output = "tributary-test-headphones"
-    for node, factory, media_class, count, positions in [
-        (mic, "audiotestsrc", "Source", 1, "MONO"),
-        (output, "support.null-audio-sink", "Sink", 2, "FL FR"),
+    # Sunshine-style virtual sinks have no backing hardware device ID.
+    output = "sink-sunshine-stereo"
+    for node, factory, media_class, count, positions, extra in [
+        (mic, "audiotestsrc", "Source", 1, "MONO", "device.id=9001"),
+        (output, "support.null-audio-sink", "Sink", 2, "FL FR", "node.virtual=true"),
     ]:
         subprocess.run(
             ["pw-cli", "create-node", "adapter",
-             f"{{ factory.name={factory} node.name={node} device.id=9001 media.class=Audio/{media_class}"
+             f"{{ factory.name={factory} node.name={node} {extra} media.class=Audio/{media_class}"
              f" audio.channels={count} audio.position=[ {positions} ] object.linger=true }}"],
             check=True, stdout=subprocess.DEVNULL, timeout=5,
         )
@@ -469,6 +1001,8 @@ def check_mono_monitor():
         assert time.monotonic() < deadline, f"Unexpected endpoint widths: {widths}"
         time.sleep(0.1)
 
+    assert any(o["key"] == output for o in json.loads(call("status"))["mixer"]["outputs"])
+    check_default_input(mic)
     device = call("create", "Mono monitor test")
     try:
         source = call("source", device, "hardware", mic)
@@ -545,6 +1079,166 @@ def check_latency(stereo, quantum):
     finally:
         call("delete", comparison)
 
+def profile_eq(sink, rate):
+    quantum = 256
+    count = math.ceil(rate / quantum)
+    samples = json.loads(subprocess.check_output(
+        ["pw-profiler", "-J", "-n", str(count)], text=True, timeout=8))
+    driver = [s for s in samples if s.get("type") == "driver" and s["name"] == sink]
+    assert driver, f"No profiler records for {sink}"
+    clock = [s for s in samples if s.get("type") == "clock" and s["id"] == driver[0]["id"]]
+    assert len(clock) >= count and all(s["rate"] == f"1/{rate}" and s["duration"] == quantum for s in clock), clock[:1]
+    playback = [s for s in samples if s.get("type") == "follower" and s["name"] == f"tributary.eq.{sink}.playback"]
+    assert playback, "The profiler did not observe the EQ playback callback"
+    elapsed = sorted((s["finish"] - s["awake"]) / 1000 for s in playback
+                     if s["status"] == "finished" and s["finish"] >= s["awake"])
+    assert elapsed, "No completed EQ playback callbacks"
+    xruns = driver[-1]["xrun_count"] - driver[0]["xrun_count"]
+    missed = sum(us > quantum * 1e6 / rate for us in elapsed)
+    print(f"  {len(clock)} cycles, EQ playback awake-to-finish p50/p95/max "
+          f"{statistics.median(elapsed):.1f}/{elapsed[math.ceil(.95 * len(elapsed))-1]:.1f}/{elapsed[-1]:.1f} µs, "
+          f"{missed} over the quantum, {len(playback)-len(elapsed)} incomplete, driver xruns +{xruns}", flush=True)
+
+
+def measure_control_latency(sink, config):
+    # This optional profiling suite uses two simultaneous instruments. OutputLevels
+    # measures an actual post-DSP block. The monitor adds the graph downstream of
+    # the DSP, pw-cat, and delivery of PCM through stdout.
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def request(method, parameters=None):
+        reply = bus.call_sync(
+            "audio.fluid.Tributary.Daemon", "/audio/fluid/Tributary", "audio.fluid.Tributary1",
+            method, parameters, None, Gio.DBusCallFlags.NONE, 3000, None,
+        ).unpack()
+        return reply[0] if len(reply) == 1 else reply
+
+    probe = "rate-control-probe"
+    args = ["pw-cat", "--record", "--target", "0", "--latency", "256", *PCM, "--properties",
+            f"{{ node.name={probe} adapter.auto-port-config={{ mode=dsp monitor=false position=preserve }} }}", "-"]
+    monitor = queue.SimpleQueue()
+    engine = queue.SimpleQueue()
+    stop = threading.Event()
+
+    def read_monitor(stream):
+        while chunk := stream.read(256 * 8):
+            arrived = time.monotonic()
+            if len(chunk) == 256 * 8:
+                monitor.put((arrived, max(abs(right) for _, right in struct.iter_unpack("<ff", chunk))))
+
+    def read_engine():
+        try:
+            while not stop.is_set():
+                levels = request("OutputLevels", GLib.Variant("(s)", (sink,)))
+                assert levels[:2] == (48000, 256), levels[:2]
+                engine.put((time.monotonic(), levels[2][1]))
+        except Exception as error:
+            engine.put(error)
+
+    def settled(readings, after, amplitude):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            item = readings.get(timeout=max(0, deadline - time.monotonic()))
+            if isinstance(item, Exception):
+                raise item
+            arrived, peak = item
+            if arrived >= after and abs(peak - amplitude) < .005:
+                return arrived
+        raise AssertionError(f"Output did not settle near {amplitude}")
+
+    with running(args, stdout=subprocess.PIPE) as recorder:
+        reader = threading.Thread(target=read_monitor, args=(recorder.stdout,), daemon=True)
+        meter = threading.Thread(target=read_engine, daemon=True)
+        reader.start()
+        connect_output_probe(sink, probe)
+        settled(monitor, time.monotonic(), .14)
+        meter.start()
+        try:
+            settled(engine, time.monotonic(), .14)
+            for use_cli in (False, True):
+                elapsed = {"acknowledgement": [], "DSP PCM": [], "sink recorder": []}
+                revision = json.loads(request("Configuration"))["revision"]
+                for i in range(16):
+                    time.sleep(.035 + (i * 37 % 113) / 1000)
+                    db = -6 if i % 2 == 0 else 0
+                    config["output_equalizers"][sink]["preamp_db"] = db
+                    payload = json.dumps(config)
+                    parameters = GLib.Variant("(ts)", (revision, payload))
+                    start = time.monotonic()
+                    if use_cli:
+                        subprocess.run([CLI, "import"], input=payload, text=True, check=True)
+                    else:
+                        revision = request("ReplaceConfiguration", parameters)
+                    elapsed["acknowledgement"].append(1000 * (time.monotonic() - start))
+                    amplitude = .14 * 10 ** (db / 20)
+                    for label, readings in (("DSP PCM", engine), ("sink recorder", monitor)):
+                        elapsed[label].append(1000 * (settled(readings, start, amplitude) - start))
+                origin = "CLI launch" if use_cli else "persistent D-Bus send"
+                for label, samples in elapsed.items():
+                    ordered = sorted(samples)
+                    print(f"48 kHz / 256 frames, 16 {origin} → {label}: p50/p95/max "
+                          f"{statistics.median(samples):.1f}/{ordered[math.ceil(.95 * len(ordered))-1]:.1f}/"
+                          f"{max(samples):.1f} ms, {sum(t <= 20 for t in samples)}/16 within 20 ms", flush=True)
+        finally:
+            stop.set()
+            meter.join(timeout=3)
+            recorder.terminate()
+            reader.join(timeout=3)
+
+
+def check_eq_rates():
+    """Exercise one continuously active 24-band output filter while the graph changes rate."""
+    if os.environ.get("TRIBUTARY_PRIVATE_RATE_TEST") != "1":
+        raise SystemExit("Run scripts/test-isolated.sh --eq-rates to change the private graph clock.")
+    sink = "test-rate-speakers"
+    filter_name = f"tributary.eq.{sink}.input"
+    subprocess.run(["pw-cli", "create-node", "adapter",
+                    f'{{ factory.name=support.null-audio-sink node.name={sink} media.class=Audio/Sink '
+                    'device.id=9001 audio.position=[ FL FR ] object.linger=true }'], check=True)
+    def sink_state():
+        return next((o for o in json.loads(call("status"))["mixer"]["outputs"] if o["key"] == sink), {})
+    await_graph("Rate test sink did not appear", lambda _: sink_state())
+
+    def band(shape, frequency, gain):
+        return dict(shape=shape, frequency=frequency, gain_db=gain, q=4, enabled=True)
+
+    # Eleven reciprocal bell pairs and an all-pass preserve magnitude. Only
+    # the last active band changes it, at the left test tone's frequency.
+    bands = [band("bell", 120 * 1.5 ** n, gain) for n in range(11) for gain in (-2, 2)]
+    bands.extend([band("all_pass", 1700, 0), band("bell", 8000, -9)])
+    config = json.loads(call("export"))
+    config.setdefault("output_equalizers", {})[sink] = {"enabled": True, "bands": bands}
+    subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+
+    def filter_serial(objects):
+        return next((properties(o).get("object.serial") for o in objects
+                     if properties(o).get("node.name") == filter_name), None)
+
+    serial = await_graph("Rate test filter missing", filter_serial)
+    tone = b"".join(struct.pack("<ff", .14 * math.sin(i * math.tau * 8000 / 48000),
+                                .14 * math.sin(i * math.tau * 1000 / 48000)) for i in range(48000))
+    with tempfile.TemporaryFile() as audio:
+        audio.write(tone * 60)
+        audio.seek(0)
+        with running(["pw-cat", "--playback", "--target", sink, *PCM, "-"], stdin=audio):
+            for rate in (48000, 44100, 96000, 192000, 48000):
+                subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate)],
+                               check=True, stdout=subprocess.DEVNULL)
+                samples = record_stereo(sink, physical_ports=True)
+                assert filter_serial(graph()) == serial, "Rate change replaced the active EQ node"
+                observed = sink_state().get("eq_sample_rate")
+                window = list(struct.iter_unpack("<ff", samples[-12000 * 8:]))
+                gain_db = [10 * math.log10(2 * sum(f[ch] ** 2 for f in window) / (len(window) * .14 ** 2))
+                           for ch in range(2)]
+                print(f"Requested {rate} Hz, EQ {observed} Hz, 8 kHz {gain_db[0]:.3f} dB, "
+                      f"1 kHz {gain_db[1]:.3f} dB", flush=True)
+                assert observed == rate, f"EQ did not renegotiate {rate} Hz"
+                assert abs(gain_db[0] + 9) < .12 and abs(gain_db[1]) < .12, gain_db
+                profile_eq(sink, rate)
+            measure_control_latency(sink, config)
+
+
 def main():
     assert json.loads(call("status"))["connected"], "Daemon is not connected to PipeWire"
     stereo = call("create", "Tributary audio test", "2")
@@ -576,6 +1270,11 @@ def main():
         print("Device feedback: cycle rejected")
         time.sleep(1)
         check_64_channels(wide)
+        call("delete", wide)
+        wide_name = f"tributary.{wide}.source"
+        wide = None
+        await_graph("Removed 64-channel device still present", lambda objects: all(
+            properties(o).get("node.name") != wide_name for o in objects))
         if quantum := os.getenv("TRIBUTARY_TEST_QUANTUM"):
             check_latency(stereo, int(quantum))
             check_capture_mute(stereo)
@@ -586,7 +1285,15 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[2:] == ["--mono-monitor"]:
+    if sys.argv[2:] == ["--eq-rates"]:
+        check_eq_rates()
+    elif sys.argv[2:] == ["--mixer"]:
+        check_mixer()
+    elif sys.argv[2:] == ["--restored-mixer"]:
+        check_restored_mixer()
+    elif len(sys.argv) == 4 and sys.argv[2] == "--service-exit":
+        check_service_exit(int(sys.argv[3]))
+    elif sys.argv[2:] == ["--mono-monitor"]:
         check_mono_monitor()
     elif len(sys.argv) > 2:
         expect("Stereo pass-through", capture(sys.argv[2]), (0.25, 0.0, 0.25))

@@ -5,6 +5,18 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass_output_processing: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub output_presets: std::collections::BTreeMap<String, crate::mixer::EqPreset>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub output_equalizers: std::collections::BTreeMap<String, crate::mixer::Equalizer>,
+    /// Sample-peak ceiling in dBFS. An absent key leaves output protection disabled.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub output_limiters: std::collections::BTreeMap<String, f32>,
+    /// Preferred physical output by stable application key. Stream exceptions live on the graph.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub application_outputs: std::collections::BTreeMap<String, String>,
     pub devices: Vec<Device>,
     pub preferences: Preferences,
 }
@@ -13,17 +25,24 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
+            bypass_output_processing: false,
+            output_presets: Default::default(),
+            output_equalizers: Default::default(),
+            output_limiters: Default::default(),
+            application_outputs: Default::default(),
             devices: Vec::new(),
             preferences: Preferences::default(),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     pub default_channels: u8,
     pub start_at_login: bool,
     pub show_tray: bool,
+    #[serde(default)]
+    pub inline_faders: bool,
 }
 
 impl Default for Preferences {
@@ -31,7 +50,8 @@ impl Default for Preferences {
         Self {
             default_channels: 2,
             start_at_login: false,
-            show_tray: false,
+            show_tray: true,
+            inline_faders: false,
         }
     }
 }
@@ -186,6 +206,43 @@ impl Monitor {
 }
 
 impl Config {
+    pub fn output_equalizer(&self, key: &str) -> crate::mixer::Equalizer {
+        self.output_equalizers.get(key).cloned().unwrap_or_else(|| {
+            self.output_presets
+                .get(key)
+                .copied()
+                .unwrap_or_default()
+                .into()
+        })
+    }
+
+    pub fn effective_output_equalizer(&self, key: &str) -> crate::mixer::Equalizer {
+        let mut eq = self.output_equalizer(key);
+        eq.enabled &= !self.bypass_output_processing;
+        eq
+    }
+
+    pub fn limiter_ceiling(&self, key: &str) -> Option<f32> {
+        self.output_limiters
+            .get(key)
+            .copied()
+            .filter(|_| !self.bypass_output_processing)
+    }
+
+    pub fn set_output_equalizer(&mut self, key: &str, eq: crate::mixer::Equalizer) {
+        self.output_presets.remove(key);
+        self.output_equalizers.insert(key.to_owned(), eq);
+    }
+
+    pub fn set_output_preset(&mut self, key: &str, preset: crate::mixer::EqPreset) {
+        self.output_equalizers.remove(key);
+        if preset == crate::mixer::EqPreset::Flat {
+            self.output_presets.remove(key);
+        } else {
+            self.output_presets.insert(key.to_owned(), preset);
+        }
+    }
+
     pub fn device(&self, id: &str) -> Option<&Device> {
         self.devices.iter().find(|device| device.id == id)
     }
@@ -196,6 +253,26 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported configuration version");
+        for (key, dbfs) in &self.output_limiters {
+            ensure!(
+                !key.is_empty() && (-24.0..=0.0).contains(dbfs),
+                "Output limiter ceiling must be −24 to 0 dBFS on a named output"
+            );
+        }
+        for (app, output) in &self.application_outputs {
+            ensure!(
+                crate::mixer::persistent_app_key(app),
+                "Invalid persistent application key"
+            );
+            validate_label(output, "Playback output")?;
+            ensure!(
+                !output.starts_with("tributary."),
+                "Application policy requires an external playback output"
+            );
+        }
+        for eq in self.output_equalizers.values() {
+            eq.validate()?;
+        }
         let valid_channels = |count: usize| (2..=64).contains(&count) && count.is_multiple_of(2);
         ensure!(
             valid_channels(self.preferences.default_channels.into()),

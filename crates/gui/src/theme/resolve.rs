@@ -303,6 +303,25 @@ mod tests {
     }
 
     #[test]
+    fn analyzer_follows_the_accent_and_keeps_both_traces_legible() {
+        let mut state = desktop();
+        state.prefs.system = false;
+        for mode in [ColorMode::Light, ColorMode::Dark] {
+            state.prefs.mode = mode;
+            state.prefs.primary = 0xff0022;
+            let red = AnalyzerColors::new(state.resolve(), false);
+            state.prefs.primary = 0x0044ff;
+            let blue = AnalyzerColors::new(state.resolve(), false);
+            assert_ne!(red.post, blue.post);
+            assert_ne!(red.pre, blue.pre);
+            for colors in [red, blue] {
+                assert!(contrast(colors.surface, colors.post) >= 6.);
+                assert!(contrast(colors.surface, colors.pre) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
     fn minimal_color_makes_controls_neutral_and_keeps_a_visible_solid_meter() {
         let mut state = desktop();
         state.prefs.minimal = true;
@@ -314,7 +333,16 @@ mod tests {
                     state.prefs.system = system;
                     let p = state.resolve();
                     assert_eq!(p.meter_gradient, None);
+                    let graph = AnalyzerColors::new(p, true);
+                    assert_ne!(graph.pre, graph.post);
                     for color in [
+                        graph.surface,
+                        graph.grid,
+                        graph.axis,
+                        graph.pre,
+                        graph.post,
+                        graph.response,
+                        graph.cross,
                         p.background,
                         p.panel,
                         p.card,

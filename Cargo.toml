@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sdk", "crates/daemon", "crates/cli", "crates/gui"]
+members = ["crates/sdk", "crates/monitor", "crates/daemon", "crates/cli", "crates/gui"]
 resolver = "3"
 
 [workspace.package]
@@ -9,7 +9,9 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# EQ previews compare the daemon's echoed values with the in-flight edit.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 zbus = "5"
 pipewire = "0.10"
+tributary-monitor = { path = "crates/monitor" }
 tributary-sdk = { path = "crates/sdk" }

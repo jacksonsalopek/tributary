@@ -5,11 +5,20 @@ use tributary_sdk::{
     model::{AppProperty, Config, Device, Monitor, Source, SourceKind, Wire},
 };
 
+mod loudness;
+
 const HELP: &str = "tributaryctl <command>
 
   list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | export | import
-  spectrum KEY CHANNEL
-  levels DEVICE_OR_ROUTE_KEY
+  balance app|stream|output KEY POSITION  (-1 left to +1 right, 0 center)
+  spectrum KEY CHANNEL | output-spectrum OUTPUT CHANNEL [256|1024|4096 hann|blackman|rectangular]
+  loudness OUTPUT SECONDS  (1–3600, JSON per measured second)
+  eq-export OUTPUT | eq-import OUTPUT | eq-reset OUTPUT | eq-bypass-all true|false
+  profile-capture route|pre|post KEY CHANNEL [WINDOWS]
+  eq-fit OUTPUT RATE [BANDS [LIMIT_DB]]  (drawn profile JSON on stdin)
+  eq-match OUTPUT RATE SOURCE.json REFERENCE.json [BANDS [LIMIT_DB]]
+  dynamic OUTPUT BAND THRESHOLD_DB RANGE_DB ATTACK_MS RELEASE_MS | dynamic OUTPUT BAND off
+  levels DEVICE_OR_ROUTE_KEY | output-levels OUTPUT | limit OUTPUT CEILING_DBFS|off
   create NAME [CHANNELS]
   rename DEVICE NAME | enable DEVICE | disable DEVICE | toggle DEVICE | delete DEVICE
   channels DEVICE LABEL LABEL [LABEL LABEL…]
@@ -36,6 +45,20 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let client = Client::connect().context("Connecting to the session bus")?;
+    if let ["balance", kind, key, position] = args.as_slice() {
+        let position = position
+            .parse()
+            .context("Balance requires a number between -1 and +1")?;
+        return match *kind {
+            "app" => client.set_app_balance(key, position),
+            "stream" => client.set_stream_balance(key, position),
+            "output" => client.set_output_balance(key, position),
+            _ => bail!("Choose app, stream, or output"),
+        };
+    }
+    if let ["loudness", output, seconds] = args.as_slice() {
+        return loudness::measure(&client, output, seconds.parse()?);
+    }
     if args == ["shortcuts"] {
         return client.configure_shortcuts();
     }
@@ -58,15 +81,34 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let ["spectrum", key, channel] = args.as_slice() {
+    if let ["output-spectrum", key, channel, size, window] = args.as_slice() {
         let channel = channel
             .parse::<u32>()?
             .checked_sub(1)
             .context("Channel numbers start at 1")?;
-        println!(
-            "{}",
-            serde_json::to_string(&client.spectrum(key, channel)?)?
-        );
+        let window = tributary_sdk::spectrum::WindowFunction::parse(window)?;
+        let (pre, post) = client.analyze_output(key, channel, size.parse()?, window)?;
+        println!("{}", serde_json::json!({ "pre": pre, "post": post }));
+        return Ok(());
+    }
+    if let [command @ ("spectrum" | "output-spectrum"), key, channel] = args.as_slice() {
+        let channel = channel
+            .parse::<u32>()?
+            .checked_sub(1)
+            .context("Channel numbers start at 1")?;
+        if *command == "output-spectrum" {
+            let (pre, post) = client.output_spectrum(key, channel)?;
+            println!("{}", serde_json::json!({ "pre": pre, "post": post }));
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string(&client.spectrum(key, channel)?)?
+            );
+        }
+        return Ok(());
+    }
+    if let ["output-levels", key] = args.as_slice() {
+        println!("{}", serde_json::to_string(&client.output_levels(key)?)?);
         return Ok(());
     }
     if let ["levels", key] = args.as_slice() {
@@ -80,6 +122,27 @@ fn main() -> Result<()> {
     }
     if args == ["peaks"] {
         println!("{}", serde_json::to_string_pretty(&client.peaks()?)?);
+        return Ok(());
+    }
+    if let ["profile-capture", stage, key, channel, rest @ ..] = args.as_slice() {
+        use tributary_sdk::mixer::matching::capture_profile;
+        anyhow::ensure!(rest.len() <= 1, "{HELP}");
+        let windows = rest.first().map(|v| v.parse()).transpose()?.unwrap_or(16);
+        anyhow::ensure!((1..=128).contains(&windows), "Use 1–128 FFT windows");
+        let channel = channel
+            .parse::<u32>()?
+            .checked_sub(1)
+            .context("Channel numbers start at 1")?;
+        let mut frames = Vec::with_capacity(windows);
+        for _ in 0..windows {
+            frames.push(match *stage {
+                "route" => client.spectrum(key, channel)?,
+                "pre" => client.output_spectrum(key, channel)?.0,
+                "post" => client.output_spectrum(key, channel)?.1,
+                _ => bail!("Expected route, pre or post"),
+            });
+        }
+        println!("{}", serde_json::to_string(&capture_profile(&frames)?)?);
         return Ok(());
     }
     let mut snapshot = client.snapshot().context("Contacting tributaryd")?;
@@ -97,9 +160,97 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        ["dynamic", output, band, values @ ..] => {
+            use tributary_sdk::mixer::{DynamicEq, EqChannel, FilterShape};
+            let state = client.status()?.mixer.context("Mixer is unavailable")?;
+            let target = state
+                .outputs
+                .iter()
+                .find(|item| item.key == *output)
+                .context("Unknown output")?;
+            let mut eq = config.output_equalizer(output);
+            let index = band
+                .parse::<usize>()?
+                .checked_sub(1)
+                .context("Band numbers start at 1")?;
+            let band = eq.bands.get_mut(index).context("Band does not exist")?;
+            band.dynamic = match values {
+                ["off"] => None,
+                [threshold, range, attack, release] => {
+                    anyhow::ensure!(
+                        target.stereo_eq
+                            && band.channel == EqChannel::Linked
+                            && band.shape == FilterShape::Bell,
+                        "Dynamics requires a linked bell on a stereo FL/FR output"
+                    );
+                    Some(DynamicEq {
+                        threshold_db: threshold.parse()?,
+                        range_db: range.parse()?,
+                        attack_ms: attack.parse()?,
+                        release_ms: release.parse()?,
+                    })
+                }
+                _ => bail!("{HELP}"),
+            };
+            config.set_output_equalizer(output, eq);
+        }
         ["export"] => {
             println!("{}", serde_json::to_string_pretty(config)?);
             return Ok(());
+        }
+        [command @ ("eq-fit" | "eq-match"), output, rate, rest @ ..] => {
+            use tributary_sdk::mixer::matching::{Profile, fit_profile};
+            anyhow::ensure!(!output.is_empty(), "An output key is required");
+            let read = |file: &str| -> Result<Profile> {
+                Ok(serde_json::from_reader(
+                    std::fs::File::open(file).with_context(|| format!("Opening {file}"))?,
+                )?)
+            };
+            let (target, source, options) = if *command == "eq-match" {
+                let [source, target, opts @ ..] = rest else {
+                    bail!("{HELP}")
+                };
+                (read(target)?, Some(read(source)?), opts)
+            } else {
+                (serde_json::from_reader(io::stdin().lock())?, None, rest)
+            };
+            anyhow::ensure!(options.len() <= 2, "{HELP}");
+            let bands = options.first().map(|s| s.parse()).transpose()?.unwrap_or(8);
+            let limit = options
+                .get(1)
+                .map(|s| s.parse())
+                .transpose()?
+                .unwrap_or(12.);
+            let fit = fit_profile(&target, source.as_ref(), rate.parse()?, bands, limit)?;
+            config.set_output_equalizer(output, fit.equalizer.clone());
+            client.replace(snapshot.revision, config)?;
+            println!("{}", serde_json::to_string_pretty(&fit)?);
+            return Ok(());
+        }
+        ["limit", key, "off"] => {
+            config.output_limiters.remove(*key);
+        }
+        ["limit", key, db] => {
+            config
+                .output_limiters
+                .insert((*key).to_owned(), db.parse()?);
+        }
+        ["eq-bypass-all", enabled] => config.bypass_output_processing = enabled.parse()?,
+        ["eq-export", output] => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&config.output_equalizer(output))?
+            );
+            return Ok(());
+        }
+        ["eq-import", output] => {
+            anyhow::ensure!(!output.is_empty(), "An output key is required");
+            let eq: tributary_sdk::mixer::Equalizer = serde_json::from_reader(io::stdin().lock())?;
+            eq.validate()?;
+            config.set_output_equalizer(output, eq);
+        }
+        ["eq-reset", output] => {
+            config.set_output_preset(output, tributary_sdk::mixer::EqPreset::Flat)
         }
         ["import"] => {
             let mut input = String::new();

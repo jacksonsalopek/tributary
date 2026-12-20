@@ -11,7 +11,6 @@ use std::{
     time::Duration,
 };
 use tributary_sdk::{
-    Snapshot,
     model::Config,
     shortcuts::{
         ShortcutAction, ShortcutBackend, ShortcutChord, ShortcutSettings, actions, suggested_chords,
@@ -291,13 +290,13 @@ impl Desktop {
 pub struct Manager {
     file: PathBuf,
     program: PathBuf,
-    state: Arc<Mutex<Snapshot>>,
+    state: crate::SharedSnapshot,
     operation: Mutex<()>,
     watching: Once,
 }
 
 impl Manager {
-    pub fn new(config: &Path, state: Arc<Mutex<Snapshot>>) -> Result<Arc<Self>> {
+    pub fn new(config: &Path, state: crate::SharedSnapshot) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             file: config.with_file_name("shortcuts.json"),
             program: env::current_exe()?.with_file_name("tributaryctl"),

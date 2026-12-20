@@ -2,34 +2,37 @@ mod app_icons;
 mod app_picker;
 mod appearance_settings;
 mod controls;
+mod equalizer;
 mod input;
+mod layout;
 mod meter_layer;
 mod meter_motion;
+mod mixer;
 mod portal;
 mod service;
 mod shortcuts;
 mod sidebar;
 mod theme;
 mod volume;
+mod windows;
 mod wiring;
 use theme::palette;
+use windows::Workspace;
 
 use controls::{glyph, hint, icon_button, icons, switch};
-use gio::prelude::*;
-use gpui::{
-    App, Application, Bounds, Context, Entity, Focusable, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
-};
+use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px, rgb};
 use input::TextInput;
+use layout::Patchbay;
 use meter_layer::{MeterLayer, MeterTracks, WindowRoot};
 use std::{
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tributary_sdk::channels::{channel_label, display_channel_name, endpoint_labels};
 use tributary_sdk::metering::{self, VuLevels};
 use tributary_sdk::{
-    Client, EndpointKind, Snapshot, Status,
+    EndpointKind, Status,
     model::{
         Config, Controls, Device, Monitor, Preferences, Source, SourceKind, Wire,
         default_channel_name,
@@ -39,67 +42,7 @@ use tributary_sdk::{
 const APP_ID: &str = "audio.fluid.Tributary";
 
 fn main() {
-    let registration = gio::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
-    if registration.register(gio::Cancellable::NONE).is_ok() && registration.is_remote() {
-        registration.activate();
-        return;
-    }
-
-    let application = Application::new().with_assets(controls::Icons);
-    application.run(|cx: &mut App| {
-        theme::start(cx);
-        app_icons::start(cx);
-        input::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let handle = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(360.), px(420.))),
-                    window_decorations: (cx.compositor_name() == "Wayland")
-                        .then_some(gpui::WindowDecorations::Client),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window.set_app_id(APP_ID);
-                    window.set_window_title("Tributary");
-                    let view = cx.new(|cx| View::new(window, cx));
-                    window.focus(&view.read(cx).focus);
-                    let meters = view.read(cx).meter_layer.clone();
-                    cx.new(|_| WindowRoot {
-                        editor: view,
-                        meters,
-                    })
-                },
-            )
-            .expect("open Tributary window");
-        let activation = Rc::new(std::cell::Cell::new(false));
-        registration.connect_activate({
-            let activation = activation.clone();
-            move |_| activation.set(true)
-        });
-        cx.spawn(async move |cx| {
-            let _registration = registration;
-            let glib = gio::glib::MainContext::default();
-            loop {
-                while glib.pending() {
-                    glib.iteration(false);
-                }
-                if activation.replace(false) {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
-                }
-                gpui::Timer::after(Duration::from_millis(40)).await;
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+    windows::run();
 }
 
 type Edit = Rc<dyn Fn(&mut Config)>;
@@ -131,15 +74,16 @@ enum Dialog {
 
 struct Notice {
     text: String,
-    undo: Option<(u64, Config)>,
+    undo: Option<(u64, Arc<Config>)>,
     expires: Instant,
 }
 
 struct View {
-    client: Option<Client>,
-    snapshot: Option<Snapshot>,
+    workspace_kind: Workspace,
+    model: service::Model,
+    state: service::State,
     selected: Option<String>,
-    status: Status,
+    meter_task: Option<gpui::Task<()>>,
     levels: VuLevels,
     meter_tracks: MeterTracks,
     meter_layer: Entity<MeterLayer>,
@@ -148,15 +92,32 @@ struct View {
     selected_cable: Option<wiring::CableSelection>,
     cable_drag: Option<wiring::CableDrag>,
     volume_drag: Option<volume::Drag>,
+    balance_drag: Option<mixer::BalanceDrag>,
+    workspace_scroll: gpui::ScrollHandle,
+    source_column: layout::RouteColumn,
+    monitor_column: layout::RouteColumn,
+    console_scroll: gpui::ScrollHandle,
+    mixer_split: mixer::MixerSplit,
+    running_apps: Vec<mixer::running::App>,
+    _running_task: Option<gpui::Task<()>>,
+    expanded_playback_app: Option<String>,
+    popup: Option<mixer::menu::Popup>,
+    eq: equalizer::Editor,
+    eq_curves: Entity<equalizer::CurveLayer>,
+    output_spectrum: Entity<equalizer::SpectrumLayer>,
+    output_vu: Entity<equalizer::OutputVu>,
+    output_levels: Entity<equalizer::LevelPanel>,
+    level_details: Entity<equalizer::LevelDetails>,
     sidebar: sidebar::Sidebar,
     narrow_editor: bool,
+    show_monitors: bool,
     shortcut_setup_pending: bool,
     focus: gpui::FocusHandle,
     dialog_focus: gpui::FocusHandle,
 }
 
 impl View {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(workspace_kind: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.on_focus_lost(window, |view, window, _| {
             let anchor = if view.dialog.is_some() {
                 &view.dialog_focus
@@ -168,45 +129,47 @@ impl View {
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             view.shortcut_window_activation(window.is_window_active(), cx);
-            if !window.is_window_active() && (view.sidebar.cancel_resize() || view.cancel_volume())
-            {
+            view.follow_spectrum(window, cx);
+            if !window.is_window_active() && view.popup.take().is_some() {
+                cx.notify();
+            }
+            if !window.is_window_active() && view.cancel_drag() {
                 cx.notify();
             }
         })
         .detach();
-        let (sender, receiver) = async_channel::bounded(1);
-        let frames = cx.background_spawn(service::watch(sender));
-        cx.spawn(async move |view, cx| {
-            let _frames = frames;
-            while let Ok(update) = receiver.recv().await {
-                if view
-                    .update(cx, |this, cx| {
-                        let changed = this.apply_update(update, cx);
-                        let expired = this
-                            .notice
-                            .as_ref()
-                            .is_some_and(|notice| Instant::now() >= notice.expires);
-                        if expired {
-                            this.notice = None;
-                        }
-                        if changed || expired {
+        let model = cx.global::<service::Model>().clone();
+        let state = model.attach(cx.weak_entity());
+        let running_task = (workspace_kind == Workspace::Mixer).then(|| {
+            let (sender, receiver) = async_channel::bounded(1);
+            let running = cx.background_spawn(mixer::running::watch(
+                sender,
+                cx.compositor_name() == "Wayland",
+            ));
+            cx.spawn(async move |view, cx| {
+                let _running = running;
+                while let Ok(apps) = receiver.recv().await {
+                    if view
+                        .update(cx, |this, cx| {
+                            this.running_apps = apps;
                             cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+        });
+        let output_levels = cx.new(|_| equalizer::LevelPanel::default());
         let meter_tracks = MeterTracks::default();
         let meter_layer = cx.new(|_| MeterLayer(meter_tracks.clone()));
-        Self {
-            client: None,
-            snapshot: None,
+        let mut view = Self {
+            workspace_kind,
+            model,
+            state: Default::default(),
             selected: None,
-            status: Status::default(),
+            meter_task: None,
             levels: VuLevels::new(),
             meter_tracks,
             meter_layer,
@@ -215,87 +178,158 @@ impl View {
             selected_cable: None,
             cable_drag: None,
             volume_drag: None,
+            balance_drag: None,
+            workspace_scroll: Default::default(),
+            source_column: Default::default(),
+            monitor_column: Default::default(),
+            console_scroll: gpui::ScrollHandle::new(),
+            mixer_split: mixer::MixerSplit::new(cx),
+            running_apps: Vec::new(),
+            _running_task: running_task,
+            expanded_playback_app: None,
+            popup: None,
+            eq: Default::default(),
+            eq_curves: cx.new(|_| Default::default()),
+            output_spectrum: cx.new(|_| Default::default()),
+            output_vu: cx.new(|_| Default::default()),
+            level_details: cx.new(|cx| equalizer::LevelDetails::new(output_levels.clone(), cx)),
+            output_levels,
             sidebar: sidebar::Sidebar::new(cx),
-            narrow_editor: false,
+            narrow_editor: true,
+            show_monitors: false,
             shortcut_setup_pending: false,
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
-        }
+        };
+        view.apply_state(state, cx);
+        view
     }
 
-    fn apply_update(&mut self, update: service::Update, cx: &mut Context<Self>) -> bool {
-        match update {
-            service::Update::Configuration(snapshot) => {
-                // A signal can have been read before a more recent local write.
-                if self
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|old| old.revision >= snapshot.revision)
-                {
-                    return false;
-                }
+    fn apply_state(&mut self, state: service::State, cx: &mut Context<Self>) -> bool {
+        let changed = self.state.generation != state.generation;
+        let old = &self.state.status;
+        let new = &state.status;
+        // Keep both views on the same snapshot without rebuilding the
+        // patchbay on every desktop fader or dynamic EQ measurement.
+        let status_changed = !Arc::ptr_eq(old, new)
+            && (old.connected != new.connected
+                || old.error != new.error
+                || old.endpoints != new.endpoints
+                || match self.workspace_kind {
+                    Workspace::Routing => old.live_routes != new.live_routes,
+                    Workspace::Mixer => old.mixer != new.mixer,
+                });
+        let applying = self.state.applying() != state.applying();
+        if changed {
+            if let Some(snapshot) = &state.snapshot {
                 if self
                     .volume_drag
                     .as_ref()
-                    .is_some_and(|drag| !drag.still_current(&snapshot.config))
+                    .is_some_and(|d| !d.still_current(&snapshot.config))
                 {
                     self.volume_drag = None;
                 }
                 if let Some(Dialog::Shortcuts(setup)) = &mut self.dialog {
                     setup.configuration_changed(&snapshot.config);
                 }
-                if let Some(Dialog::Settings(settings)) = &mut self.dialog {
-                    settings
-                        .general
-                        .get_or_insert_with(|| snapshot.config.preferences.clone());
-                }
-                self.snapshot = Some(snapshot);
-                self.fix_selection();
-                if self
-                    .notice
-                    .as_ref()
-                    .is_some_and(|notice| notice.undo.is_some())
+                if let Some(Dialog::Settings(settings)) = &mut self.dialog
+                    && (settings.general.is_none()
+                        || self
+                            .state
+                            .snapshot
+                            .as_ref()
+                            .is_none_or(|s| s.config.preferences != snapshot.config.preferences))
                 {
-                    self.notice = None;
+                    settings.general = Some(snapshot.config.preferences.clone());
                 }
-                true
-            }
-            service::Update::Status(status) => {
-                let changed = self.status != status;
-                self.status = status;
-                changed
-            }
-            service::Update::Levels(levels, interval) => {
-                if self
-                    .meter_tracks
-                    .update_levels(&levels, interval, &self.status)
-                {
-                    self.meter_layer.update(cx, |_, cx| cx.notify());
+                if let Some(previous) = &self.state.snapshot {
+                    self.eq
+                        .configuration_changed(&previous.config, &snapshot.config);
                 }
-                let activity_changed = self.snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.config.devices.iter().any(|device| {
-                        device_active(&self.levels, &device.id)
-                            != device_active(&levels, &device.id)
-                    })
-                });
-                self.levels = levels;
-                activity_changed
-            }
-            service::Update::Disconnected => {
-                let changed = self.snapshot.take().is_some()
-                    || self.status.connected
-                    || !self.levels.is_empty();
-                self.status = Status::default();
-                self.levels.clear();
+            } else {
+                self.eq = Default::default();
+                self.balance_drag = None;
                 self.volume_drag = None;
-                self.client = None;
-                changed
+                self.cable_drag = None;
+                self.selected_cable = None;
             }
+            if self.notice.as_ref().is_some_and(|n| n.undo.is_some()) {
+                self.notice = None;
+            }
+        }
+        if status_changed
+            && self
+                .state
+                .status
+                .mixer
+                .as_ref()
+                .and_then(|m| m.selected_output.as_ref())
+                != state
+                    .status
+                    .mixer
+                    .as_ref()
+                    .and_then(|m| m.selected_output.as_ref())
+        {
+            self.popup = None;
+            self.eq.target_changed();
+            self.balance_drag = None;
+        }
+        self.state = state;
+        if changed {
+            self.fix_selection();
+        }
+        self.follow_meters(cx);
+        changed || status_changed || applying
+    }
+
+    fn follow_meters(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.workspace_kind == Workspace::Routing
+            && self.state.status.connected
+            && self
+                .state
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.config.devices.iter().any(|d| d.enabled));
+        if !enabled {
+            if self.meter_task.take().is_some() {
+                self.apply_levels(VuLevels::new(), metering::METER_INTERVAL, cx);
+            }
+        } else if self.meter_task.is_none() {
+            let (sender, receiver) = async_channel::bounded(1);
+            let worker = cx.background_spawn(service::levels(sender));
+            self.meter_task = Some(cx.spawn(async move |view, cx| {
+                let _worker = worker;
+                while let Ok((levels, interval)) = receiver.recv().await {
+                    if view
+                        .update(cx, |this, cx| this.apply_levels(levels, interval, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
         }
     }
 
+    fn apply_levels(&mut self, levels: VuLevels, interval: Duration, cx: &mut Context<Self>) {
+        if self
+            .meter_tracks
+            .update_levels(&levels, interval, &self.state.status)
+        {
+            self.meter_layer.update(cx, |_, cx| cx.notify());
+        }
+        if self.state.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.config.devices.iter().any(|device| {
+                device_active(&self.levels, &device.id) != device_active(&levels, &device.id)
+            })
+        }) {
+            cx.notify();
+        }
+        self.levels = levels;
+    }
+
     fn fix_selection(&mut self) {
-        let Some(snapshot) = &self.snapshot else {
+        let Some(snapshot) = &self.state.snapshot else {
             return;
         };
         if !snapshot
@@ -313,7 +347,7 @@ impl View {
         }
     }
 
-    fn notice(&mut self, text: impl Into<String>, undo: Option<(u64, Config)>) {
+    fn notice(&mut self, text: impl Into<String>, undo: Option<(u64, Arc<Config>)>) {
         self.notice = Some(Notice {
             text: text.into(),
             undo,
@@ -321,19 +355,16 @@ impl View {
         });
     }
 
-    fn replace(&mut self, revision: u64, config: &Config) -> Option<u64> {
-        let result = (|| {
-            if self.client.is_none() {
-                self.client = Some(Client::connect()?);
+    fn replace(&mut self, generation: u64, config: Arc<Config>) -> bool {
+        match self.model.replace(generation, config) {
+            Ok(state) => {
+                self.state = state;
+                self.fix_selection();
+                true
             }
-            self.client.as_ref().unwrap().replace(revision, config)
-        })();
-        match result {
-            Ok(revision) => Some(revision),
             Err(error) => {
-                self.client = None;
-                self.notice(error.to_string(), None);
-                None
+                self.notice(error, None);
+                false
             }
         }
     }
@@ -353,22 +384,27 @@ impl View {
         edit: impl FnOnce(&mut Config) -> Result<(), &'static str>,
         deletion: Option<&str>,
     ) -> bool {
-        let Some(snapshot) = self.snapshot.as_ref() else {
+        let Some(snapshot) = self.state.snapshot.as_ref() else {
             self.notice("The Tributary service is unavailable", None);
             return false;
         };
-        let mut config = snapshot.config.clone();
+        let previous = snapshot.config.clone();
+        let mut config = (*previous).clone();
         if let Err(error) = edit(&mut config) {
             self.notice(error, None);
             return false;
         }
-        let Some(revision) = self.replace(snapshot.revision, &config) else {
+        // Keep invalid text drafts open. Persistence and the daemon's own
+        // validation run asynchronously after this local check.
+        if let Err(error) = config.validate() {
+            self.notice(error.to_string(), None);
             return false;
-        };
-        let previous = self.snapshot.replace(Snapshot { revision, config });
-        self.fix_selection();
-        if let Some((message, previous)) = deletion.zip(previous) {
-            self.notice(message, Some((revision, previous.config)));
+        }
+        if !self.replace(self.state.generation, Arc::new(config)) {
+            return false;
+        }
+        if let Some(message) = deletion {
+            self.notice(message, Some((self.state.generation, previous)));
         } else {
             self.notice = None;
         }
@@ -376,11 +412,8 @@ impl View {
     }
 
     fn undo(&mut self) {
-        if let Some((revision, config)) = self.notice.take().and_then(|notice| notice.undo)
-            && let Some(revision) = self.replace(revision, &config)
-        {
-            self.snapshot = Some(Snapshot { revision, config });
-            self.fix_selection();
+        if let Some((generation, config)) = self.notice.take().and_then(|notice| notice.undo) {
+            self.replace(generation, config);
         }
     }
 
@@ -441,15 +474,15 @@ impl View {
 
     fn name_dialog(
         &mut self,
-        device: Option<&Device>,
+        device: Option<&(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(device) = device {
-            let id = device.id.clone();
+        if let Some((id, name)) = device {
+            let id = id.clone();
             self.text_dialog(
                 "Rename Device",
-                &device.name,
+                name,
                 move |view, name| view.edit_device(&id, |device| device.name = name, None),
                 window,
                 cx,
@@ -487,7 +520,7 @@ impl View {
     }
 
     fn save_preferences(&mut self, preferences: Preferences, cx: &mut Context<Self>) -> bool {
-        let change_login = self.snapshot.as_ref().is_some_and(|snapshot| {
+        let change_login = self.state.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.config.preferences.start_at_login != preferences.start_at_login
         });
         if portal::sandboxed() && change_login {
@@ -526,7 +559,8 @@ impl View {
     }
 
     fn selected(&self) -> Option<&Device> {
-        self.snapshot
+        self.state
+            .snapshot
             .as_ref()?
             .config
             .device(self.selected.as_deref()?)
@@ -539,7 +573,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(revision) = self.snapshot.as_ref().map(|snapshot| snapshot.revision) else {
+        let Some(revision) = self.state.snapshot.as_ref().map(|_| self.state.generation) else {
             self.notice("The Tributary service is unavailable", None);
             return;
         };
@@ -555,6 +589,7 @@ impl View {
     }
     fn monitor_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let outputs = self
+            .state
             .status
             .endpoints
             .iter()
@@ -584,6 +619,7 @@ impl View {
 
     fn source_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let hardware = self
+            .state
             .status
             .endpoints
             .iter()
@@ -599,8 +635,9 @@ impl View {
                 )
             })
             .collect();
-        let apps = app_picker::choices(id, &self.status.endpoints);
+        let apps = app_picker::choices(id, &self.state.status.endpoints);
         let upstream = self
+            .state
             .snapshot
             .as_ref()
             .map(|snapshot| {
@@ -838,7 +875,12 @@ fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
         })
 }
 
-fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoElement {
+fn titlebar(
+    title: &'static str,
+    window: &Window,
+    show_hint: bool,
+    cx: &Context<View>,
+) -> impl IntoElement {
     let controls = window.window_controls();
     row()
         .gap_0()
@@ -859,7 +901,7 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
                         .size(px(18.))
                         .text_color(rgb(palette().accent_text)),
                 )
-                .child(heading("Tributary").text_sm())
+                .child(heading(title).text_sm())
                 .on_mouse_down(gpui::MouseButton::Left, move |event, window, _| {
                     if event.click_count == 2 && controls.maximize {
                         window.zoom_window();
@@ -911,6 +953,7 @@ fn titlebar(window: &Window, show_hint: bool, cx: &Context<View>) -> impl IntoEl
 impl gpui::Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.meter_tracks.begin_layout();
+        self.follow_spectrum(window, cx);
         let width = window.viewport_size().width;
         let narrow = sidebar::compact(width);
         if narrow {
@@ -923,38 +966,54 @@ impl gpui::Render for View {
         };
         let sidebar_width = self.sidebar.visible_width(width);
         let editor_width = if narrow { width } else { width - sidebar_width };
-        let stacked = editor_width < px(840.);
+        let patchbay = Patchbay::for_width(editor_width, self.show_monitors);
         let dialog_open = self.dialog.is_some();
-        self.clear_stale_cables(stacked);
+        self.clear_stale_cables(narrow && sidebar_open, patchbay);
         let client_decorations = matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
         );
         let resize_grip = matches!(window.window_decorations(), gpui::Decorations::Client { tiling } if !tiling.is_tiled())
             && !window.is_maximized();
-        let workspace = row()
-            .relative()
-            .size_full()
-            .gap_0()
-            .items_start()
-            .when(sidebar_open, |body| {
-                body.child(self.sidebar(narrow, sidebar_width, !client_decorations, cx))
-            })
-            .when(!narrow || self.narrow_editor, |body| {
-                body.child(self.workspace(narrow, stacked, window, cx))
-            })
-            .when(!narrow && !self.sidebar.collapsed && !dialog_open, |body| {
-                body.child(self.sidebar_divider(sidebar_width, cx))
-            })
-            .when(!sidebar_open && !dialog_open, |body| {
-                body.child(gpui::deferred(
-                    self.sidebar_toggle(false, narrow, cx)
-                        .absolute()
-                        .bottom_3()
-                        .left_3()
-                        .occlude(),
-                ))
-            });
+        let workspace = if self.workspace_kind == Workspace::Mixer {
+            self.begin_mixer_layout();
+            let mixer = if let Some(expanded) = self.expanded_eq(window, cx) {
+                self.mixer_split.cancel();
+                expanded
+            } else {
+                self.mixer(width, window.viewport_size().height, cx)
+            };
+            self.end_mixer_layout();
+            mixer.into_any_element()
+        } else {
+            row()
+                .relative()
+                .size_full()
+                .gap_0()
+                .items_start()
+                .when(sidebar_open, |body| {
+                    body.child(self.sidebar(narrow, sidebar_width, !client_decorations, cx))
+                })
+                .when(!narrow || self.narrow_editor, |body| {
+                    body.child(self.workspace(narrow, patchbay, window, cx))
+                })
+                .when(!narrow && !self.sidebar.collapsed && !dialog_open, |body| {
+                    body.child(self.sidebar_divider(sidebar_width, cx))
+                })
+                .when(
+                    !sidebar_open && !dialog_open && !patchbay.compact(),
+                    |body| {
+                        body.child(gpui::deferred(
+                            self.sidebar_toggle(false, narrow, cx)
+                                .absolute()
+                                .bottom_3()
+                                .left_3()
+                                .occlude(),
+                        ))
+                    },
+                )
+                .into_any_element()
+        };
         column()
             .gap_0()
             .size_full()
@@ -963,16 +1022,41 @@ impl gpui::Render for View {
             .text_color(rgb(palette().text))
             .text_sm()
             .track_focus(&self.focus)
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_mixer_split))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_mixer_split))
             .on_mouse_move(cx.listener(Self::move_sidebar))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
+            .on_mouse_move(cx.listener(Self::move_eq))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_eq))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_eq))
             .on_mouse_move(cx.listener(Self::move_volume))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_volume))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_volume))
+            .when(self.popup.is_some(), |root| root
+                .capture_key_down(cx.listener(Self::menu_key))
+                .on_scroll_wheel(cx.listener(|v, _, window, cx| {
+                    v.close_menu(window);
+                    cx.notify();
+                })))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                if view.popup.is_some() {
+                    return;
+                }
+                if view.mixer_split.resizing() && event.keystroke.key == "escape" {
+                    view.mixer_split.cancel();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if view.workspace_kind == Workspace::Mixer && view.dialog.is_none() && (view.graph_view_key(event, window) || view.eq_shortcut(event, cx)) {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "tab" => {
-                        if view.sidebar.cancel_resize() || view.cancel_volume() {
+                        if view.cancel_drag() {
                             cx.notify();
                         }
                         let backwards = event.keystroke.modifiers.shift;
@@ -993,12 +1077,12 @@ impl gpui::Render for View {
                         }
                         cx.stop_propagation();
                     }
-                    "b" if event.keystroke.modifiers.control && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.platform && view.dialog.is_none() && view.volume_drag.is_none() => {
+                    "b" if view.workspace_kind == Workspace::Routing && event.keystroke.modifiers.control && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.platform && view.dialog.is_none() && view.volume_drag.is_none() => {
                         view.toggle_sidebar(window);
                         cx.notify();
                         cx.stop_propagation();
                     }
-                    "escape" if view.sidebar.cancel_resize() || view.cancel_volume() => {
+                    "escape" if view.cancel_drag() => {
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -1028,8 +1112,10 @@ impl gpui::Render for View {
                     _ => {}
                 }
             }))
-            .when(client_decorations, |root| root.child(titlebar(window, self.show_workspace_hints(), cx)))
+            .when(client_decorations, |root| root.child(titlebar(self.workspace_kind.title(), window, self.show_workspace_hints(), cx)))
             .child(div().flex_1().min_h_0().child(workspace))
+            .when(self.workspace_kind == Workspace::Mixer, |root| root.child(self.balance_events(cx)))
+            .when_some(self.mixer_resize_overlay(cx), |root, overlay| root.child(overlay))
             .when(self.sidebar.resizing(), |root| root.child(div().absolute().inset_0().cursor(gpui::CursorStyle::ResizeLeftRight)))
             .when(resize_grip && !dialog_open, |root| {
                 root.child(div().absolute().bottom_0().right_0().size(px(13.))
@@ -1067,23 +1153,53 @@ impl gpui::Render for View {
 }
 
 impl View {
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let general = self
+            .state
+            .snapshot
+            .as_ref()
+            .map(|s| s.config.preferences.clone());
+        self.dialog = Some(Dialog::Settings(appearance_settings::Settings::new(
+            general, cx,
+        )));
+        window.focus(&self.dialog_focus);
+    }
+
+    fn cancel_drag(&mut self) -> bool {
+        self.mixer_split.cancel()
+            || self.sidebar.cancel_resize()
+            || self.cancel_balance()
+            || self.cancel_volume()
+            || self.cancel_eq_drag()
+    }
+
     fn show_workspace_hints(&self) -> bool {
         // GPUI can keep an already-visible tooltip over an occluding element.
         self.dialog.is_none()
+            && self.popup.is_none()
             && self.cable_drag.is_none()
+            && self.balance_drag.is_none()
             && self.volume_drag.is_none()
+            && !self.eq.dragging()
             && !self.sidebar.resizing()
+            && !self.mixer_split.resizing()
     }
 
     fn connection_status(&self, concise: bool) -> gpui::Stateful<gpui::Div> {
-        let (status, short, color) = if self.snapshot.is_none() {
-            ("Waiting for service", "Waiting", palette().muted)
-        } else if let Some(error) = &self.status.error {
-            (error.as_str(), "Audio error", palette().muted)
-        } else if self.status.connected {
-            ("PipeWire connected", "Connected", palette().accent)
+        let (status, short, color) = if self.state.snapshot.is_none() {
+            ("Waiting for service", "Waiting", 0x929baa)
+        } else if self.state.status.error.is_some() {
+            (
+                "Audio needs attention · see Diagnostics",
+                "Audio error",
+                0xef5350,
+            )
+        } else if self.state.applying() {
+            ("Applying audio changes…", "Applying…", 0xe6a126)
+        } else if self.state.status.connected {
+            ("Audio connected", "Connected", 0x22bc70)
         } else {
-            ("Connecting to PipeWire…", "Connecting…", palette().muted)
+            ("Connecting to audio…", "Connecting…", 0xe6a126)
         };
         row()
             .id("connection-status")
@@ -1114,6 +1230,7 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let devices = self
+            .state
             .snapshot
             .iter()
             .flat_map(|snapshot| &snapshot.config.devices)
@@ -1208,7 +1325,7 @@ impl View {
                                 .size(px(25.))
                                 .text_color(rgb(palette().accent_text)),
                         )
-                        .child(heading("Tributary").text_lg()),
+                        .child(heading("Routing").text_lg()),
                 )
             })
             .child(
@@ -1225,7 +1342,7 @@ impl View {
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM),
                     )
-                    .when(self.snapshot.is_some(), |bar| {
+                    .when(self.state.snapshot.is_some(), |bar| {
                         bar.child(icon_button(
                             "add-device",
                             icons::ADD,
@@ -1248,6 +1365,7 @@ impl View {
                     .when(
                         narrow
                             && self
+                                .state
                                 .snapshot
                                 .as_ref()
                                 .is_some_and(|s| s.config.devices.is_empty()),
@@ -1271,6 +1389,14 @@ impl View {
                     .child(self.sidebar_toggle(true, narrow, cx))
                     .child(self.connection_status(true).ml_2().flex_1())
                     .child(icon_button(
+                        "open-mixer",
+                        "gain.svg",
+                        "Open Mixer",
+                        self.show_workspace_hints(),
+                        cx,
+                        |_, _, cx| cx.defer(|cx| windows::open(Workspace::Mixer, cx)),
+                    ))
+                    .child(icon_button(
                         "shortcuts",
                         icons::KEYBOARD,
                         "Global Shortcuts",
@@ -1284,14 +1410,7 @@ impl View {
                         "Settings",
                         self.show_workspace_hints(),
                         cx,
-                        |view, window, cx| {
-                            let general =
-                                view.snapshot.as_ref().map(|s| s.config.preferences.clone());
-                            view.dialog = Some(Dialog::Settings(
-                                appearance_settings::Settings::new(general, cx),
-                            ));
-                            window.focus(&view.dialog_focus);
-                        },
+                        Self::open_settings,
                     )),
             )
     }
@@ -1299,30 +1418,33 @@ impl View {
     fn workspace(
         &self,
         narrow: bool,
-        stacked: bool,
+        patchbay: Patchbay,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.selected().zip(self.snapshot.as_ref());
+        let selected = self.selected().zip(self.state.snapshot.as_ref());
         column()
             .id("workspace")
+            .track_scroll(&self.workspace_scroll)
             .min_w_0()
             .flex_1()
             .h_full()
             .gap_0()
-            .overflow_y_scroll()
+            .when(!patchbay.compact() || selected.is_none(), |editor| editor.overflow_y_scroll())
             .when_some(selected, |editor, (device, snapshot)| {
                 editor
-                    .child(self.device_header(device, narrow, cx))
-                    .child(div().p(if narrow { px(14.) } else { px(22.) }).child(
-                        self.device_editor(device, &snapshot.config, stacked, window, cx)
-                    ))
+                    .child(self.device_header(device, narrow, patchbay, cx))
+                    .child(div()
+                        .p(if patchbay.compact() { px(10.) } else { px(22.) })
+                        .when(patchbay.compact(), |d| d.flex_1().min_h_0())
+                        .child(self.device_editor(device, &snapshot.config, patchbay, window, cx)))
             })
             .when(selected.is_none(), |editor| {
                 editor
                     .when(narrow || self.sidebar.collapsed, |editor| editor.child(row().justify_end().px_3().py_2()
+                        .when(patchbay.compact(), |r| r.justify_between().child(self.sidebar_toggle(false, narrow, cx)))
                         .child(self.connection_status(false))))
-                    .when(self.snapshot.is_some(), |editor| editor.child(
+                    .when(self.state.snapshot.is_some(), |editor| editor.child(
                         column().p_5().gap_2().items_start()
                             .child(heading("Create a virtual device").text_xl())
                             .child(subdued("Combine applications and input devices into a device other apps can use."))
@@ -1330,30 +1452,40 @@ impl View {
                     ))
             })
             // Leave room to scroll the final control above the floating sidebar button.
-            .when(narrow || self.sidebar.collapsed, |editor| {
+            .when(self.sidebar.collapsed && !patchbay.compact(), |editor| {
                 editor.child(div().h(px(56.)).flex_shrink_0())
             })
     }
 
-    fn device_header(&self, device: &Device, narrow: bool, cx: &Context<Self>) -> gpui::Div {
-        let rename = device.clone();
+    fn device_header(
+        &self,
+        device: &Device,
+        narrow: bool,
+        patchbay: Patchbay,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let rename = (device.id.clone(), device.name.clone());
         let delete = device.id.clone();
         column()
             .gap_1()
-            .px(if narrow { px(14.) } else { px(22.) })
-            .py(if narrow { px(12.) } else { px(18.) })
+            .px(if patchbay.compact() { px(10.) } else { px(22.) })
+            .py(if patchbay.compact() { px(10.) } else { px(18.) })
             .flex_shrink_0()
             .border_b_1()
             .border_color(rgb(palette().border))
             .child(
                 row()
                     .gap_2()
+                    .when(
+                        patchbay.compact() && (narrow || self.sidebar.collapsed),
+                        |r| r.child(self.sidebar_toggle(false, narrow, cx)),
+                    )
                     .child(
                         heading(device.name.clone())
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(if narrow { px(22.) } else { px(28.) }),
+                            .text_size(if patchbay.compact() { px(22.) } else { px(28.) }),
                     )
                     .child(
                         row()
@@ -1387,13 +1519,45 @@ impl View {
             .child(
                 row()
                     .gap_3()
-                    .when(narrow, |meta| meta.flex_wrap())
-                    .child(
-                        subdued(format!("{} output channels", device.channels.len()))
-                            .text_xs()
-                            .flex_shrink_0(),
-                    )
-                    .when(narrow, |meta| meta.child(self.connection_status(false))),
+                    .when(patchbay.two_columns(), |meta| {
+                        let side = |id, label, monitors| {
+                            mixer::menu::segment(
+                                id,
+                                label,
+                                self.show_monitors == monitors,
+                                cx,
+                                move |view| {
+                                    view.show_monitors = monitors;
+                                },
+                            )
+                            .px_2()
+                            .h(px(30.))
+                        };
+                        meta.child(
+                            mixer::menu::segments()
+                                .bg(rgb(palette().panel))
+                                .child(side(
+                                    "sources",
+                                    format!("Sources ({})", device.sources.len()),
+                                    false,
+                                ))
+                                .child(side(
+                                    "monitors",
+                                    format!("Monitors ({})", device.monitors.len()),
+                                    true,
+                                )),
+                        )
+                    })
+                    .when(!narrow || !patchbay.two_columns(), |meta| {
+                        meta.child(
+                            subdued(format!("{} output channels", device.channels.len()))
+                                .text_xs()
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .when(narrow, |meta| {
+                        meta.child(self.connection_status(patchbay.two_columns()))
+                    }),
             )
     }
 
@@ -1401,40 +1565,31 @@ impl View {
         &self,
         device: &Device,
         config: &Config,
-        narrow: bool,
+        patchbay: Patchbay,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let add_pair = device.id.clone();
         let source_picker = device.id.clone();
         let monitor_picker = device.id.clone();
+        let compact = patchbay.compact();
         let layout = wiring::Layout::default();
-        let sources = device.sources.iter().map(|source| {
-            self.route_card(
-                device,
-                Route::source(source, device, config, &self.status),
-                &layout,
-                narrow,
-                window,
-                cx,
-            )
-        });
-        let monitors = device.monitors.iter().map(|monitor| {
-            self.route_card(
-                device,
-                Route::monitor(monitor, device, &self.status),
-                &layout,
-                narrow,
-                window,
-                cx,
-            )
-        });
+        let sources = device
+            .sources
+            .iter()
+            .map(|source| Route::source(source, device, config, &self.state.status));
+        let monitors = device
+            .monitors
+            .iter()
+            .map(|monitor| Route::monitor(monitor, device, &self.state.status));
+        let card = |route| self.route_card(device, route, &layout, compact, window, cx);
         let pairs = device
             .channels
             .chunks_exact(2)
             .enumerate()
             .map(|(pair, names)| {
                 let remove = device.id.clone();
+                let prefix = if compact { "Ch" } else { "Channels" };
                 let (labels, label_width) = channel_labels(names, pair * 2, window);
                 // Allow for the rename button’s border and padding and keep short names clickable.
                 let label_width = (label_width + px(6.)).max(px(24.));
@@ -1444,7 +1599,9 @@ impl View {
                     .flex_shrink_0()
                     .child(
                         row().h(px(42.)).px_3().justify_between().border_b_1().border_color(rgb(palette().control))
-                            .child(heading(format!("Channels {}–{}", pair * 2 + 1, pair * 2 + 2)).text_sm())
+                            .when(compact, |r| r.px_1().gap_0())
+                            .child(heading(format!("{prefix} {}–{}", pair * 2 + 1, pair * 2 + 2)).text_sm()
+                                .when(compact, |d| d.pl_1().text_xs()))
                             .when(device.channels.len() > 2, |header| header.child(icon_button("remove", icons::TRASH, "Remove channel pair", self.show_workspace_hints(), cx, move |view, window, _| {
                                     if view.commit(
                                         |config| config.remove_pair(&remove, pair),
@@ -1492,28 +1649,25 @@ impl View {
                             });
                         channel_row()
                             .px_1()
-                            .when(narrow, |row| row.px_3())
-                            .when(!narrow, |row| row.child(layout.port(
+                            .when(patchbay.shows_sources(), |row| row.child(layout.port(
                                 wiring::Socket::Input(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
                             .child(channel_readout(rename.min_w_0().overflow_hidden(), label_width, self.meter_track(&device.id, channel, device.enabled, self.dialog.is_none()), false))
-                            .when(!narrow, |row| row.child(layout.port(
+                            .when(patchbay.shows_monitors(), |row| row.child(layout.port(
                                 wiring::Socket::Output(channel as u8), label.clone().into(),
                                 &device.id, self, cx,
                             )))
                     }))
             });
-        let panel = || {
-            column()
-                .gap(px(10.))
-                .when(!narrow, |panel| panel.flex_1())
-                .when(narrow, |panel| panel.flex_shrink_0().w_full())
-        };
+        // A pixel basis keeps long names from claiming the output meter's
+        // space during the sidebar's intrinsic layout pass.
+        let panel = || column().gap(px(10.)).flex_1().flex_basis(px(0.)).min_h_0();
         let section = |title: &'static str| {
             row()
                 .justify_between()
                 .h(px(32.))
+                .flex_shrink_0()
                 .child(heading(title).text_color(rgb(palette().muted)))
         };
         let empty = |label: &'static str| {
@@ -1523,35 +1677,51 @@ impl View {
                 .bg(rgb(palette().panel))
                 .rounded_lg()
         };
-        let diagram = div()
+        let scroll = (!compact).then_some(&self.workspace_scroll);
+        div()
             .relative()
+            .w_full()
             .flex()
-            .gap(if narrow { px(18.) } else { px(44.) })
-            .when(narrow, |row| row.flex_col())
-            .when(!narrow, |row| row.items_start())
+            .gap(if compact { px(24.) } else { px(44.) })
+            .when(compact, |row| row.h_full())
+            .when(!compact, |row| row.items_start())
+            .when(patchbay.shows_sources(), |diagram| {
+                diagram.child(
+                    panel()
+                        .child(section("Sources").child(icon_button(
+                            "add-source",
+                            icons::ADD,
+                            "Add source",
+                            self.show_workspace_hints(),
+                            cx,
+                            move |view, window, cx| view.source_picker(&source_picker, window, cx),
+                        )))
+                        .when(device.sources.is_empty(), |panel| {
+                            panel.child(empty("No sources"))
+                        })
+                        .child(self.source_column.populate(
+                            "source-list",
+                            sources,
+                            scroll,
+                            window,
+                            card,
+                        )),
+                )
+            })
             .child(
                 panel()
-                    .child(section("Sources").child(icon_button(
-                        "add-source",
-                        icons::ADD,
-                        "Add source",
-                        self.show_workspace_hints(),
-                        cx,
-                        move |view, window, cx| view.source_picker(&source_picker, window, cx),
-                    )))
-                    .when(device.sources.is_empty(), |panel| {
-                        panel.child(empty("No sources"))
-                    })
-                    .children(sources),
-            )
-            .child(
-                panel()
-                    .when(!narrow, |mut panel| {
-                        panel.style().flex_grow = Some(0.68);
+                    .map(|mut panel| {
+                        panel.style().flex_grow =
+                            Some(if patchbay.two_columns() { 0.56 } else { 0.68 });
                         panel
                     })
                     .child(
-                        section("Output Channels").when(device.channels.len() < 64, |header| {
+                        section(if compact {
+                            "Outputs"
+                        } else {
+                            "Output Channels"
+                        })
+                        .when(device.channels.len() < 64, |header| {
                             header.child(icon_button(
                                 "add-pair",
                                 icons::ADD,
@@ -1585,27 +1755,36 @@ impl View {
                     .child(
                         channel_bank("output-banks", device.channels.len())
                             .gap(px(10.))
+                            .when(compact, |bank| bank.max_h_full().overflow_y_scroll())
                             .children(pairs),
                     ),
             )
-            .child(
-                panel()
-                    .child(section("Monitors").child(icon_button(
-                        "add-monitor",
-                        icons::ADD,
-                        "Add monitor",
-                        self.show_workspace_hints(),
-                        cx,
-                        move |view, window, cx| view.monitor_picker(&monitor_picker, window, cx),
-                    )))
-                    .when(device.monitors.is_empty(), |panel| {
-                        panel.child(empty("No monitors"))
-                    })
-                    .children(monitors),
-            );
-        diagram.when(!narrow, |diagram| {
-            diagram.child(layout.canvas(device, self, cx))
-        })
+            .when(patchbay.shows_monitors(), |diagram| {
+                diagram.child(
+                    panel()
+                        .child(section("Monitors").child(icon_button(
+                            "add-monitor",
+                            icons::ADD,
+                            "Add monitor",
+                            self.show_workspace_hints(),
+                            cx,
+                            move |view, window, cx| {
+                                view.monitor_picker(&monitor_picker, window, cx)
+                            },
+                        )))
+                        .when(device.monitors.is_empty(), |panel| {
+                            panel.child(empty("No monitors"))
+                        })
+                        .child(self.monitor_column.populate(
+                            "monitor-list",
+                            monitors,
+                            scroll,
+                            window,
+                            card,
+                        )),
+                )
+            })
+            .child(layout.canvas(device, self, cx))
     }
 
     fn route_card(
@@ -1613,7 +1792,7 @@ impl View {
         device: &Device,
         route: Route,
         layout: &wiring::Layout,
-        narrow: bool,
+        compact: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -1647,32 +1826,25 @@ impl View {
                         .child(label);
                     channel_row()
                         .px_3()
-                        .when(!narrow && !monitor, |r| r.pr_1())
-                        .when(!narrow && monitor, |r| r.pl_1())
-                        .when(monitor, |r| r.flex_row_reverse())
+                        .when(!monitor, |r| r.pr_1())
+                        .when(monitor, |r| r.pl_1().flex_row_reverse())
                         .child(channel_readout(
                             name,
                             label_width,
                             self.meter_track(&key, index, enabled, self.dialog.is_none()),
                             monitor,
                         ))
-                        .when(!narrow, |r| r.child(jack))
+                        .child(jack)
                 }))
         };
         let capture = (device.id.clone(), route.id.clone());
         patch_node()
+            .flex_shrink_0()
             .when(!enabled, |card| card.opacity(INACTIVE_ROUTE_OPACITY))
             .id(gpui::SharedString::from(route.id.clone()))
-            .child(self.route_header(device, &route, colors, cx))
-            .when(route.source_waiting, |card| {
-                card.child(
-                    subdued(if route.capture_mute.is_some() {
-                        "Waiting for application audio"
-                    } else {
-                        "Waiting for input device"
-                    })
-                    .px_2(),
-                )
+            .child(self.route_header(device, &route, colors, compact, cx))
+            .when(route.waiting_for_input(), |card| {
+                card.child(subdued("Waiting for input device").px_2())
             })
             .child(ports())
             .child(
@@ -1686,6 +1858,7 @@ impl View {
                 card.child(
                     row()
                         .px_3()
+                        .when(compact, |r| r.px_2().text_xs())
                         .py_1()
                         .justify_between()
                         .border_t_1()
@@ -1731,6 +1904,7 @@ impl View {
         device: &Device,
         route: &Route,
         colors: theme::Palette,
+        compact: bool,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let toggle_id = (device.id.clone(), route.id.clone());
@@ -1742,6 +1916,7 @@ impl View {
         row()
             .h(px(42.))
             .px_3()
+            .when(compact, |r| r.px_1().gap_1())
             .border_b_1()
             .border_color(rgb(palette().control))
             .child(
@@ -1749,11 +1924,18 @@ impl View {
                     .id("route-name")
                     .flex_1()
                     .min_w_0()
+                    .when(compact, |r| r.pl_1().gap_1().text_xs())
                     .child(if let Some(app) = &route.app {
-                        app.icon(route.enabled(device)).into_any_element()
+                        app.icon(route.enabled(device) && !route.source_waiting)
+                            .into_any_element()
                     } else {
                         glyph(route.icon)
                             .size(px(20.))
+                            .when(
+                                route.monitor.is_some()
+                                    && theme::contrast(0xffffff, palette().card) < 3.,
+                                |icon| icon.rounded_sm().bg(rgb(0x33373c)),
+                            )
                             .text_color(rgb(match route.monitor {
                                 Some(state) => state.color(),
                                 None if route.enabled(device) => palette().accent,
@@ -1763,10 +1945,7 @@ impl View {
                     })
                     .child(heading(route.name.clone()).min_w_0().truncate())
                     .when(self.show_workspace_hints(), |name| {
-                        name.tooltip(controls::tooltip(
-                            route.name.clone(),
-                            route.monitor.map(MonitorConnection::description),
-                        ))
+                        name.tooltip(controls::tooltip(route.name.clone(), route.description()))
                     }),
             )
             .child(
@@ -1942,7 +2121,7 @@ impl View {
                     let choices = filtered.into_iter().map(|(index, choice)| {
                         let edit = choice.edit.clone();
                         controls::action(("choice", index), cx, move |view, window, _| {
-                            if view.snapshot.as_ref().map(|snapshot| snapshot.revision)
+                            if view.state.snapshot.as_ref().map(|_| view.state.generation)
                                 != Some(revision)
                             {
                                 view.notice(
@@ -2099,21 +2278,14 @@ impl MonitorConnection {
     fn icon(self) -> &'static str {
         match self {
             Self::Connected => icons::OUTPUT,
-            Self::Disabled | Self::DeviceDisabled => icons::OUTPUT_OFF,
-            Self::Unwired => icons::WIRING,
-            Self::WaitingForDevice | Self::Connecting | Self::ServiceUnavailable => {
-                icons::UNPLUGGED
-            }
+            _ => icons::OUTPUT_OFF,
         }
     }
 
     fn color(self) -> u32 {
         match self {
-            Self::Connected => palette().accent,
-            Self::Disabled | Self::DeviceDisabled | Self::Unwired => palette().muted,
-            Self::WaitingForDevice | Self::Connecting | Self::ServiceUnavailable => {
-                palette().meter_warning
-            }
+            Self::Connected => 0xffffff,
+            _ => 0x9b9b9b,
         }
     }
 
@@ -2145,6 +2317,18 @@ struct Route {
 }
 
 impl Route {
+    fn waiting_for_input(&self) -> bool {
+        self.source_waiting && self.app.is_none()
+    }
+
+    fn description(&self) -> Option<&'static str> {
+        if self.source_waiting && self.app.is_some() {
+            Some("Waiting for application audio")
+        } else {
+            self.monitor.map(MonitorConnection::description)
+        }
+    }
+
     fn enabled(&self, device: &Device) -> bool {
         device.enabled && self.controls.enabled
     }
@@ -2254,8 +2438,59 @@ impl Route {
 }
 
 #[cfg(test)]
-mod monitor_tests {
+mod route_tests {
     use super::*;
+
+    #[test]
+    fn waiting_for_an_app_only_changes_its_header() {
+        let device = Device::new("Mix", 2);
+        let app = Source::new(
+            "Player",
+            SourceKind::Application {
+                property: tributary_sdk::model::AppProperty::Name,
+                value: "Player".into(),
+                mute_when_capturing: false,
+            },
+            2,
+            2,
+        );
+        let input = Source::new("Mic", SourceKind::Hardware { node: "mic".into() }, 2, 2);
+        let mut status = Status::default();
+        let route = |source: &Source, status: &Status| {
+            Route::source(source, &device, &Config::default(), status)
+        };
+        let waiting = route(&app, &status);
+        assert_eq!(waiting.description(), Some("Waiting for application audio"));
+        assert!(!waiting.waiting_for_input());
+        assert!(route(&input, &status).waiting_for_input());
+
+        status
+            .live_routes
+            .insert(metering::route_key(&device.id, &app.id));
+        let live = route(&app, &status);
+        assert_eq!(live.description(), None);
+        assert!(!live.waiting_for_input());
+        assert_eq!(waiting.inputs, live.inputs);
+    }
+
+    #[test]
+    fn monitor_icon_is_neutral_and_slashed_until_connected() {
+        use MonitorConnection::*;
+        assert_eq!(
+            (Connected.icon(), Connected.color()),
+            (icons::OUTPUT, 0xffffff)
+        );
+        for state in [
+            WaitingForDevice,
+            Connecting,
+            Unwired,
+            Disabled,
+            DeviceDisabled,
+            ServiceUnavailable,
+        ] {
+            assert_eq!((state.icon(), state.color()), (icons::OUTPUT_OFF, 0x9b9b9b));
+        }
+    }
 
     #[test]
     fn monitor_connection_follows_routing_and_hardware_independently_of_signal() {

@@ -1,10 +1,19 @@
 [Desktop Entry]
 Type=Application
 Name=Tributary
-Comment=Create and route virtual audio devices
+Comment=Mix playback, equalize outputs and route virtual audio devices
 Exec=tributary-launch
 Icon=audio.fluid.Tributary
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=PipeWire;Loopback;Audio;Routing;Virtual Device;
+Keywords=Mixer;Equalizer;Audio;Routing;Virtual Device;
 StartupNotify=true
+Actions=Mixer;Routing;
+
+[Desktop Action Mixer]
+Name=Open Mixer
+Exec=tributary-launch --mixer
+
+[Desktop Action Routing]
+Name=Open Routing
+Exec=tributary-launch --routing

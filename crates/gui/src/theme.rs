@@ -70,6 +70,46 @@ pub fn palette() -> Palette {
     CURRENT.get()
 }
 
+pub(crate) struct AnalyzerColors {
+    pub surface: u32,
+    pub grid: u32,
+    pub axis: u32,
+    pub pre: u32,
+    pub post: u32,
+    pub response: u32,
+    pub cross: u32,
+}
+
+pub(crate) fn analyzer() -> AnalyzerColors {
+    AnalyzerColors::new(palette(), preferences().minimal)
+}
+
+impl AnalyzerColors {
+    fn new(palette: Palette, minimal: bool) -> Self {
+        // Keep the plot dark for the colored band handles in both window modes.
+        // The control accent is neutral in Minimal color, unlike the VU fill.
+        let surface = mix(0x111111, palette.accent, 0.035);
+        let post = if minimal {
+            0xd0d0d0
+        } else {
+            readable(palette.accent, surface, 6.)
+        };
+        Self {
+            surface,
+            grid: mix(surface, 0xffffff, 0.10),
+            axis: mix(surface, 0xffffff, 0.22),
+            pre: if minimal {
+                0x969696
+            } else {
+                mix(0x969696, post, 0.32)
+            },
+            post,
+            response: if minimal { 0xf0f0f0 } else { 0xffce73 },
+            cross: if minimal { 0xaaaaaa } else { 0xba99fa },
+        }
+    }
+}
+
 thread_local! { static STATE: Cell<ThemeState> = Cell::new(ThemeState::default()); }
 
 pub fn preferences() -> Preferences {
@@ -143,7 +183,7 @@ fn luminance(color: u32) -> f64 {
     0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
-fn contrast(a: u32, b: u32) -> f64 {
+pub(crate) fn contrast(a: u32, b: u32) -> f64 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }

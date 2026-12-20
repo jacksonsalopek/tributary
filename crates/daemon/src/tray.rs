@@ -1,14 +1,9 @@
 use ksni::{
     blocking::{Handle, TrayMethods},
-    menu::CheckmarkItem,
+    menu::{CheckmarkItem, StandardItem},
 };
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    thread,
-    time::Duration,
-};
-use tributary_sdk::{Client, Snapshot, model::Device};
+use std::{collections::HashMap, thread, time::Duration};
+use tributary_sdk::{Client, model::Device};
 
 struct Tray {
     devices: Vec<Device>,
@@ -26,28 +21,51 @@ impl ksni::Tray for Tray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        self.devices
-            .iter()
-            .map(|device| {
-                let id = device.id.clone();
-                CheckmarkItem {
-                    label: device.name.clone(),
-                    checked: device.enabled,
-                    activate: Box::new(move |tray: &mut Tray| {
-                        if let Err(error) = toggle(&id) {
-                            eprintln!("Tray toggle: {error}");
-                        } else if let Some(item) =
-                            tray.devices.iter_mut().find(|item| item.id == id)
-                        {
-                            item.enabled = !item.enabled;
-                        }
-                    }),
+        let mut menu: Vec<_> = [("Open Mixer", "--mixer"), ("Open Routing", "--routing")]
+            .into_iter()
+            .map(|(label, flag)| {
+                StandardItem {
+                    label: label.into(),
+                    activate: Box::new(move |_| open_window(flag)),
                     ..Default::default()
                 }
                 .into()
             })
-            .collect()
+            .collect();
+        if !self.devices.is_empty() {
+            menu.push(ksni::MenuItem::Separator);
+        }
+        menu.extend(self.devices.iter().map(|device| {
+            let id = device.id.clone();
+            CheckmarkItem {
+                label: device.name.clone(),
+                checked: device.enabled,
+                activate: Box::new(move |tray: &mut Tray| {
+                    if let Err(error) = toggle(&id) {
+                        eprintln!("Tray toggle: {error}");
+                    } else if let Some(item) = tray.devices.iter_mut().find(|item| item.id == id) {
+                        item.enabled = !item.enabled;
+                    }
+                }),
+                ..Default::default()
+            }
+            .into()
+        }));
+        menu
     }
+}
+
+fn open_window(flag: &'static str) {
+    thread::spawn(move || {
+        let result = std::env::current_exe().and_then(|path| {
+            std::process::Command::new(path.with_file_name("tributary"))
+                .arg(flag)
+                .status()
+        });
+        if let Err(error) = result {
+            eprintln!("Opening Tributary: {error}");
+        }
+    });
 }
 
 fn toggle(id: &str) -> anyhow::Result<()> {
@@ -86,7 +104,7 @@ fn notify_background() -> zbus::Result<()> {
     Ok(())
 }
 
-pub fn start(snapshot: Arc<Mutex<Snapshot>>) {
+pub fn start(snapshot: crate::SharedSnapshot) {
     thread::spawn(move || {
         let mut active: Option<Handle<Tray>> = None;
         let mut last_revision = None;
@@ -100,12 +118,12 @@ pub fn start(snapshot: Arc<Mutex<Snapshot>>) {
                 }
                 if let Some(handle) = &active {
                     if last_revision != Some(next.revision) {
-                        handle.update(|tray| tray.devices = next.config.devices);
+                        handle.update(|tray| tray.devices = next.config.devices.clone());
                     }
                 } else if std::time::Instant::now() >= retry_at {
                     retry_at = std::time::Instant::now() + Duration::from_secs(5);
                     let tray = Tray {
-                        devices: next.config.devices,
+                        devices: next.config.devices.clone(),
                     };
                     active = tray
                         .disable_dbus_name(std::path::Path::new("/.flatpak-info").exists())

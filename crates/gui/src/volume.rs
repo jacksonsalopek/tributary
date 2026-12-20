@@ -1,6 +1,12 @@
-//! Inline route gain control. Pointer motion paints immediately, while audio updates
-//! are coalesced to the engine's configuration refresh interval.
-use super::{Route, View, controls::tooltip, palette};
+//! Shared application and route gain control. Pointer motion paints immediately, while audio updates
+//! are coalesced by the shared writer.
+pub(super) mod fader;
+use super::{
+    Route, View,
+    controls::tooltip,
+    palette,
+    service::{Command, Playback},
+};
 use gpui::{
     Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window, canvas, div,
     fill, point, prelude::*, px, rgb, size,
@@ -10,7 +16,7 @@ use tributary_sdk::model::{Config, Device};
 
 const MAX_GAIN: f32 = 4.;
 const UNITY_POSITION: f32 = 2. / 3.;
-const PREVIEW_INTERVAL: Duration = Duration::from_millis(200);
+const PREVIEW_INTERVAL: Duration = Duration::from_millis(16);
 const THUMB: f32 = 10.;
 
 fn position(gain: f32) -> f32 {
@@ -23,8 +29,9 @@ fn position(gain: f32) -> f32 {
 
 #[derive(Clone, Copy)]
 struct Track {
-    left: Pixels,
-    width: Pixels,
+    start: Pixels,
+    length: Pixels,
+    vertical: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -34,30 +41,50 @@ enum Press {
 }
 
 impl Track {
+    fn handle_size(vertical: bool) -> Pixels {
+        px(if vertical { fader::HIT_HEIGHT } else { THUMB })
+    }
+
     fn press(self, x: Pixels, gain: f32, click_count: usize) -> Press {
         if click_count == 2 {
             return Press::Reset;
         }
-        let offset = x - self.x(gain);
+        let offset = x - self.axis(gain);
         Press::Drag {
-            thumb_offset: (offset.abs() <= px(THUMB / 2.)).then_some(offset),
+            thumb_offset: (offset.abs() <= Self::handle_size(self.vertical) / 2.).then_some(offset),
         }
     }
 
-    fn from_bounds(bounds: Bounds<Pixels>) -> Self {
+    fn from_bounds(bounds: Bounds<Pixels>, vertical: bool) -> Self {
+        let (start, length) = if vertical {
+            (-bounds.bottom(), bounds.size.height)
+        } else {
+            (bounds.left(), bounds.size.width)
+        };
+        let handle = Self::handle_size(vertical);
         Self {
-            left: bounds.left() + px(THUMB / 2.),
-            width: (bounds.size.width - px(THUMB)).max(px(1.)),
+            start: start + handle / 2.,
+            length: (length - handle).max(px(1.)),
+            vertical,
         }
     }
 
-    fn x(self, gain: f32) -> Pixels {
-        self.left + self.width * position(gain)
+    // Both orientations use an axis that increases toward maximum volume.
+    fn coordinate(self, position: gpui::Point<Pixels>) -> Pixels {
+        if self.vertical {
+            -position.y
+        } else {
+            position.x
+        }
+    }
+
+    fn axis(self, gain: f32) -> Pixels {
+        self.start + self.length * position(gain)
     }
 
     fn gain(self, x: Pixels) -> f32 {
-        let fraction = ((x - self.left) / self.width).clamp(0., 1.);
-        if (x - self.x(1.)).abs() <= px(2.) {
+        let fraction = ((x - self.start) / self.length).clamp(0., 1.);
+        if (x - self.axis(1.)).abs() <= px(2.) {
             return 1.;
         }
         let gain = if fraction <= UNITY_POSITION {
@@ -82,9 +109,48 @@ fn keyboard_gain(key: &str, shift: bool, gain: f32) -> Option<f32> {
     Some((next / 100.).clamp(0., MAX_GAIN))
 }
 
+#[derive(Clone, PartialEq)]
+enum Target {
+    Route { device: String, route: String },
+    Live(Playback),
+}
+
+impl Target {
+    fn gain(&self, view: &View) -> Option<f32> {
+        match self {
+            Self::Route { device, route } => {
+                route_gain(&view.state.snapshot.as_ref()?.config, device, route)
+            }
+            Self::Live(control) => {
+                let mixer = view.state.status.mixer.as_ref()?;
+                let observed = match control {
+                    Playback::Application(key) => {
+                        mixer.applications.iter().find(|app| app.key == *key)?.gain
+                    }
+                    Playback::Stream(key) => {
+                        mixer
+                            .applications
+                            .iter()
+                            .flat_map(|a| &a.streams)
+                            .find(|s| &s.key == key)?
+                            .gain
+                    }
+                    Playback::Output(key) => {
+                        mixer
+                            .outputs
+                            .iter()
+                            .find(|o| &o.key == key && mixer.selected_output.as_ref() == Some(key))?
+                            .gain?
+                    }
+                };
+                Some(view.model.pending_gain(control).unwrap_or(observed))
+            }
+        }
+    }
+}
+
 pub(super) struct Drag {
-    device: String,
-    route: String,
+    target: Target,
     track: Track,
     pressed: Pixels,
     thumb_offset: Option<Pixels>,
@@ -103,7 +169,12 @@ impl Drag {
     }
 
     pub(super) fn still_current(&self, config: &Config) -> bool {
-        route_gain(config, &self.device, &self.route) == Some(self.applied)
+        match &self.target {
+            Target::Route { device, route } => {
+                route_gain(config, device, route) == Some(self.applied)
+            }
+            Target::Live(_) => true,
+        }
     }
 }
 
@@ -124,31 +195,37 @@ fn route_gain(config: &Config, device: &str, route: &str) -> Option<f32> {
 }
 
 impl View {
-    fn set_gain(&mut self, device: &str, route: &str, expected: f32, gain: f32) -> bool {
+    fn set_gain(&mut self, target: &Target, expected: f32, gain: f32) -> bool {
         if gain == expected {
             return true;
         }
-        self.try_commit(
-            |config| {
-                let (controls, _) = config
-                    .device_mut(device)
-                    .and_then(|d| d.route_mut(route))
-                    .ok_or("This route is no longer available")?;
-                if controls.gain != expected {
-                    return Err("Volume changed in another app");
-                }
-                controls.gain = gain;
-                Ok(())
-            },
-            None,
-        )
+        match target {
+            Target::Live(control) => {
+                target.gain(self).is_some()
+                    && self.mixer_command(Command::Gain(control.clone(), gain))
+            }
+            Target::Route { device, route } => self.try_commit(
+                |config| {
+                    let (controls, _) = config
+                        .device_mut(device)
+                        .and_then(|d| d.route_mut(route))
+                        .ok_or("This route is no longer available")?;
+                    if controls.gain != expected {
+                        return Err("Volume changed in another app");
+                    }
+                    controls.gain = gain;
+                    Ok(())
+                },
+                None,
+            ),
+        }
     }
 
     fn preview_volume(&mut self) {
         let Some(mut drag) = self.volume_drag.take() else {
             return;
         };
-        if self.set_gain(&drag.device, &drag.route, drag.applied, drag.value) {
+        if self.set_gain(&drag.target, drag.applied, drag.value) {
             drag.applied = drag.value;
             self.volume_drag = Some(drag);
         }
@@ -158,7 +235,7 @@ impl View {
         let Some(drag) = self.volume_drag.take() else {
             return false;
         };
-        self.set_gain(&drag.device, &drag.route, drag.applied, drag.original);
+        self.set_gain(&drag.target, drag.applied, drag.original);
         true
     }
 
@@ -171,7 +248,7 @@ impl View {
         if let Some(drag) = &mut self.volume_drag {
             if event.pressed_button == Some(MouseButton::Left) {
                 let previous = drag.value;
-                drag.move_to(event.position.x);
+                drag.move_to(drag.track.coordinate(event.position));
                 if drag.value == previous {
                     return;
                 }
@@ -189,49 +266,141 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         if let Some(mut drag) = self.volume_drag.take() {
-            drag.move_to(event.position.x);
-            self.set_gain(&drag.device, &drag.route, drag.applied, drag.value);
+            drag.move_to(drag.track.coordinate(event.position));
+            self.set_gain(&drag.target, drag.applied, drag.value);
             cx.notify();
             cx.stop_propagation();
         }
     }
 
     pub(super) fn volume_slider(&self, device: &Device, route: &Route, cx: &Context<Self>) -> Div {
-        let colors = palette().gain_colors(route.enabled(device), route.controls.mute);
-        let device = device.id.clone();
-        let route_id = route.id.clone();
-        let saved = route.controls.gain;
+        self.gain_slider(
+            Target::Route {
+                device: device.id.clone(),
+                route: route.id.clone(),
+            },
+            &route.name,
+            route.controls.gain,
+            route.enabled(device),
+            route.controls.mute,
+            cx,
+        )
+    }
+
+    pub(super) fn app_slider(
+        &self,
+        app: &tributary_sdk::mixer::PlaybackApp,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.gain_slider(
+            Target::Live(Playback::Application(app.key.clone())),
+            &app.name,
+            app.gain,
+            true,
+            app.muted() == Some(true),
+            cx,
+        )
+    }
+
+    pub(super) fn stream_slider(
+        &self,
+        stream: &tributary_sdk::mixer::PlaybackStream,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.gain_slider(
+            Target::Live(Playback::Stream(stream.key.clone())),
+            &stream.name,
+            stream.gain,
+            true,
+            stream.muted == Some(true),
+            cx,
+        )
+    }
+
+    pub(super) fn output_slider(
+        &self,
+        output: &tributary_sdk::mixer::PlaybackOutput,
+        gain: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.gain_slider(
+            Target::Live(Playback::Output(output.key.clone())),
+            &output.name,
+            gain,
+            true,
+            output.muted == Some(true),
+            cx,
+        )
+    }
+
+    fn gain_slider(
+        &self,
+        target: Target,
+        name: &str,
+        saved: f32,
+        enabled: bool,
+        muted: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let vertical = matches!(
+            target,
+            Target::Live(Playback::Application(_) | Playback::Stream(_))
+        );
+        let colors = palette().gain_colors(enabled, muted);
         let active = self
             .volume_drag
             .as_ref()
-            .filter(|d| d.device == device && d.route == route_id);
+            .filter(|drag| drag.target == target);
         let value = active.map_or(saved, |d| d.value);
+        let dragging = active.is_some();
+        let can_hover = self.volume_drag.is_none();
         let measured = Rc::new(Cell::new(None));
         let bounds_for_paint = measured.clone();
         let rail = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let track = Track::from_bounds(bounds);
+            move |bounds, window, _| {
+                // Include the focus border so hover matches the slider's cursor and hit area.
+                vertical.then(|| {
+                    window.insert_hitbox(bounds.dilate(px(1.)), gpui::HitboxBehavior::Normal)
+                })
+            },
+            move |bounds, hitbox, window, cx| {
+                if let Some(hitbox) = hitbox {
+                    let track = fader::track(hitbox.bounds);
+                    bounds_for_paint.set(Some(track));
+                    let highlight = dragging || (can_hover && hitbox.is_hovered(window));
+                    fader::paint(
+                        hitbox.bounds,
+                        track,
+                        Some(value),
+                        muted,
+                        highlight,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                let track = Track::from_bounds(bounds, false);
                 bounds_for_paint.set(Some(track));
                 let center = bounds.center().y;
                 let rail = Bounds::new(
-                    point(track.left, center - px(2.)),
-                    size(track.width, px(4.)),
+                    point(track.start, center - px(2.)),
+                    size(track.length, px(4.)),
                 );
                 window.paint_quad(fill(rail, rgb(colors.rail)).corner_radii(px(2.)));
-                let x = track.x(value);
-                let filled = Bounds::new(rail.origin, size(x - track.left, rail.size.height));
+                let x = track.axis(value.min(MAX_GAIN));
+                let filled = Bounds::new(rail.origin, size(x - track.start, rail.size.height));
                 window.paint_quad(fill(filled, rgb(colors.fill)).corner_radii(px(2.)));
-                let unity = Bounds::new(point(track.x(1.), center - px(4.)), size(px(1.), px(8.)));
+                let unity =
+                    Bounds::new(point(track.axis(1.), center - px(4.)), size(px(1.), px(8.)));
                 window.paint_quad(fill(unity, rgb(colors.detail)));
                 let thumb = Bounds::centered_at(point(x, center), size(px(THUMB), px(THUMB)));
                 window.paint_quad(fill(thumb, rgb(colors.thumb)).corner_radii(px(THUMB / 2.)));
             },
         )
         .size_full();
-        let key_device = device.clone();
-        let key_route = route_id.clone();
+        let key_target = target.clone();
         super::row()
+            .when(vertical, |r| r.flex_col().w_full().min_h_0())
             .gap_1()
             .min_w_0()
             .flex_1()
@@ -241,35 +410,38 @@ impl View {
                     .tab_index(0)
                     .flex_1()
                     .min_w_0()
-                    .h(px(28.))
-                    .px_1()
+                    .when(vertical, |d| d.w_full().min_h_0())
+                    .when(!vertical, |d| d.h(px(28.)).px_1())
                     .rounded_md()
-                    .cursor_pointer()
+                    .when(vertical, |d| d.cursor(gpui::CursorStyle::ResizeUpDown))
+                    .when(!vertical, |d| d.cursor_pointer())
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .focus(move |s| s.border_color(rgb(colors.focus)))
-                    .hover(move |s| s.bg(rgb(colors.hover)))
+                    .when(!vertical, |d| d.hover(move |s| s.bg(rgb(colors.hover))))
                     .when(self.show_workspace_hints(), |d| {
                         d.tooltip(tooltip(
-                            format!("{} volume", route.name),
-                            Some("Double-click to reset to 100%"),
+                            format!("{name} volume"),
+                            Some(if vertical {
+                                "Double-click to reset to 100% · Right-click for settings"
+                            } else {
+                                "Double-click to reset to 100%"
+                            }),
                         ))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
                             let Some(track) = measured.get() else { return };
-                            let Some(saved) = view.snapshot.as_ref().and_then(|snapshot| {
-                                route_gain(&snapshot.config, &device, &route_id)
-                            }) else {
+                            let Some(saved) = target.gain(view) else {
                                 return;
                             };
-                            let pressed = event.position.x;
+                            let pressed = track.coordinate(event.position);
                             let Press::Drag { thumb_offset } =
                                 track.press(pressed, saved, event.click_count)
                             else {
                                 view.volume_drag = None;
-                                view.set_gain(&device, &route_id, saved, 1.);
+                                view.set_gain(&target, saved, 1.);
                                 cx.notify();
                                 cx.stop_propagation();
                                 return;
@@ -291,8 +463,7 @@ impl View {
                                 }
                             });
                             let mut drag = Drag {
-                                device: device.clone(),
-                                route: route_id.clone(),
+                                target: target.clone(),
                                 track,
                                 pressed,
                                 thumb_offset,
@@ -308,31 +479,30 @@ impl View {
                     )
                     .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
                         if view.volume_drag.is_none()
-                            && let Some(current) = view
-                                .snapshot
-                                .as_ref()
-                                .and_then(|s| route_gain(&s.config, &key_device, &key_route))
+                            && let Some(current) = key_target.gain(view)
                             && let Some(next) = keyboard_gain(
                                 &event.keystroke.key,
                                 event.keystroke.modifiers.shift,
                                 current,
                             )
                         {
-                            view.set_gain(&key_device, &key_route, current, next);
+                            view.set_gain(&key_target, current, next);
                             cx.stop_propagation();
                             cx.notify();
                         }
                     }))
                     .child(rail),
             )
-            .child(
-                div()
-                    .w(px(36.))
-                    .text_right()
-                    .text_xs()
-                    .text_color(rgb(colors.detail))
-                    .child(format!("{:.0}%", value * 100.)),
-            )
+            .when(!vertical, |r| {
+                r.child(
+                    div()
+                        .w(px(36.))
+                        .text_right()
+                        .text_xs()
+                        .text_color(rgb(colors.detail))
+                        .child(format!("{:.0}%", value * 100.)),
+                )
+            })
     }
 }
 
@@ -343,37 +513,75 @@ mod tests {
     #[test]
     fn pointer_scale_preserves_range_and_has_an_exact_unity_detent() {
         let track = Track {
-            left: px(10.),
-            width: px(120.),
+            start: px(10.),
+            length: px(120.),
+            vertical: false,
         };
         for gain in [0., 0.25, 0.75, 1., 1.75, 4.] {
-            assert_eq!(track.gain(track.x(gain)), gain);
+            assert_eq!(track.gain(track.axis(gain)), gain);
         }
-        assert_eq!(track.gain(track.x(1.) + px(1.)), 1.);
+        assert_eq!(track.gain(track.axis(1.) + px(1.)), 1.);
         assert_eq!(track.gain(px(-100.)), 0.);
         assert_eq!(track.gain(px(200.)), 4.);
     }
 
     #[test]
+    fn console_fader_increases_upward_and_ignores_horizontal_motion() {
+        // The 690 px window has a common lower stop across its two layouts.
+        for (top, unity) in [(110., 265.), (372., 440.)] {
+            let bounds = Bounds::from_corners(point(px(0.), px(top)), point(px(84.), px(557.)));
+            let track = fader::track(bounds);
+            for (y, gain) in [(538., 0.), (unity, 1.), (top + 19., 4.)] {
+                assert_eq!(-track.axis(gain).round(), px(y));
+                for x in [0., 55., 240.] {
+                    assert_eq!(track.gain(track.coordinate(point(px(x), px(y)))), gain);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grabbing_the_edge_of_a_fader_does_not_change_its_value() {
+        let track = Track::from_bounds(
+            Bounds::new(gpui::Point::default(), size(px(100.), px(200.))),
+            true,
+        );
+        let offset = px(fader::HIT_HEIGHT / 2. - 1.);
+        let edge = track.axis(0.5) + offset;
+        assert_eq!(
+            track.press(edge, 0.5, 1),
+            Press::Drag {
+                thumb_offset: Some(offset)
+            }
+        );
+        assert_eq!(track.press(edge, 0.5, 2), Press::Reset);
+        assert_eq!(
+            track.press(edge + px(2.), 0.5, 1),
+            Press::Drag { thumb_offset: None }
+        );
+    }
+
+    #[test]
     fn double_click_resets_anywhere_and_other_presses_grab_or_seek() {
         let track = Track {
-            left: px(10.),
-            width: px(120.),
+            start: px(10.),
+            length: px(120.),
+            vertical: false,
         };
         for count in [1, 3] {
             assert_eq!(
-                track.press(track.x(0.5) + px(3.), 0.5, count),
+                track.press(track.axis(0.5) + px(3.), 0.5, count),
                 Press::Drag {
                     thumb_offset: Some(px(3.))
                 }
             );
             assert_eq!(
-                track.press(track.x(3.), 0.5, count),
+                track.press(track.axis(3.), 0.5, count),
                 Press::Drag { thumb_offset: None }
             );
         }
         for position in [0., 0.5, 1., 4.] {
-            assert_eq!(track.press(track.x(position), 0.5, 2), Press::Reset);
+            assert_eq!(track.press(track.axis(position), 0.5, 2), Press::Reset);
         }
     }
 

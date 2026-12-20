@@ -2,14 +2,15 @@
 <component type="desktop-application">
   <id>audio.fluid.Tributary</id>
   <name>Tributary</name>
-  <summary>Create and route virtual audio devices</summary>
+  <summary>Mix playback and route virtual audio devices</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <url type="homepage">https://fluid.audio</url>
   <developer id="audio.fluid">
     <name>fluid.audio</name>
   </developer>
   <description>
-    <p>Mix application audio and input devices into virtual audio devices. Connect individual channels and send a device to headphones or speakers for monitoring.</p>
+    <p>Open Mixer to adjust application volume, choose a playback output and edit its parametric EQ.</p>
+    <p>In Routing, mix application audio and input devices into virtual audio devices. Connect individual channels and send a device to headphones or speakers for monitoring.</p>
     <p>Your devices and channel maps are saved, and the audio service keeps routing when the window closes.</p>
   </description>
   <launchable type="desktop-id">audio.fluid.Tributary.desktop</launchable>

@@ -41,6 +41,17 @@ impl Identity {
         })
     }
 
+    pub fn playback(name: &str, endpoint: Option<&Endpoint>) -> Self {
+        Self {
+            name: name.to_owned(),
+            rule: endpoint
+                .and_then(|e| e.value.clone())
+                .unwrap_or_else(|| name.to_owned()),
+            desktop_id: endpoint.and_then(|e| e.application_id.clone()),
+            advertised_icon: endpoint.and_then(|e| e.icon_name.clone()),
+        }
+    }
+
     pub fn with_endpoint(&mut self, endpoint: &Endpoint) {
         self.set_hints(endpoint.application_id.clone(), endpoint.icon_name.clone());
         self.name.clone_from(&endpoint.name);
@@ -55,6 +66,16 @@ impl Identity {
         ApplicationIcon {
             identity: self.clone(),
             enabled,
+            initial: None,
+        }
+    }
+
+    // The mixer has no adjacent name to distinguish apps without artwork.
+    pub fn mixer_icon(self, enabled: bool) -> ApplicationIcon {
+        ApplicationIcon {
+            initial: self.name.chars().find(|c| c.is_alphanumeric()),
+            identity: self,
+            enabled,
         }
     }
 }
@@ -63,6 +84,7 @@ impl Identity {
 pub struct ApplicationIcon {
     identity: Identity,
     enabled: bool,
+    initial: Option<char>,
 }
 
 impl RenderOnce for ApplicationIcon {
@@ -75,12 +97,36 @@ impl RenderOnce for ApplicationIcon {
         div()
             .size(px(ICON_SIZE))
             .flex_shrink_0()
-            .child(match artwork {
-                Some(image) => img(image)
+            .child(match (artwork, self.initial) {
+                (Some((image, tone)), initial) => div()
                     .size_full()
-                    .grayscale(!self.enabled)
+                    .when(
+                        initial.is_some() && crate::theme::contrast(tone, palette().panel) < 2.,
+                        |d| d.rounded_sm().bg(rgb(palette().muted)),
+                    )
+                    .child(img(image).size_full().grayscale(!self.enabled))
                     .into_any_element(),
-                None => glyph(icons::APP)
+                (None, Some(initial)) => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(rgb(if self.enabled {
+                        palette().selected
+                    } else {
+                        palette().control
+                    }))
+                    .text_color(rgb(if self.enabled {
+                        palette().accent_text
+                    } else {
+                        palette().muted
+                    }))
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(initial.to_ascii_uppercase().to_string())
+                    .into_any_element(),
+                (None, None) => glyph(icons::APP)
                     .size_full()
                     .text_color(rgb(if self.enabled {
                         palette().accent
@@ -326,7 +372,7 @@ fn valid_theme_name(name: &str) -> bool {
 struct IconAsset;
 impl Asset for IconAsset {
     type Source = (Identity, u16, u64);
-    type Output = Option<Arc<RenderImage>>;
+    type Output = Option<(Arc<RenderImage>, u32)>;
 
     fn load(
         (identity, pixels, _revision): Self::Source,
@@ -337,9 +383,26 @@ impl Asset for IconAsset {
             catalog
                 .get_or_init(Catalog::load)
                 .load_icon(&identity, pixels)
-                .map(Arc::new)
+                .map(|image| {
+                    let tone = icon_tone(&image);
+                    (Arc::new(image), tone)
+                })
         }
     }
+}
+
+// Compute the icon's grayscale tone once during loading. Ignore transparent
+// padding so a dark symbol can get a light backing on an OLED strip.
+fn icon_tone(image: &RenderImage) -> u32 {
+    let mut total = 0u64;
+    let mut weight = 0u64;
+    for bgra in image.as_bytes(0).unwrap_or_default().chunks_exact(4) {
+        let alpha = u64::from(bgra[3]);
+        total +=
+            alpha * (21 * u64::from(bgra[2]) + 72 * u64::from(bgra[1]) + 7 * u64::from(bgra[0]));
+        weight += alpha;
+    }
+    (total / (100 * weight.max(1))) as u32 * 0x010101
 }
 
 fn read_art(path: &Path, pixels: u16) -> Option<RenderImage> {
@@ -455,6 +518,7 @@ mod tests {
     const RED_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect x="16" y="16" width="64" height="32" fill="#ff0000" fill-opacity=".5"/></svg>"##;
 
     fn assert_red_frame(image: &RenderImage, scale: u32) {
+        assert_eq!(icon_tone(image), 0x353535);
         let size = 20 * scale;
         let bytes = image.as_bytes(0).unwrap();
         assert_eq!(bytes.len(), (size * size * 4) as usize);

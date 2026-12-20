@@ -1,0 +1,108 @@
+# Output EQ implementation and measurements
+
+## Filter contract
+
+Each configured playback output can run 24 cascaded biquads. A linked band runs the same coefficients on every negotiated plane and keeps an independent history per channel. The biquad is a transposed direct-form II implementation in f64. PipeWire input and output planes are f32. A new effect starts with zero history. Bypass converges to exactly the input for finite samples. Nonfinite input becomes silence before it can enter the filter history. Finite samples above digital full scale retain their amplitude up to the f32 representation limit. Positive boosts can clip a downstream device.
+
+The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻¹ + a2 z⁻²)`. The SDK computes these coefficients for both the plot and the processor. Frequency ranges from 20 Hz to 20 kHz with an effective maximum of 0.49 times the negotiated sample rate. Q ranges from 0.1 to 18. Gain ranges from −18 to +18 dB on shapes that use gain.
+
+| Shape | Gain and Q semantics |
+| --- | --- |
+| Bell | Gain at the center frequency. Q controls bandwidth. |
+| Low shelf, high shelf | Gain of the corresponding plateau. Q controls damping at the transition. High Q can produce overshoot. |
+| Tilt shelf | A high shelf multiplied by a constant gain so that its endpoints are −gain/2 and +gain/2 dB. The pivot has unity magnitude. Q controls damping. |
+| Low cut, high cut | Second-order high-pass or low-pass respectively, with 12 dB/octave asymptotic attenuation. Q controls damping. |
+| Notch, band pass | A zero or unity magnitude respectively at the center frequency. Q controls bandwidth. |
+| All pass | Unity magnitude with frequency-dependent phase. The transfer is −1 at the center. Q controls the rate of phase rotation. |
+
+All shapes are causal and introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Samples are never held awaiting a parameter update.
+
+Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A change crossfades the two cascades over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. An identical leading section retains its running state when the sample rate is unchanged. Edits that change the rate reset affected histories.
+
+## Channel targeting
+
+A band defaults to `linked`, including bands in older files. For an output with exactly one FL and one FR in either order, `left` and `right` filter their corresponding physical front channel. `mid` and `side` filter the sum or difference component respectively. Define `M=(L+R)/2` and `S=(L−R)/2`. Reconstruct with `L=M+S` and `R=M−S`. A unity section reconstructs the input. A muted or empty channel can carry signal from the other channel when mid or side filtering introduces crossfeed. On mono, surround and auxiliary layouts, channel-specific bands sleep until a supported pair returns. Linked bands and preamp still process all planes. The Mixer reports availability using `PlaybackOutput.stereo_eq`.
+
+For one filter's complex response `H`, the linked matrix is `diag(H,H)`, left is `diag(H,1)` and right is `diag(1,H)`. Both mid and side have diagonal entries `(1+H)/2`. Their symmetric off-diagonal entries are `(H−1)/2` for mid and `(1−H)/2` for side. Each band left-multiplies the running matrix in saved order. Mixing left/right and mid/side sections can produce different responses when bands move. The SDK's `stereo_response(rate, stereo).at(hz)` returns all four complex transfers before scalar gain. Rows denote output channels and columns denote input channels.
+
+## Preamp and headroom
+
+Every output stores `preamp_db` (−24 through +24 dB, default 0) and `auto_headroom` (default false) inside its EQ. Built-in presets use those defaults. The headroom estimate evaluates the largest sum of transfer magnitudes in either output row of the composite matrix at DC, Nyquist, each effective band center and a 1/96-octave frequency grid starting at 1 Hz. With automatic compensation enabled, the service subtracts the positive part of that estimated EQ peak in dB. Manual preamp adds to the resulting gain. For example, a +6 dB bell with compensation contributes approximately 0 dB at center. A −3 dB preamp then places the center at −3 dB. The displayed headroom is the negative of the predicted maximum combined response, referenced to a full-scale sine. A sampled response can miss a peak between samples. It makes no guarantee about transient or intersample peaks.
+
+The row sum bounds the output magnitude for independent full-scale tones on both inputs with arbitrary relative phase at each sampled frequency. A linked cascade reduces to its scalar magnitude. The gain stays constant until a configuration or negotiated rate change. The f64 kernel applies one scalar to the output of the linear cascade, which is equivalent to preamplification before its linear filters. Smoothing uses the same per-sample crossfade as shape changes. Chain bypass ramps both processing and preamp to unity. The calculation uses no incoming level measurements. The optional sample-peak limiter follows this trim. Output block meters measure the post-limiter PCM before native device gain. Physical output still requires a loopback measurement.
+
+## Dynamic bell
+
+Enable a dynamic section in a linked bell on an FL/FR output with the CLI or the SDK. In the command below, band 2 selects a one-based index. Set the static bell's frequency and Q first. `dynamic OUTPUT BAND off` clears its dynamics. SDK and JSON clients set `EqBand.dynamic` to a `DynamicEq` object or omit it. Changing a saved dynamic band's shape, target or output layout keeps the settings dormant until it has a supported linked stereo bell again. Positive ranges expand and negative ranges compress above threshold.
+
+```sh
+tributaryctl dynamic "$OUTPUT" 2 -40 -12 1 20
+tributaryctl status
+```
+
+- A unity-peak second-order band-pass at the band's frequency and Q extracts signals `bL` and `bR` before the band's static filter. The larger absolute band-pass sample drives one stereo-linked envelope. A one-pole attack or release tracks this peak according to the sign of the level change. The configured times are e-folding constants. Threshold spans −80 to 0 dBFS in linear peak-amplitude units, attack spans 0.1–500 ms and release spans 1–5000 ms. The envelope responds to waveform shape and frequency.
+- Let `t` be the threshold amplitude and `e` the envelope. Activation is `clamp(e/t − 1, 0, 1)`. At threshold, dynamic gain is unity. At twice threshold (+6.02 dB), the full signed range applies. In between, interpolate linear amplitude from 1 to `10^(range_db/20)`. Range spans −18 to +18 dB.
+- Each channel runs `y = x + (g − 1) b`, then its static bell. With fixed gain `g`, the dynamic transfer is `1 + (g − 1) B(z)` for complex band-pass response `B`. The center sees `g`, DC and Nyquist see unity. Static bell gain and dynamic range therefore add in dB at center when fully activated. The filter adds zero intentional buffering or lookahead. The detector, both band-pass filters and gain change run per sample in bounded native code. Transcendental functions run only during preparation and reporting.
+- On the most recently processed block, `PlaybackOutput.dynamic_gain_db` gives measured dynamic center gain in dB by **zero-based** band index. The service refreshes status about every 200 ms. During a configuration transition it waits for a block using the new bank. An output that has stopped processing retains its last reading. Static headroom and automatic compensation continue to describe the static EQ curve. Positive dynamic gain may consume additional headroom.
+
+## Reproduction
+
+From the repository root, build and run the probe on Linux with a C11 compiler and libm.
+
+```sh
+cc -O2 -std=c11 scripts/check-eq-dsp.c -lm -o /tmp/check-eq-dsp
+/tmp/check-eq-dsp --bench
+```
+
+The default invocation runs the native kernel assertions. The benchmark additionally times the same plane-processing functions the daemon calls. It uses 256 frames per plane, 32 warmup blocks and 4,096 timed blocks per row. The band workload consists of 24 distinct stable second-order all-pass sections. The edit workload publishes a coefficient change every block, exercising two cascades during transitions. Intervals use the monotonic clock and include plane processing and block updates. They exclude PipeWire callbacks around the kernel, coefficient design, IPC, GUI and filesystem work.
+
+| Rate and channels | Workload | p50 µs | p95 µs | p99 µs | Max µs | Blocks over deadline |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 48 kHz stereo | Settled bypass | 0.20 | 0.21 | 0.22 | 4.10 | 0/4096 |
+| 48 kHz stereo | 24 bands | 15.12 | 15.19 | 17.07 | 37.14 | 0/4096 |
+| 48 kHz stereo | 24 bands with edits | 27.77 | 27.94 | 30.05 | 304.29 | 0/4096 |
+| 48 kHz stereo | 24 bands cycling all five targets with edits | 20.17 | 20.60 | 24.67 | 190.01 | 0/4096 |
+| 48 kHz stereo | 24 linked dynamic sections with edits | 114.37 | 116.83 | 117.93 | 369.64 | 0/4096 |
+| 192 kHz, eight channels | 24 bands with edits | 114.32 | 116.63 | 118.01 | 356.01 | 0/4096 |
+
+Measured on an AMD Ryzen 9 9950X3D with x86-64 Arch Linux kernel 7.3.5-arch1-1 and GCC 16.2.1 using the command above. The processor state, including storage for 64 channels, occupied 65,664 bytes per output on this ABI. The stereo block deadline was 5,333 µs and the 192 kHz deadline was 1,333 µs. PipeWire xruns, physical loopback latency, long-running behavior and UI-to-audio response require their own measurements.
+
+## Linear-phase feasibility
+
+The SDK probe projects the magnitude of the existing f64 bell biquad onto a symmetric, odd-length FIR. It samples 16,384 frequency points and applies a Hann taper to the truncated impulse response. Symmetry gives a fixed group delay of `(taps−1)/2` samples wherever the transfer is nonzero. Run the numerical assertions and reproduce the table from the repository root.
+
+```sh
+cargo run --locked -p tributary-sdk --example linear_phase_probe
+```
+
+| Requested bell at 48 kHz | 257 taps, 128 samples (2.67 ms) | 1,025 taps, 512 samples (10.67 ms) |
+| --- | ---: | ---: |
+| +6 dB at 4 kHz, Q 1 | +5.969 dB | +5.998 dB |
+| +12 dB at 80 Hz, Q 8 | +1.155 dB | +2.531 dB |
+
+The probe measures phase slope over a 0.5 Hz interval around each center. The measured group delays agree within 0.000001 samples. The short kernels underfit the narrow bass band by 10.85 and 9.47 dB respectively. Any production resolution selector needs a response plot derived from the realized FIR and a defined supported bandwidth/error at each rate.
+
+A separate live test ran a playback `pw_stream` into a private WirePlumber null sink at 48 kHz on PipeWire 1.6.12. The test published a `SPA_PARAM_ProcessLatency` pod with `rate=128` at connection and changed it to 512 via `pw_stream_update_params` on the main loop. Independent `pw-cli enum-params NODE ProcessLatency` readings returned 128 and 512 while the node remained running. These values represent DSP group delay. Hardware latency needs a separate measurement.
+
+To test the existing 5 ms transition strategy, the left channel carried a 7,812.5 Hz reference tone. The right channel crossfaded between two flat, linear-phase impulses at delays of 128 and 512 samples. The 384-sample difference gives exactly half an odd number of cycles at that frequency. A monitor recording of 96,256 frames had a median R/L ratio of −0.01 dB and a minimum eight-frame RMS ratio of **−36.13 dB** during the switch. The SDK probe also verifies the analytical midpoint cancellation.
+
+The linear-phase mode remains experimental. A production transition must address the measured cancellation when changing delay, retain the correct native delay through switch and bypass, and qualify FIR magnitude error and runtime cost across the supported rates and layouts. The current daemon and GUI expose the tested causal processor.
+
+## Control response on an active filter
+
+A successful revision-checked save sets a coalescing flag and wakes the PipeWire control loop through its existing channel. The loop reads the committed snapshot and reconciles output EQ before planning virtual routes. The periodic check still handles an update that arrived during a reconnect or while the snapshot was busy. The previous implementation waited for the legacy 25 Hz peak-meter timer before publishing parameter banks.
+
+On the same 48 kHz private graph with a 256-frame quantum, one 24-band output, a 1 kHz right-channel reference and debug binaries, 16 edits alternated the preamp between 0 and −6 dB. Each series measured the following intervals concurrently. Times are median / nearest-rank p95 in milliseconds. With 16 samples, p95 is the maximum.
+
+| Interval | Before wake-up | After wake-up | Updated edits ≤20 ms |
+| --- | ---: | ---: | ---: |
+| Persistent D-Bus request to durable acknowledgement | 0.8 / 1.2 | 0.8 / 1.3 | 16/16 |
+| Persistent D-Bus request to post-DSP PCM | 34.0 / 47.7 | 7.1 / 12.5 | 16/16 |
+| Persistent D-Bus request to sink recorder | 45.5 / 61.4 | 20.2 / 26.8 | 8/16 |
+| CLI launch to durable acknowledgement | 3.5 / 4.1 | 3.8 / 4.4 | 16/16 |
+| CLI launch to post-DSP PCM | 41.9 / 48.6 | 10.0 / 15.5 | 16/16 |
+| CLI launch to sink recorder | 52.0 / 60.5 | 23.4 / 29.8 | 4/16 |
+
+The D-Bus series used a persistent client and a prebuilt request payload. The CLI used the normal `tributaryctl import` entry point. The DSP observer requested real output levels continuously and timestamped the reply for the first block whose absolute peak was within 0.005 of the target amplitude. This includes meter polling and reply transport and gives an upper bound on when that PCM was processed. The independent sink observer timestamped delivery of each 256-frame stereo block from the monitor recorder's stdout. It includes downstream graph scheduling and recorder buffering. Neither observer measures the physical device or the time from GUI input.
+
+Reproduce the comparison on the current code with `scripts/test-isolated.sh --eq-rates` after building the debug binaries. The optional rate profile uses Python GObject introspection for its persistent GIO D-Bus client (Arch package `python-gobject`). Startup, creation of a new output processor and long-running stress remain separate workloads.

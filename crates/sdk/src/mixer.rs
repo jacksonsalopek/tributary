@@ -1,0 +1,156 @@
+//! Desktop playback controls. Keys are opaque and come from the current mixer state.
+mod equalizer;
+pub mod matching;
+pub use equalizer::*;
+
+use serde::{Deserialize, Serialize};
+
+/// Measurements of one complete post-EQ, post-limiter block before native device gain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, zbus::zvariant::Type)]
+pub struct OutputLevels {
+    pub sample_rate: u32,
+    pub frames: u32,
+    pub peaks: Vec<f64>,
+    pub rms: Vec<f64>,
+    /// Maximum attenuation applied by the limiter in this block.
+    pub limiter_reduction_db: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixerState {
+    pub outputs: Vec<PlaybackOutput>,
+    /// The active desktop output, including policy fallback after an unplug.
+    pub selected_output: Option<String>,
+    /// WirePlumber's current default capture source. Physical choices are in Status::endpoints.
+    #[serde(default)]
+    pub selected_input: Option<String>,
+    #[serde(default)]
+    pub can_select_input: bool,
+    pub applications: Vec<PlaybackApp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackOutput {
+    /// Dynamic gain in dB on the last processed block, keyed by zero-based EQ band index.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub dynamic_gain_db: std::collections::BTreeMap<usize, f32>,
+    /// The negotiated front-left/front-right layout supports channel-targeted EQ.
+    #[serde(default)]
+    pub stereo_eq: bool,
+    #[serde(default)]
+    pub eq_sample_rate: Option<u32>,
+    pub key: String,
+    pub name: String,
+    /// Native device gain and mute. Only present for writable controls.
+    #[serde(default)]
+    pub gain: Option<f32>,
+    #[serde(default)]
+    pub muted: Option<bool>,
+    /// Native FL/FR amplitude balance, -1 full left to +1 full right, when measurable.
+    #[serde(default)]
+    pub balance: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackApp {
+    pub key: String,
+    pub name: String,
+    /// Highest channel gain across this application's controllable streams.
+    pub gain: f32,
+    /// Currently controllable streams, in PipeWire registry order.
+    #[serde(default)]
+    pub streams: Vec<PlaybackStream>,
+}
+
+impl PlaybackApp {
+    /// Native mute is available for the group when every stream provides it.
+    pub fn muted(&self) -> Option<bool> {
+        if self.streams.is_empty() || self.streams.iter().any(|s| s.muted.is_none()) {
+            return None;
+        }
+        Some(self.streams.iter().all(|s| s.muted == Some(true)))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackStream {
+    /// Opaque lifetime-scoped handle. Discard it when the stream disappears.
+    pub key: String,
+    pub name: String,
+    /// Highest native channel gain, linear amplitude.
+    pub gain: f32,
+    /// Native mute is independent of gain. None indicates no writable mute property.
+    pub muted: Option<bool>,
+    /// Absent at zero gain and for unsupported or unknown channel maps.
+    #[serde(default)]
+    pub balance: Option<f32>,
+    pub channels: usize,
+    /// Outputs actually linked to this stream (including an output behind a Tributary EQ).
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    #[serde(default)]
+    pub can_route: bool,
+    /// Active manual destination set through this service.
+    #[serde(default)]
+    pub output_override: Option<String>,
+}
+
+pub fn persistent_app_key(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(kind, id)| {
+        matches!(
+            kind,
+            "application.flatpak.id"
+                | "application.id"
+                | "application.process.binary"
+                | "application.name"
+        ) && !id.trim().is_empty()
+            && !id.contains('\0')
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EqPreset {
+    #[default]
+    Flat,
+    Warm,
+    Voice,
+    Bright,
+}
+
+impl EqPreset {
+    pub const ALL: [Self; 4] = [Self::Flat, Self::Warm, Self::Voice, Self::Bright];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Warm => "Warm",
+            Self::Voice => "Voice",
+            Self::Bright => "Bright",
+        }
+    }
+
+    /// Low and high shelf gains in dB. Attenuation keeps headroom for full-scale playback.
+    pub fn shelves(self) -> (f32, f32) {
+        match self {
+            Self::Flat => (0., 0.),
+            Self::Warm => (0., -6.),
+            Self::Voice => (-6., -4.),
+            Self::Bright => (-6., 0.),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlaybackApp;
+
+    #[test]
+    fn older_daemons_supply_group_volume_without_native_mute_or_stream_controls() {
+        let group: PlaybackApp =
+            serde_json::from_str(r#"{"key":"app:player","name":"Player","gain":0.5}"#).unwrap();
+        assert_eq!(group.gain, 0.5);
+        assert!(group.streams.is_empty());
+        assert_eq!(group.muted(), None);
+    }
+}

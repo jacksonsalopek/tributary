@@ -1,28 +1,39 @@
+mod audio_status;
 mod engine;
 mod gain;
 mod hyprland;
+mod media_player;
 mod meter;
+mod output_meter;
 mod peak_delivery;
 mod shortcuts;
 mod spectrum;
 mod startup;
+mod storage;
 mod tray;
 
 use anyhow::{Context, Result};
 use std::{
-    fs::{self, File},
-    io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
-use tributary_sdk::{PATH, SERVICE, Snapshot, Status, model::Config};
+use tributary_sdk::{PATH, SERVICE, Snapshot, model::Config};
 use zbus::{fdo, object_server::SignalEmitter};
 
+type SharedSnapshot = Arc<Mutex<Arc<Snapshot>>>;
+
 struct Router {
+    mixer_control: engine::mixer::MixerControl,
+    config_changed: Arc<AtomicBool>,
     path: PathBuf,
+    recovery_notice: Option<String>,
     native_shortcuts: Arc<hyprland::Manager>,
-    snapshot: Arc<Mutex<Snapshot>>,
-    status: Arc<Mutex<Status>>,
+    snapshot: SharedSnapshot,
+    writer: async_lock::Mutex<()>,
+    status: audio_status::AudioStatus,
     peaks: Arc<Mutex<peak_delivery::MeterFrames>>,
     subscriptions: Arc<peak_delivery::Subscriptions>,
     shortcuts: Arc<shortcuts::Shortcuts>,
@@ -31,7 +42,8 @@ struct Router {
 #[zbus::interface(name = "audio.fluid.Tributary1")]
 impl Router {
     fn configuration(&self) -> fdo::Result<String> {
-        serde_json::to_string(&*self.snapshot.lock().unwrap()).map_err(failed)
+        let snapshot = self.snapshot.lock().unwrap().clone();
+        serde_json::to_string(&*snapshot).map_err(failed)
     }
 
     async fn replace_configuration(
@@ -40,30 +52,28 @@ impl Router {
         configuration: &str,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<u64> {
-        let config: Config = serde_json::from_str(configuration).map_err(invalid)?;
-        config.validate().map_err(invalid)?;
-        let (revision, actions_changed) = {
-            let mut snapshot = self.snapshot.lock().unwrap();
-            if revision != snapshot.revision {
-                return Err(fdo::Error::Failed(
-                    "Configuration changed. Reload and try again.".into(),
-                ));
-            }
-            let next = Snapshot {
-                revision: revision + 1,
-                config,
-            };
-            let previous_login = snapshot.config.preferences.start_at_login;
-            let login = next.config.preferences.start_at_login;
-            let config_root = self
-                .path
+        // Serialize writers, but let the graph and other clients keep reading
+        // the last durable snapshot throughout validation, fsync and rename.
+        let writer = self.writer.lock().await;
+        let previous = self.snapshot.lock().unwrap().clone();
+        if revision != previous.revision {
+            return Err(failed("Configuration changed. Reload and try again."));
+        }
+        let path = self.path.clone();
+        let configuration = configuration.to_owned();
+        let (next, actions_changed) = blocking::unblock(move || {
+            let config: Config = serde_json::from_str(&configuration).map_err(invalid)?;
+            config.validate().map_err(invalid)?;
+            let previous_login = previous.config.preferences.start_at_login;
+            let login = config.preferences.start_at_login;
+            let config_root = path
                 .parent()
                 .and_then(Path::parent)
                 .ok_or_else(|| failed("Invalid configuration path"))?;
             if login != previous_login {
                 startup::configure(config_root, login).map_err(failed)?;
             }
-            if let Err(error) = save(&self.path, &next.config) {
+            if let Err(error) = save(&path, &config) {
                 if login != previous_login
                     && let Err(rollback) = startup::configure(config_root, previous_login)
                 {
@@ -71,10 +81,25 @@ impl Router {
                 }
                 return Err(failed(error));
             }
-            let actions_changed = hyprland::actions_changed(&snapshot.config, &next.config);
-            *snapshot = next;
-            (snapshot.revision, actions_changed)
-        };
+            let actions_changed = hyprland::actions_changed(&previous.config, &config);
+            Ok((
+                Snapshot {
+                    revision: revision + 1,
+                    config,
+                },
+                actions_changed,
+            ))
+        })
+        .await?;
+        let revision = next.revision;
+        *self.snapshot.lock().unwrap() = Arc::new(next);
+        let wake_engine = !self.config_changed.swap(true, Ordering::AcqRel);
+        drop(writer);
+        // The main loop reads the newest committed revision. Its timer also
+        // retries a contended snapshot or a write made during reconnection.
+        if wake_engine {
+            self.mixer_control.refresh();
+        }
         if actions_changed {
             self.native_shortcuts.config_changed();
         }
@@ -84,9 +109,127 @@ impl Router {
         Ok(revision)
     }
 
+    async fn set_app_volume(
+        &self,
+        key: &str,
+        gain: f64,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        let command = engine::mixer::Command::Application(key.into(), volume(gain)?);
+        self.playback_volume(command, gain, connection).await
+    }
+
+    async fn set_app_balance(&self, key: &str, position: f64) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Application(
+                key.into(),
+                balance(position)?,
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_app_mute(&self, key: &str, muted: bool) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Application(
+                key.into(),
+                engine::mixer::Setting::Mute(muted),
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_stream_volume(
+        &self,
+        key: &str,
+        gain: f64,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        let command = engine::mixer::Command::Stream(key.into(), volume(gain)?);
+        self.playback_volume(command, gain, connection).await
+    }
+
+    async fn set_stream_balance(&self, key: &str, position: f64) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Stream(
+                key.into(),
+                balance(position)?,
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_stream_mute(&self, key: &str, muted: bool) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Stream(
+                key.into(),
+                engine::mixer::Setting::Mute(muted),
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn select_output(&self, key: &str) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Output(key.into()))
+            .await
+            .map_err(failed)
+    }
+
+    async fn select_input(&self, key: &str) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Input(key.into()))
+            .await
+            .map_err(failed)
+    }
+
+    async fn route_stream(&self, key: &str, output: &str) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::Route(key.into(), output.into()))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_output_volume(&self, key: &str, gain: f64) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::OutputControl(
+                key.into(),
+                volume(gain)?,
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_output_balance(&self, key: &str, position: f64) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::OutputControl(
+                key.into(),
+                balance(position)?,
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_output_mute(&self, key: &str, muted: bool) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::OutputControl(
+                key.into(),
+                engine::mixer::Setting::Mute(muted),
+            ))
+            .await
+            .map_err(failed)
+    }
+
     fn audio_status(&self) -> fdo::Result<String> {
-        let mut status = self.status.lock().unwrap().clone();
-        for (key, tap) in &self.peaks.lock().unwrap().taps {
+        let mut status = (*self.status.read()).clone();
+        if let Some(notice) = &self.recovery_notice {
+            status.error = Some(match status.error {
+                Some(audio_error) => format!("{audio_error} · {notice}"),
+                None => notice.clone(),
+            });
+        }
+        let bank = self.peaks.lock().unwrap().bank.clone();
+        for (key, tap) in &bank.taps {
             let span = tap.block_span_ns();
             if span > 0 {
                 status.meter_block_ns.insert(key.clone(), span);
@@ -96,12 +239,14 @@ impl Router {
     }
 
     fn peaks(&self) -> fdo::Result<String> {
-        serde_json::to_string(&self.peaks.lock().unwrap().peaks).map_err(failed)
+        let frame = self.peaks.lock().unwrap().peaks.clone();
+        serde_json::to_string(&*frame).map_err(failed)
     }
 
     fn vu_levels(&self) -> fdo::Result<String> {
         let mut levels = tributary_sdk::metering::VuLevels::new();
-        self.peaks.lock().unwrap().read_vu(&mut levels);
+        let bank = self.peaks.lock().unwrap().bank.clone();
+        bank.read_vu(&mut levels);
         serde_json::to_string(&levels).map_err(failed)
     }
 
@@ -118,6 +263,88 @@ impl Router {
         tap.spectrum(channel as usize).await.map_err(failed)
     }
 
+    async fn audition_band(
+        &self,
+        key: &str,
+        band: i32,
+        revision: u64,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        let owner = header
+            .sender()
+            .ok_or_else(|| invalid("Missing session bus sender"))?
+            .to_string();
+        let expected = if band == -1 {
+            None
+        } else {
+            let index = usize::try_from(band).map_err(invalid)?;
+            let snapshot = self.snapshot.lock().unwrap();
+            if snapshot.revision != revision {
+                return Err(failed("EQ changed during audition"));
+            }
+            let eq = snapshot.config.effective_output_equalizer(key);
+            if !eq.enabled {
+                return Err(failed("Enable output processing to audition a band"));
+            }
+            Some((
+                index,
+                *eq.bands
+                    .get(index)
+                    .ok_or_else(|| invalid("Band does not exist"))?,
+            ))
+        };
+        self.mixer_control
+            .request(engine::mixer::Command::Audition {
+                output: key.to_owned(),
+                owner,
+                expected,
+            })
+            .await
+            .map_err(failed)
+    }
+
+    async fn output_levels(&self, key: &str) -> fdo::Result<tributary_sdk::mixer::OutputLevels> {
+        let (_, tap) = self.output_tap(key)?;
+        tap.next().await.map_err(failed)
+    }
+
+    async fn output_spectrum(
+        &self,
+        key: &str,
+        channel: u32,
+    ) -> fdo::Result<(
+        tributary_sdk::spectrum::SpectrumFrame,
+        tributary_sdk::spectrum::SpectrumFrame,
+    )> {
+        self.analyze_output(
+            key,
+            channel,
+            tributary_sdk::spectrum::FFT_SIZE as u32,
+            "hann",
+        )
+        .await
+    }
+
+    async fn analyze_output(
+        &self,
+        key: &str,
+        channel: u32,
+        size: u32,
+        window: &str,
+    ) -> fdo::Result<(
+        tributary_sdk::spectrum::SpectrumFrame,
+        tributary_sdk::spectrum::SpectrumFrame,
+    )> {
+        let (channels, tap) = self.output_tap(key)?;
+        if channel as usize >= channels {
+            return Err(invalid("Channel is outside this output's channel bank"));
+        }
+        tap.spectra
+            .spectra(channel as usize, size, window)
+            .await
+            .map_err(failed)
+    }
+
     async fn configure_shortcuts(
         &self,
         #[zbus(connection)] connection: &zbus::Connection,
@@ -127,7 +354,7 @@ impl Router {
         }
         let snapshot = self.snapshot.lock().unwrap().clone();
         self.shortcuts
-            .configure(connection, snapshot)
+            .configure(connection, (*snapshot).clone())
             .await
             .map_err(failed)
     }
@@ -178,14 +405,46 @@ impl Router {
     async fn peaks_changed(emitter: &SignalEmitter<'_>, rate: u8, frame: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
+    async fn audio_status_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn changed(emitter: &SignalEmitter<'_>, revision: u64) -> zbus::Result<()>;
 }
 
 impl Router {
+    async fn playback_volume(
+        &self,
+        command: engine::mixer::Command,
+        gain: f64,
+        connection: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        if let Some(pid) = self
+            .mixer_control
+            .request_with_player(command)
+            .await
+            .map_err(failed)?
+        {
+            media_player::sync_volume(connection, pid, gain).await;
+        }
+        Ok(())
+    }
+
+    fn output_tap(&self, key: &str) -> fdo::Result<(usize, Arc<output_meter::Tap>)> {
+        self.peaks
+            .lock()
+            .unwrap()
+            .bank
+            .outputs
+            .get(key)
+            .cloned()
+            .ok_or_else(|| invalid("This output has no running processor"))
+    }
+
     fn tap(&self, key: &str) -> fdo::Result<meter::Tap> {
         self.peaks
             .lock()
             .unwrap()
+            .bank
             .taps
             .get(key)
             .cloned()
@@ -219,18 +478,22 @@ fn invalid(error: impl std::fmt::Display) -> fdo::Error {
     fdo::Error::InvalidArgs(error.to_string())
 }
 
+fn balance(position: f64) -> fdo::Result<engine::mixer::Setting> {
+    if !(-1.0..=1.0).contains(&position) {
+        return Err(invalid("Balance must be between -1 (left) and +1 (right)"));
+    }
+    Ok(engine::mixer::Setting::Balance(position as f32))
+}
+
+fn volume(gain: f64) -> fdo::Result<engine::mixer::Setting> {
+    if !(0.0..=4.0).contains(&gain) {
+        return Err(invalid("Volume must be between 0% and 400%"));
+    }
+    Ok(engine::mixer::Setting::Volume(gain as f32))
+}
+
 fn save(path: &Path, config: &impl serde::Serialize) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("Configuration needs a parent directory")?;
-    fs::create_dir_all(parent)?;
-    let temporary = path.with_extension("json.tmp");
-    let mut file = File::create(&temporary)?;
-    serde_json::to_writer_pretty(&mut file, config)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
-    Ok(())
+    storage::save(path, config)
 }
 
 fn main() -> Result<()> {
@@ -239,32 +502,35 @@ fn main() -> Result<()> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context("Set XDG_CONFIG_HOME or HOME")?
         .join("tributary/config.json");
-    let config = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Config>(&bytes)
-            .with_context(|| format!("Reading {}", path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
-        Err(error) => return Err(error.into()),
-    };
-    config.validate()?;
-    let snapshot = Arc::new(Mutex::new(Snapshot {
+    let (config, recovery_notice) = storage::load(&path)?;
+    if let Some(notice) = &recovery_notice {
+        eprintln!("{notice}");
+    }
+    let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot {
         revision: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_micros() as u64,
         config,
-    }));
-    let status = Arc::new(Mutex::new(Status::default()));
+    })));
+    let (status, changes) = audio_status::AudioStatus::new();
     let peaks = Arc::new(Mutex::new(peak_delivery::MeterFrames::default()));
     let subscriptions = Arc::new(peak_delivery::Subscriptions::default());
     let shortcuts = Arc::new(shortcuts::Shortcuts::default());
     let native_shortcuts = hyprland::Manager::new(&path, snapshot.clone())?;
+    let mixer_control = engine::mixer::MixerControl::default();
+    let config_changed = Arc::new(AtomicBool::new(true));
     let connection = zbus::blocking::connection::Builder::session()?
         .name(SERVICE)?
         .serve_at(
             PATH,
             Router {
+                mixer_control: mixer_control.clone(),
+                config_changed: config_changed.clone(),
                 native_shortcuts: native_shortcuts.clone(),
                 path,
+                recovery_notice,
                 snapshot: snapshot.clone(),
+                writer: async_lock::Mutex::new(()),
                 status: status.clone(),
                 peaks: peaks.clone(),
                 subscriptions: subscriptions.clone(),
@@ -274,7 +540,8 @@ fn main() -> Result<()> {
         .build()?;
     native_shortcuts.watch();
     shortcuts::listen(connection.clone(), shortcuts);
+    audio_status::notify(connection.clone(), changes);
     peak_delivery::start(connection, subscriptions, peaks.clone());
     tray::start(snapshot.clone());
-    engine::run(snapshot, status, peaks)
+    engine::run(snapshot, status, peaks, mixer_control, config_changed)
 }

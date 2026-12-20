@@ -1,5 +1,6 @@
 pub mod channels;
 pub mod metering;
+pub mod mixer;
 pub mod model;
 pub mod routing;
 pub mod shortcuts;
@@ -17,6 +18,13 @@ pub const PATH: &str = "/audio/fluid/Tributary";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub connected: bool,
+    /// Configuration used for this reconciliation pass. Absent on older
+    /// daemons and when PipeWire is disconnected. Check live_routes and error
+    /// separately because creating links is asynchronous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_revision: Option<u64>,
+    #[serde(default)]
+    pub mixer: Option<mixer::MixerState>,
     pub endpoints: Vec<Endpoint>,
     pub error: Option<String>,
     #[serde(default)]
@@ -98,8 +106,38 @@ pub trait Router {
     fn configuration(&self) -> zbus::Result<String>;
     fn replace_configuration(&self, revision: u64, configuration: &str) -> zbus::Result<u64>;
     fn audio_status(&self) -> zbus::Result<String>;
+    /// Coalesced invalidation. Fetch audio_status after subscribing.
+    #[zbus(signal)]
+    fn audio_status_changed(&self) -> zbus::Result<()>;
+    fn select_output(&self, key: &str) -> zbus::Result<()>;
+    fn select_input(&self, key: &str) -> zbus::Result<()>;
+    fn set_output_volume(&self, key: &str, gain: f64) -> zbus::Result<()>;
+    fn set_output_balance(&self, key: &str, position: f64) -> zbus::Result<()>;
+    fn set_output_mute(&self, key: &str, muted: bool) -> zbus::Result<()>;
+    fn set_app_volume(&self, key: &str, gain: f64) -> zbus::Result<()>;
+    fn set_app_balance(&self, key: &str, position: f64) -> zbus::Result<()>;
+    fn set_app_mute(&self, key: &str, muted: bool) -> zbus::Result<()>;
+    fn set_stream_volume(&self, key: &str, gain: f64) -> zbus::Result<()>;
+    fn set_stream_balance(&self, key: &str, position: f64) -> zbus::Result<()>;
+    fn set_stream_mute(&self, key: &str, muted: bool) -> zbus::Result<()>;
+    fn route_stream(&self, key: &str, output: &str) -> zbus::Result<()>;
     fn peaks(&self) -> zbus::Result<String>;
     fn spectrum(&self, key: &str, channel: u32) -> zbus::Result<spectrum::SpectrumFrame>;
+    /// Renew an output audition for 500 ms, or release this caller's lease with -1.
+    fn audition_band(&self, key: &str, band: i32, revision: u64) -> zbus::Result<()>;
+    fn output_levels(&self, key: &str) -> zbus::Result<mixer::OutputLevels>;
+    fn output_spectrum(
+        &self,
+        key: &str,
+        channel: u32,
+    ) -> zbus::Result<(spectrum::SpectrumFrame, spectrum::SpectrumFrame)>;
+    fn analyze_output(
+        &self,
+        key: &str,
+        channel: u32,
+        size: u32,
+        window: &str,
+    ) -> zbus::Result<(spectrum::SpectrumFrame, spectrum::SpectrumFrame)>;
     fn vu_levels(&self) -> zbus::Result<String>;
     fn fast_levels(&self, key: &str) -> zbus::Result<(u64, Vec<f64>, Vec<f64>)>;
     fn subscribe_vu(&self, rate: u8) -> zbus::Result<()>;
@@ -227,6 +265,36 @@ impl Client {
         Ok(RouterProxy::new(&self.connection)?.spectrum(key, channel)?)
     }
 
+    pub fn output_levels(&self, key: &str) -> Result<mixer::OutputLevels> {
+        Ok(RouterProxy::new(&self.connection)?.output_levels(key)?)
+    }
+
+    /// Aligned input and output amplitude spectra of one negotiated output EQ channel.
+    pub fn output_spectrum(
+        &self,
+        key: &str,
+        channel: u32,
+    ) -> Result<(spectrum::SpectrumFrame, spectrum::SpectrumFrame)> {
+        Ok(RouterProxy::new(&self.connection)?.output_spectrum(key, channel)?)
+    }
+
+    pub fn analyze_output(
+        &self,
+        key: &str,
+        channel: u32,
+        size: u32,
+        window: spectrum::WindowFunction,
+    ) -> Result<(spectrum::SpectrumFrame, spectrum::SpectrumFrame)> {
+        Ok(
+            RouterProxy::new(&self.connection)?.analyze_output(
+                key,
+                channel,
+                size,
+                window.name(),
+            )?,
+        )
+    }
+
     pub fn peaks(&self) -> Result<Peaks> {
         Ok(serde_json::from_str(
             &RouterProxy::new(&self.connection)?.peaks()?,
@@ -246,6 +314,62 @@ impl Client {
         Ok(serde_json::from_str(
             &RouterProxy::new(&self.connection)?.vu_levels()?,
         )?)
+    }
+
+    pub fn select_output(&self, key: &str) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.select_output(key)?)
+    }
+
+    /// Set the WirePlumber default to a physical input node from Status::endpoints.
+    pub fn select_input(&self, key: &str) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.select_input(key)?)
+    }
+
+    /// Attenuate the opposite native FL/FR channel at constant peak gain.
+    /// Position ranges from -1 (left) to +1 (right).
+    pub fn set_output_balance(&self, key: &str, position: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_output_balance(key, position.into())?)
+    }
+
+    pub fn set_output_volume(&self, key: &str, gain: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_output_volume(key, gain.into())?)
+    }
+
+    pub fn set_output_mute(&self, key: &str, muted: bool) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_output_mute(key, muted)?)
+    }
+
+    /// Set the same position on each current stereo stream with writable nonzero gain.
+    /// Other layouts and zero-volume streams retain all their channel gains.
+    pub fn set_app_balance(&self, key: &str, position: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_app_balance(key, position.into())?)
+    }
+
+    pub fn set_app_volume(&self, key: &str, gain: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_app_volume(key, gain.into())?)
+    }
+
+    /// Set native mute for the application's currently controllable streams.
+    pub fn set_app_mute(&self, key: &str, muted: bool) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_app_mute(key, muted)?)
+    }
+
+    /// Change a live stereo stream's balance without altering its peak gain or mute.
+    pub fn set_stream_balance(&self, key: &str, position: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_stream_balance(key, position.into())?)
+    }
+
+    pub fn set_stream_volume(&self, key: &str, gain: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_stream_volume(key, gain.into())?)
+    }
+
+    pub fn set_stream_mute(&self, key: &str, muted: bool) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_stream_mute(key, muted)?)
+    }
+
+    /// Move one live stream. Passing None releases its Tributary override.
+    pub fn route_stream(&self, key: &str, output: Option<&str>) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.route_stream(key, output.unwrap_or_default())?)
     }
 
     pub fn status(&self) -> Result<Status> {

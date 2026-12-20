@@ -10,6 +10,7 @@ use tributary_sdk::model::Preferences;
 enum Tab {
     General,
     Appearance,
+    Diagnostics,
 }
 
 pub(super) struct Settings {
@@ -132,6 +133,7 @@ impl Settings {
         let tabs = [
             (Tab::General, "tab-general", "General"),
             (Tab::Appearance, "tab-appearance", "Appearance"),
+            (Tab::Diagnostics, "tab-diagnostics", "Diagnostics"),
         ];
         let tab_bar = row()
             .gap_4()
@@ -164,9 +166,27 @@ impl Settings {
                 .child(underline)
             }));
         let page = match self.tab {
+            Tab::Diagnostics => column()
+                .py_2()
+                .gap_2()
+                .child(heading(if view.state.status.connected {
+                    "PipeWire connected"
+                } else {
+                    "PipeWire disconnected"
+                }))
+                .when_some(view.state.status.error.as_ref(), |col, error| {
+                    col.child(subdued(error.clone()))
+                })
+                .children(
+                    view.state
+                        .status
+                        .endpoints
+                        .iter()
+                        .map(|e| subdued(format!("{} · {}", e.name, e.node)).text_xs()),
+                ),
             Tab::Appearance => self.appearance_page(compact, cx),
             Tab::General => match &self.general {
-                Some(prefs) if view.snapshot.is_some() => self.general_page(prefs, cx),
+                Some(prefs) if view.state.snapshot.is_some() => self.general_page(prefs, cx),
                 _ => subdued("General settings are available when the audio service is connected.")
                     .py_2(),
             },
@@ -239,6 +259,19 @@ impl Settings {
                 |view, _, _| {
                     if let Some(p) = view.general_draft() {
                         p.show_tray = !p.show_tray;
+                    }
+                },
+            )))
+            .child(divider())
+            .child(setting_row("Keep faders beside EQ", None).child(switch(
+                "inline-faders",
+                prefs.inline_faders,
+                "Keep faders beside EQ and scroll through channels horizontally",
+                true,
+                cx,
+                |view, _, _| {
+                    if let Some(p) = view.general_draft() {
+                        p.inline_faders = !p.inline_faders;
                     }
                 },
             )))

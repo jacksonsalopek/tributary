@@ -2,7 +2,7 @@
 set -eu
 
 if [ "${1:-}" != --isolated ]; then
-    exec dbus-run-session -- "$0" --isolated
+    exec dbus-run-session --config-file="$(dirname "$0")/private-session.conf" -- "$0" --isolated "$@"
 fi
 
 sandbox=$(mktemp -d)
@@ -12,6 +12,9 @@ export XDG_CONFIG_HOME="$sandbox/config"
 export XDG_STATE_HOME="$sandbox/state"
 export XDG_CACHE_HOME="$sandbox/cache"
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
+# Keep the headless audio suite independent of the user's tray and notification host.
+mkdir -p "$XDG_CONFIG_HOME/tributary"
+echo '{"version":1,"devices":[],"preferences":{"default_channels":2,"start_at_login":false,"show_tray":false}}' >"$XDG_CONFIG_HOME/tributary/config.json"
 export GIO_USE_VFS=local
 mkdir -p "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
 cat >"$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/90-test.conf" <<'CONFIG'
@@ -27,6 +30,9 @@ wireplumber.profiles = {
 CONFIG
 mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
 echo 'context.spa-libs = { audiotestsrc = audiotestsrc/libspa-audiotestsrc }' >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-test.conf"
+if [ "${2:-}" = --eq-rates ] || [ "${2:-}" = --loudness ]; then
+    echo 'context.properties = { default.clock.allowed-rates = [ 44100 48000 96000 192000 ] }' >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/91-rates.conf"
+fi
 pipewire >"$sandbox/pipewire.log" 2>&1 &
 pipewire_pid=$!
 daemon_pid=
@@ -64,13 +70,16 @@ wait_for_service() {
         [ "$attempts" -lt 100 ] || exit 1
         sleep 0.05
     done
+    owner=$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID audio.fluid.Tributary.Daemon)
+    [ "$owner" = "(uint32 $daemon_pid,)" ] || { echo "Unexpected daemon owner $owner" >&2; exit 1; }
 }
 start_policy() {
     wireplumber >>"$sandbox/wireplumber.log" 2>&1 &
     policy_pid=$!
 }
 start_daemon() {
-    target/debug/tributaryd >>"$sandbox/tributaryd.log" 2>&1 &
+    "${TRIBUTARY_TEST_DAEMON:-target/debug/tributaryd}" >>"$sandbox/tributaryd.log" 2>&1 &
     daemon_pid=$!
 }
 
@@ -79,17 +88,40 @@ start_policy
 start_daemon
 wait_for_service
 pw-metadata -n settings 0 clock.force-quantum 256 >/dev/null
-TRIBUTARY_TEST_QUANTUM=256 python3 scripts/check-audio.py
-python3 scripts/check-player-handoff.py
-python3 scripts/check-audio.py target/debug/tributaryctl --mono-monitor
-
+if [ "${2:-}" = --density ]; then
+    TRIBUTARY_PRIVATE_DENSITY_TEST=1 python3 scripts/check-density.py
+    exit
+fi
+if [ "${2:-}" = --loudness ]; then
+    TRIBUTARY_PRIVATE_METER_TEST=1 python3 scripts/check-loudness.py target/debug/tributaryctl
+    exit
+fi
+if [ "${2:-}" = --stream-eq-audit ]; then
+    TRIBUTARY_PRIVATE_STREAM_EQ_TEST=1 python3 scripts/check-stream-eq-topology.py
+    exit
+fi
+if [ "${2:-}" = --eq-rates ]; then
+    TRIBUTARY_PRIVATE_RATE_TEST=1 python3 scripts/check-audio.py target/debug/tributaryctl --eq-rates
+    exit
+fi
+cc -O2 -std=c11 scripts/check-eq-dsp.c -lm -o "$sandbox/check-eq-dsp"
+"$sandbox/check-eq-dsp"
+if [ "${TRIBUTARY_TEST_EDITOR:-0}" = 1 ]; then
+    python3 scripts/check-eq-editor.py
+fi
+python3 scripts/check-audio.py target/debug/tributaryctl --mixer
 restored=$(target/debug/tributaryctl create "Restore check")
-kill "$daemon_pid"
+python3 scripts/check-audio.py target/debug/tributaryctl --service-exit "$daemon_pid"
 wait "$daemon_pid" || true
 start_daemon
 wait_for_service
 python3 scripts/check-audio.py target/debug/tributaryctl "$restored"
 echo "Daemon restart: restored configuration and stereo pass-through"
+python3 scripts/check-audio.py target/debug/tributaryctl --restored-mixer
+
+TRIBUTARY_TEST_QUANTUM=256 python3 scripts/check-audio.py
+python3 scripts/check-player-handoff.py
+python3 scripts/check-audio.py target/debug/tributaryctl --mono-monitor
 
 kill "$policy_pid" "$pipewire_pid"
 wait "$policy_pid" || true
@@ -101,3 +133,25 @@ start_policy
 wait_for_service
 python3 scripts/check-audio.py target/debug/tributaryctl "$restored"
 echo "PipeWire and WirePlumber restart: restored stereo pass-through"
+
+
+# Exercise startup recovery in the disposable XDG directory after restoration checks.
+kill "$daemon_pid"
+wait "$daemon_pid" || true
+daemon_pid=
+config="$XDG_CONFIG_HOME/tributary/config.json"
+echo '{broken' >"$config"
+start_daemon
+wait_for_service
+target/debug/tributaryctl status | python3 -c 'import json, sys; assert "config.invalid-1.json" in json.load(sys.stdin)["error"]'
+cmp "$config" "$XDG_CONFIG_HOME/tributary/config.invalid-1.json"
+target/debug/tributaryctl create "Recovered session" >/dev/null
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["devices"][0]["name"] == "Recovered session"' "$config"
+kill "$daemon_pid"
+wait "$daemon_pid" || true
+daemon_pid=
+echo '{"version":2}' >"$config"
+if target/debug/tributaryd >"$sandbox/future-schema.log" 2>&1; then exit 1; fi
+grep -q "Unsupported configuration version 2" "$sandbox/future-schema.log"
+test "$(cat "$config")" = '{"version":2}'
+echo "Damaged configuration preserved, safe defaults editable, newer schema preserved"

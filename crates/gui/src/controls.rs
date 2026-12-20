@@ -23,6 +23,19 @@ impl gpui::AssetSource for Icons {
 }
 
 pub mod icons {
+    pub const UNDO: &str = "undo.svg";
+    pub const REDO: &str = "redo.svg";
+    pub const CHEVRON_DOWN: &str = "chevron-down.svg";
+    pub const MORE: &str = "more.svg";
+    pub const CHEVRON_LEFT: &str = "chevron-left.svg";
+    pub const CHEVRON_RIGHT: &str = "chevron-right.svg";
+    pub const CHECK: &str = "check.svg";
+    pub const POWER: &str = "power.svg";
+    pub const HEADPHONES: &str = "headphones.svg";
+    pub const EXPAND: &str = "expand.svg";
+    pub const DUPLICATE: &str = "duplicate.svg";
+    pub const ANALYZER: &str = "analyzer.svg";
+    pub const HELP: &str = "help.svg";
     pub const APP: &str = "app.svg";
     pub const INPUT: &str = "input.svg";
     pub const OUTPUT: &str = "output.svg";

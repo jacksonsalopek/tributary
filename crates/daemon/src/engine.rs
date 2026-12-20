@@ -1,9 +1,11 @@
+mod equalizer;
+pub(crate) mod mixer;
 use crate::{gain::GainFilter, meter::Meter, peak_delivery::MeterFrames};
 use anyhow::{Result, anyhow};
 use pipewire as pw;
 use pw::{properties::properties, types::ObjectType};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::{
@@ -29,18 +31,23 @@ const RESTORE_TARGET: &str = "tributary.capture-mute.restore-target";
 
 #[derive(Default)]
 struct MetadataState {
+    default_output: Option<String>,
+    default_input: Option<String>,
     targets: HashMap<u32, (String, String)>,
+    legacy_targets: HashSet<u32>,
+    claims: HashMap<u32, mixer::routing::Claim>,
     restore: HashMap<u32, (String, String)>,
 }
 
 struct Metadata {
+    writable: bool,
     _listener: pw::metadata::MetadataListener,
     proxy: pw::metadata::Metadata,
     state: Rc<RefCell<MetadataState>>,
 }
 
 impl Metadata {
-    fn new(proxy: pw::metadata::Metadata, dirty: Rc<Cell<bool>>) -> Self {
+    fn new(proxy: pw::metadata::Metadata, dirty: Rc<Cell<bool>>, writable: bool) -> Self {
         let state = Rc::new(RefCell::new(MetadataState::default()));
         let event_state = state.clone();
         let listener = proxy
@@ -48,6 +55,30 @@ impl Metadata {
             .property(move |id, key, kind, value| {
                 let mut state = event_state.borrow_mut();
                 match key {
+                    Some(mixer::routing::CLAIM_KEY) => {
+                        if let Some(claim) = value.and_then(|v| serde_json::from_str(v).ok()) {
+                            state.claims.insert(id, claim);
+                        } else {
+                            state.claims.remove(&id);
+                        }
+                    }
+                    Some("target.node") => {
+                        if value.is_some() {
+                            state.legacy_targets.insert(id);
+                        } else {
+                            state.legacy_targets.remove(&id);
+                        }
+                    }
+                    Some("default.audio.sink" | "default.audio.source") if id == 0 => {
+                        let name = value
+                            .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+                            .and_then(|v| v.get("name")?.as_str().map(str::to_owned));
+                        if key == Some("default.audio.sink") {
+                            state.default_output = name;
+                        } else {
+                            state.default_input = name;
+                        }
+                    }
                     Some("target.object") | Some(RESTORE_TARGET) => {
                         let entries = if key == Some(RESTORE_TARGET) {
                             &mut state.restore
@@ -61,8 +92,14 @@ impl Metadata {
                         }
                     }
                     None => {
+                        if id == 0 {
+                            state.default_output = None;
+                            state.default_input = None;
+                        }
                         state.targets.remove(&id);
                         state.restore.remove(&id);
+                        state.legacy_targets.remove(&id);
+                        state.claims.remove(&id);
                     }
                     _ => return 0,
                 }
@@ -71,6 +108,7 @@ impl Metadata {
             })
             .register();
         Self {
+            writable,
             _listener: listener,
             proxy,
             state,
@@ -146,31 +184,100 @@ impl Metadata {
 
 #[derive(Default)]
 struct Graph {
+    index: OnceCell<GraphIndex>,
+    streams: BTreeMap<u32, mixer::MixerNode>,
+    outputs: BTreeMap<u32, mixer::MixerNode>,
+    devices: BTreeMap<u32, mixer::MixerDevice>,
     nodes: BTreeMap<u32, Properties>,
     ports: BTreeMap<u32, Properties>,
     links: BTreeMap<u32, Properties>,
     clients: BTreeMap<u32, Properties>,
 }
 
+// Rebuild once after a registry burst, never per route, channel or gain edit.
+// Iterate the ordered registry so duplicate names still resolve to the lowest ID.
+#[derive(Default)]
+struct GraphIndex {
+    names: HashMap<String, u32>,
+    ports: HashMap<u32, PortBank>,
+    applications: HashMap<&'static str, HashMap<String, Vec<u32>>>,
+}
+
+#[derive(Default)]
+struct PortBank {
+    inputs: Vec<u32>,
+    outputs: Vec<u32>,
+}
+
 impl Graph {
-    fn node(&self, name: &str) -> Option<u32> {
-        self.nodes
-            .iter()
-            .find_map(|(&id, props)| (prop(props, "node.name") == name).then_some(id))
+    fn index(&self) -> &GraphIndex {
+        self.index.get_or_init(|| {
+            let mut index = GraphIndex::default();
+            for (&id, props) in &self.nodes {
+                let name = prop(props, "node.name");
+                if !name.is_empty() {
+                    index.names.entry(name.into()).or_insert(id);
+                }
+                if prop(props, "media.class") == "Stream/Output/Audio"
+                    && !name.starts_with("tributary.eq.")
+                {
+                    for property in [AppProperty::Name, AppProperty::Binary, AppProperty::Flatpak] {
+                        let value = self.application(props, property);
+                        if !value.is_empty() {
+                            index
+                                .applications
+                                .entry(property.key())
+                                .or_default()
+                                .entry(value.into())
+                                .or_default()
+                                .push(id);
+                        }
+                    }
+                }
+            }
+            for (&id, props) in &self.ports {
+                let Some(node) = number(props, "node.id") else {
+                    continue;
+                };
+                let bank = index.ports.entry(node).or_default();
+                match prop(props, "port.direction") {
+                    "in" => bank.inputs.push(id),
+                    "out" => bank.outputs.push(id),
+                    _ => {}
+                }
+            }
+            for bank in index.ports.values_mut() {
+                for ports in [&mut bank.inputs, &mut bank.outputs] {
+                    ports.sort_unstable_by_key(|&id| {
+                        (number(&self.ports[&id], "port.id").unwrap_or(id), id)
+                    });
+                }
+            }
+            index
+        })
     }
 
-    fn ports(&self, node: u32, direction: &str) -> Vec<u32> {
-        let mut ports: Vec<_> = self
-            .ports
-            .iter()
-            .filter_map(|(&id, props)| {
-                (number(props, "node.id") == Some(node)
-                    && prop(props, "port.direction") == direction)
-                    .then_some((number(props, "port.id").unwrap_or(id), id))
-            })
-            .collect();
-        ports.sort_unstable();
-        ports.into_iter().map(|(_, id)| id).collect()
+    fn node(&self, name: &str) -> Option<u32> {
+        self.index().names.get(name).copied()
+    }
+
+    fn ports(&self, node: u32, direction: &str) -> &[u32] {
+        let Some(bank) = self.index().ports.get(&node) else {
+            return &[];
+        };
+        match direction {
+            "out" => &bank.outputs,
+            "in" => &bank.inputs,
+            _ => &[],
+        }
+    }
+
+    fn matching_streams(&self, property: AppProperty, value: &str) -> &[u32] {
+        self.index()
+            .applications
+            .get(property.key())
+            .and_then(|apps| apps.get(value))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn application<'a>(&'a self, props: &'a Properties, property: AppProperty) -> &'a str {
@@ -200,23 +307,26 @@ impl Graph {
                     "Audio/Source" if props.contains_key("device.id") => {
                         (EndpointKind::Input, "out")
                     }
-                    "Audio/Sink" if props.contains_key("device.id") => (EndpointKind::Output, "in"),
+                    // Virtual playback sinks (including Sunshine) need no hardware device.
+                    "Audio/Sink" if self.mixer_output(id) => (EndpointKind::Output, "in"),
                     "Stream/Output/Audio" => (EndpointKind::Application, "out"),
                     _ => return None,
                 };
-                let app_name = if kind == EndpointKind::Application {
-                    self.application(props, AppProperty::Name)
-                } else {
-                    prop(props, "application.name")
+                let name = match kind {
+                    EndpointKind::Output => mixer::display_name(props, node),
+                    EndpointKind::Input | EndpointKind::Application => {
+                        let (app_name, fallback) = if kind == EndpointKind::Application {
+                            (self.application(props, AppProperty::Name), "Application")
+                        } else {
+                            (prop(props, "application.name"), "Audio input")
+                        };
+                        if app_name.is_empty() {
+                            mixer::display_name(props, fallback)
+                        } else {
+                            app_name
+                        }
+                    }
                 };
-                let name = [
-                    app_name,
-                    prop(props, "node.description"),
-                    prop(props, "node.nick"),
-                    node,
-                ]
-                .into_iter()
-                .find(|value| !value.is_empty())?;
                 let (property, value) =
                     [AppProperty::Flatpak, AppProperty::Binary, AppProperty::Name]
                         .into_iter()
@@ -270,7 +380,8 @@ impl Graph {
     fn external_sink(&self, node: u32) -> bool {
         self.nodes.get(&node).is_some_and(|props| {
             prop(props, "media.class").starts_with("Audio/Sink")
-                && !prop(props, "node.name").starts_with("tributary.")
+                && (!prop(props, "node.name").starts_with("tributary.")
+                    || prop(props, "node.name").starts_with("tributary.eq."))
         })
     }
 
@@ -330,8 +441,10 @@ struct OwnedNode {
 
 #[derive(Default)]
 struct Router {
-    nodes: HashMap<String, OwnedNode>,
+    // Drop owned links before their ports on session teardown.
     links: HashMap<Connection, pw::link::Link>,
+    equalizers: equalizer::Equalizers,
+    nodes: HashMap<String, OwnedNode>,
     pending_links: HashSet<Connection>,
     link_sync: Option<pw::spa::utils::result::AsyncSeq>,
     meters: HashMap<String, Meter>,
@@ -382,7 +495,7 @@ fn route_gain(controls: &Controls) -> f32 {
 }
 
 fn patch<'a>(
-    graph: &Graph,
+    graph: &'a Graph,
     from: u32,
     to: u32,
     wires: &'a [Wire],
@@ -436,12 +549,14 @@ fn attach_meters(
     meters: &mut HashMap<String, Meter>,
     bank: &str,
     desired: &mut HashSet<Connection>,
-) -> Result<()> {
-    meters.retain(|id, meter| {
-        plans
-            .get(id)
-            .is_some_and(|plan| plan.width == meter.channels())
-    });
+) -> Result<Vec<(String, Meter)>> {
+    let retired = meters
+        .extract_if(|id, meter| {
+            plans
+                .get(id)
+                .is_none_or(|plan| plan.width != meter.channels())
+        })
+        .collect();
     for (id, plan) in plans {
         let name = format!("tributary.{bank}.{}", id.replace('/', "."));
         let meter = match meters.entry(id) {
@@ -455,7 +570,7 @@ fn attach_meters(
             desired.extend(patch(graph, from, meter.stream.node_id(), &plan.wires));
         }
     }
-    Ok(())
+    Ok(retired)
 }
 
 #[derive(Default)]
@@ -474,6 +589,11 @@ impl Router {
         metadata: Option<&Metadata>,
     ) -> Result<Reconciled> {
         use tributary_sdk::model::identity;
+        let mut warning = self
+            .equalizers
+            .reconcile(core, graph, config)
+            .err()
+            .map(|e| e.to_string());
         let mut pending = false;
         self.live_routes.clear();
         let mut wanted = HashMap::new();
@@ -563,15 +683,7 @@ impl Router {
                         .collect(),
                     SourceKind::Application {
                         property, value, ..
-                    } => graph
-                        .nodes
-                        .iter()
-                        .filter_map(|(&id, props)| {
-                            (prop(props, "media.class") == "Stream/Output/Audio"
-                                && graph.application(props, *property) == value)
-                                .then_some(id)
-                        })
-                        .collect(),
+                    } => graph.matching_streams(*property, value).to_vec(),
                 };
                 let capture_mute = !source.wires.is_empty()
                     && matches!(
@@ -659,10 +771,12 @@ impl Router {
                 ) else {
                     continue;
                 };
-                let props = &graph.nodes[&to];
-                if prop(props, "media.class") != "Audio/Sink" || !props.contains_key("device.id") {
+                if !graph.mixer_output(to) {
                     continue;
                 }
+                let to = graph
+                    .node(&equalizer::input_name(&monitor.node))
+                    .unwrap_or(to);
                 let mix_connected = request_links(
                     patch(graph, from, route, &identity(count)),
                     &mut desired,
@@ -693,10 +807,10 @@ impl Router {
                 }
             }
         }
-        let mut warning = None;
         if let Some(metadata) = metadata {
+            metadata.reconcile_app_outputs(graph, &config.application_outputs, &muted_apps);
             let redirect = metadata.redirect(&muted_apps, graph);
-            warning = redirect.warning;
+            warning = redirect.warning.or(warning);
             pending |= redirect.pending;
             if prepare_capture_sink
                 || graph.silent_sink_linked()
@@ -719,7 +833,7 @@ impl Router {
                 "Capture mute requires a session manager that supports stream routing.".into(),
             );
         }
-        attach_meters(
+        let retired_meters = attach_meters(
             core,
             graph,
             requested_meters,
@@ -727,7 +841,7 @@ impl Router {
             "meter",
             &mut desired,
         )?;
-        attach_meters(
+        let retired_jacks = attach_meters(
             core,
             graph,
             jack_plans,
@@ -737,21 +851,32 @@ impl Router {
         )?;
         desired.extend(active_links.iter().copied());
         let mut removed = HashSet::new();
-        self.nodes.retain(|name, node| {
-            let keep = wanted.get(name).is_some_and(|(spec, _)| spec == &node.spec);
-            if !keep {
-                removed.extend(graph.node(name));
-            }
-            keep
-        });
+        let retired_nodes: Vec<_> = self
+            .nodes
+            .extract_if(|name, node| {
+                let keep = wanted.get(name).is_some_and(|(spec, _)| spec == &node.spec);
+                if !keep {
+                    removed.extend(graph.node(name));
+                }
+                !keep
+            })
+            .collect();
         desired.retain(|&(from, to)| {
             ![from, to]
                 .into_iter()
                 .filter_map(|port| graph.node_for_port(port))
                 .any(|node| removed.contains(&node))
         });
+        // PipeWire destroys attached links when a port disappears. Release
+        // our link proxies first to avoid issuing a second destroy per link.
+        self.pending_links
+            .retain(|key| desired.contains(key) && !existing.contains(key));
+        self.links.retain(|key, _| {
+            desired.contains(key) && (existing.contains(key) || self.pending_links.contains(key))
+        });
+        drop((retired_nodes, retired_meters, retired_jacks));
         for (name, (spec, gain)) in wanted {
-            if removed.iter().any(|&id| graph.node(&name) == Some(id)) {
+            if graph.node(&name).is_some_and(|id| removed.contains(&id)) {
                 continue;
             }
             match self.nodes.entry(name) {
@@ -780,11 +905,6 @@ impl Router {
                 }
             }
         }
-        self.pending_links
-            .retain(|key| desired.contains(key) && !existing.contains(key));
-        self.links.retain(|key, _| {
-            desired.contains(key) && (existing.contains(key) || self.pending_links.contains(key))
-        });
         // All channels between a pair of nodes have the same feedback risk.
         // Include edges still awaiting a registry announcement.
         let mut edges: HashMap<u32, HashSet<u32>> = HashMap::new();
@@ -812,7 +932,9 @@ impl Router {
             else {
                 continue;
             };
-            if would_cycle(from, to, &edges) {
+            if !edges.get(&from).is_some_and(|out| out.contains(&to))
+                && would_cycle(from, to, &edges)
+            {
                 warning =
                     Some("A connection was blocked because it would create audio feedback.".into());
                 continue;
@@ -852,9 +974,11 @@ fn channel_buffer<'a>(frame: &'a mut tributary_sdk::Peaks, key: &str) -> &'a mut
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 pub fn run(
-    snapshot: Shared<Snapshot>,
-    status: Shared<Status>,
+    snapshot: crate::SharedSnapshot,
+    status: crate::audio_status::AudioStatus,
     peaks: Shared<MeterFrames>,
+    mixer_control: mixer::MixerControl,
+    config_changed: Arc<AtomicBool>,
 ) -> Result<()> {
     // D-Bus and audio worker threads may receive process-directed signals.
     // SAFETY: the handler performs only a lock-free atomic store.
@@ -867,14 +991,22 @@ pub fn run(
     }
     pw::init();
     while !STOPPING.load(Ordering::Relaxed) {
-        let error = match session(snapshot.clone(), status.clone(), peaks.clone()) {
+        let session = session(
+            snapshot.clone(),
+            status.clone(),
+            peaks.clone(),
+            mixer_control.clone(),
+            config_changed.clone(),
+        );
+        mixer_control.disconnect();
+        let error = match session {
             Ok(()) => return Ok(()),
             Err(error) => Some(error.to_string()),
         };
-        *status.lock().unwrap() = Status {
+        status.publish(Status {
             error,
             ..Status::default()
-        };
+        });
         *peaks.lock().unwrap() = MeterFrames::default();
         thread::sleep(Duration::from_secs(1));
     }
@@ -882,13 +1014,20 @@ pub fn run(
 }
 
 fn session(
-    snapshot: Shared<Snapshot>,
-    status: Shared<Status>,
+    snapshot: crate::SharedSnapshot,
+    status: crate::audio_status::AudioStatus,
     peaks: Shared<MeterFrames>,
+    mixer_control: mixer::MixerControl,
+    config_changed: Arc<AtomicBool>,
 ) -> Result<()> {
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
+    // WirePlumber uses the Manager category for desktop mixers, including
+    // sandboxed clients that have access to the PipeWire socket.
+    let core = context.connect_rc(Some(properties! {
+        "application.name" => "Tributary",
+        "media.category" => "Manager",
+    }))?;
     let registry = core.get_registry_rc()?;
     let registry_weak = registry.downgrade();
     let metadata = Rc::new(RefCell::new(None::<(u32, Metadata)>));
@@ -896,9 +1035,13 @@ fn session(
     let metadata_remove = metadata.clone();
     let graph = Rc::new(RefCell::new(Graph::default()));
     let dirty = Rc::new(Cell::new(true));
+    let controls_dirty = Rc::new(mixer::ControlChanges::new(mixer_control.clone()));
+    let controls_add = controls_dirty.clone();
     let dirty_add = dirty.clone();
     let dirty_remove = dirty.clone();
     let add = graph.clone();
+    let mixer_graph = Rc::downgrade(&graph);
+    let device_core = core.clone();
     let remove = graph.clone();
     let _registry = registry
         .add_listener_local()
@@ -909,13 +1052,81 @@ fn session(
                 if let Some(registry) = registry_weak.upgrade()
                     && let Ok(proxy) = registry.bind(global)
                 {
-                    metadata_add
-                        .replace(Some((global.id, Metadata::new(proxy, dirty_add.clone()))));
+                    metadata_add.replace(Some((
+                        global.id,
+                        Metadata::new(
+                            proxy,
+                            dirty_add.clone(),
+                            global
+                                .permissions
+                                .contains(pw::permissions::PermissionFlags::W),
+                        ),
+                    )));
                     dirty_add.set(true);
                 }
                 return;
             }
             let mut graph = add.borrow_mut();
+            if global.type_ == ObjectType::Device
+                && props.get("media.class") == Some("Audio/Device")
+                && global
+                    .permissions
+                    .contains(pw::permissions::PermissionFlags::X)
+                && let Some(registry) = registry_weak.upgrade()
+                && let Ok(device) = registry.bind(global)
+            {
+                graph.devices.insert(
+                    global.id,
+                    mixer::MixerDevice::new(
+                        &device_core,
+                        device,
+                        global
+                            .permissions
+                            .contains(pw::permissions::PermissionFlags::W),
+                        controls_add.clone(),
+                    ),
+                );
+                dirty_add.set(true);
+                return;
+            }
+            if global.type_ == ObjectType::Node
+                && matches!(
+                    props.get("media.class"),
+                    Some("Stream/Output/Audio" | "Audio/Sink")
+                )
+                && !props
+                    .get("node.name")
+                    .unwrap_or_default()
+                    .starts_with("tributary.")
+                && props.get("node.link-group").is_none()
+                && global.permissions.contains(
+                    pw::permissions::PermissionFlags::W | pw::permissions::PermissionFlags::X,
+                )
+                && let Some(registry) = registry_weak.upgrade()
+                && let Ok(node) = registry.bind(global)
+            {
+                let controls = if props.get("media.class") == Some("Audio/Sink") {
+                    &mut graph.outputs
+                } else {
+                    &mut graph.streams
+                };
+                controls.insert(
+                    global.id,
+                    mixer::MixerNode::new(
+                        node,
+                        global.id,
+                        mixer_graph.clone(),
+                        dirty_add.clone(),
+                        controls_add.clone(),
+                    ),
+                );
+            }
+            if matches!(
+                global.type_,
+                ObjectType::Node | ObjectType::Port | ObjectType::Client
+            ) {
+                graph.index.take();
+            }
             let map = match global.type_ {
                 ObjectType::Node => &mut graph.nodes,
                 ObjectType::Port => &mut graph.ports,
@@ -942,17 +1153,25 @@ fn session(
                 dirty_remove.set(true);
             }
             let mut graph = remove.borrow_mut();
+            graph.streams.remove(&id);
+            graph.outputs.remove(&id);
+            if graph.devices.remove(&id).is_some() {
+                dirty_remove.set(true);
+            }
             // Registry global IDs are unique across object types.
             if graph.nodes.remove(&id).is_some()
                 || graph.ports.remove(&id).is_some()
-                || graph.links.remove(&id).is_some()
                 || graph.clients.remove(&id).is_some()
             {
+                graph.index.take();
+                dirty_remove.set(true);
+            } else if graph.links.remove(&id).is_some() {
                 dirty_remove.set(true);
             }
         })
         .register();
     let router = Rc::new(RefCell::new(Router::default()));
+    let command_router = router.clone();
     let synced_router = router.clone();
     let quit = mainloop.clone();
     let shutdown_sync = Rc::new(Cell::new(None));
@@ -982,11 +1201,16 @@ fn session(
         .register();
     let meter_router = router.clone();
     let poll_interval = Duration::from_millis(200);
-    let reconcile = {
+    let reconcile = Rc::new({
+        let peaks = peaks.clone();
+        let graph = graph.clone();
+        let metadata = metadata.clone();
+        let config_changed = config_changed.clone();
         let dirty = dirty.clone();
+        let controls_dirty = controls_dirty.clone();
         let retry = Cell::new(false);
         let core = core.clone();
-        let cached = RefCell::new(None::<Snapshot>);
+        let cached = RefCell::new(None::<Arc<Snapshot>>);
         let mainloop = mainloop.clone();
         move || {
             if STOPPING.load(Ordering::Relaxed) {
@@ -1004,6 +1228,7 @@ fn session(
                         if restore.pending || graph.silent_sink_linked() {
                             return;
                         }
+                        metadata.release_outputs(&graph);
                     }
                     if let Ok(seq) = core.sync(0) {
                         shutdown_sync.set(Some(seq));
@@ -1014,26 +1239,57 @@ fn session(
                 return;
             }
             let mut cached = cached.borrow_mut();
-            {
+            let latest = {
                 let Ok(latest) = snapshot.try_lock() else {
                     return;
                 };
-                let changed = cached
-                    .as_ref()
-                    .is_none_or(|old| old.revision != latest.revision);
-                if !changed && !dirty.get() && !retry.get() {
-                    return;
+                config_changed.store(false, Ordering::Relaxed);
+                latest.clone()
+            };
+            let controls = controls_dirty.take();
+            let graph = graph.borrow();
+            if cached
+                .as_ref()
+                .is_some_and(|old| old.revision == latest.revision)
+                && !dirty.get()
+                && !retry.get()
+                && !router.borrow().equalizers.rates_changed()
+            {
+                // Native gain, balance and mute callbacks don't change any links.
+                let router = router.borrow();
+                if controls {
+                    let mixer = metadata
+                        .borrow()
+                        .as_ref()
+                        .map(|(_, m)| graph.mixer_state(m, &router.equalizers));
+                    status.update(|status| {
+                        if status.mixer == mixer {
+                            return false;
+                        }
+                        status.mixer = mixer;
+                        true
+                    });
+                } else if router.equalizers.has_dynamics() {
+                    status.update(|status| {
+                        let mut changed = false;
+                        if let Some(mixer) = &mut status.mixer {
+                            for output in &mut mixer.outputs {
+                                let activity = router.equalizers.activity(&output.key);
+                                changed |= output.dynamic_gain_db != activity;
+                                output.dynamic_gain_db = activity;
+                            }
+                        }
+                        changed
+                    });
                 }
-                if changed {
-                    *cached = Some(latest.clone());
-                }
+                return;
             }
             dirty.set(false);
-            let graph = graph.borrow();
+            *cached = Some(latest.clone());
             let result = router.borrow_mut().reconcile(
                 &core,
                 &graph,
-                &cached.as_ref().unwrap().config,
+                &latest.config,
                 metadata.borrow().as_ref().map(|(_, metadata)| metadata),
             );
             let warning = match result {
@@ -1046,46 +1302,79 @@ fn session(
                     Some(error.to_string())
                 }
             };
-            *status.lock().unwrap() = Status {
+            let metadata = metadata.borrow();
+            let mixer = metadata
+                .as_ref()
+                .map(|(_, m)| graph.mixer_state(m, &router.borrow().equalizers));
+            let router = router.borrow();
+            // Tap identities and gains change only during reconciliation.
+            // Subscribers can read a bank without holding the engine's lock.
+            let bank = crate::peak_delivery::MeterBank {
+                outputs: router
+                    .equalizers
+                    .taps()
+                    .map(|(key, n, tap)| (key.clone(), (n, tap.clone())))
+                    .collect(),
+                taps: router
+                    .meters
+                    .iter()
+                    .chain(&router.jack_meters)
+                    .filter_map(|(id, meter)| Some((id.clone(), meter.tap(meter.vu_gain?))))
+                    .collect(),
+            };
+            peaks.lock().unwrap().bank = Arc::new(bank);
+            status.publish(Status {
+                config_revision: Some(latest.revision),
+                mixer,
                 connected: true,
                 endpoints: graph.endpoints(),
-                live_routes: router.borrow().live_routes.clone(),
+                live_routes: router.live_routes.clone(),
                 error: warning,
                 meter_block_ns: Default::default(),
-            };
+            });
         }
-    };
+    });
+    let wake = reconcile.clone();
+    let topology_pending = dirty.clone();
+    let committed = config_changed.clone();
+    let _commands = mixer_control.listen(
+        mainloop.loop_(),
+        command_router,
+        graph,
+        metadata,
+        move || {
+            // A new node's initial controls can arrive halfway through a
+            // registry burst. Let the graph tick settle those changes. A
+            // committed edit or a steady-state control still wakes immediately.
+            if !topology_pending.get() || committed.load(Ordering::Acquire) {
+                wake();
+            }
+        },
+    )?;
     let last_poll = Cell::new(Instant::now());
     let meter_rate = tributary_sdk::metering::METER_INTERVAL;
-    let next_peaks = RefCell::new(MeterFrames::default());
+    let next_peaks = RefCell::new(Arc::new(tributary_sdk::Peaks::default()));
     let meter_timer = mainloop.loop_().add_timer(move |_| {
         // Coalesce PipeWire registry bursts on an existing tick. Without a graph
         // change, config polling and retrying pending operations keep their slower cadence.
         let now = Instant::now();
-        if dirty.get() || now.duration_since(last_poll.get()) >= poll_interval {
+        meter_router.borrow_mut().equalizers.expire_auditions(now);
+        if dirty.get()
+            || controls_dirty.pending()
+            || config_changed.load(Ordering::Acquire)
+            || now.duration_since(last_poll.get()) >= poll_interval
+        {
             last_poll.set(now);
             reconcile();
         }
         let router = meter_router.borrow();
         let mut next = next_peaks.borrow_mut();
-        next.peaks.retain(|id, _| router.meters.contains_key(id));
-        next.taps.retain(|id, _| {
-            router.meters.get(id).is_some_and(|m| m.vu_gain.is_some())
-                || router.jack_meters.contains_key(id)
-        });
+        let frame = Arc::make_mut(&mut next);
+        frame.retain(|id, _| router.meters.contains_key(id));
         for (id, meter) in &router.meters {
-            meter.read_into(channel_buffer(&mut next.peaks, id));
+            meter.read_into(channel_buffer(frame, id));
         }
-        for (id, meter) in router.meters.iter().chain(&router.jack_meters) {
-            if let Some(gain) = meter.vu_gain {
-                if let Some(tap) = next.taps.get_mut(id) {
-                    *tap = meter.tap(gain);
-                } else {
-                    next.taps.insert(id.clone(), meter.tap(gain));
-                }
-            }
-        }
-        std::mem::swap(&mut *peaks.lock().unwrap(), &mut *next);
+        std::mem::swap(&mut peaks.lock().unwrap().peaks, &mut *next);
     });
     meter_timer
         .update_timer(Some(meter_rate), Some(meter_rate))
@@ -1102,6 +1391,39 @@ fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_preserves_stream_order_and_client_fallback_across_reuse() {
+        let mut graph = Graph::default();
+        graph.clients.insert(
+            2,
+            Properties::from([("application.name".into(), "Player".into())]),
+        );
+        for id in [99, 42, 11] {
+            let mut props = Properties::from([
+                ("media.class".into(), "Stream/Output/Audio".into()),
+                ("node.name".into(), "same-name".into()),
+                ("client.id".into(), "2".into()),
+            ]);
+            if id == 11 {
+                props.insert("node.name".into(), "tributary.eq.a.playback".into());
+            }
+            graph.nodes.insert(id, props);
+        }
+        assert_eq!(graph.node("same-name"), Some(42));
+        assert_eq!(
+            graph.matching_streams(AppProperty::Name, "Player"),
+            &[42, 99]
+        );
+        graph
+            .nodes
+            .get_mut(&42)
+            .unwrap()
+            .insert("application.name".into(), "Other".into());
+        graph.index.take();
+        assert_eq!(graph.matching_streams(AppProperty::Name, "Player"), &[99]);
+        assert_eq!(graph.matching_streams(AppProperty::Name, "Other"), &[42]);
+    }
 
     #[test]
     fn capture_requires_a_configured_link_on_this_stream() {
@@ -1169,6 +1491,35 @@ mod tests {
     }
 
     #[test]
+    fn routing_offers_the_same_virtual_outputs_as_the_mixer() {
+        let mut graph = Graph::default();
+        for (id, node) in [
+            (1, "sink-sunshine-surround51"),
+            (2, "tributary.internal.capture-mute"),
+            (3, "filter-input"),
+            (4, ""),
+        ] {
+            let mut props = Properties::from([
+                ("node.name".into(), node.into()),
+                ("media.class".into(), "Audio/Sink".into()),
+                ("application.name".into(), "PulseAudio".into()),
+                ("node.description".into(), "Sunshine 5.1".into()),
+                ("audio.channels".into(), "6".into()),
+            ]);
+            if id == 3 {
+                props.insert("node.link-group".into(), "filter".into());
+            }
+            graph.nodes.insert(id, props);
+        }
+        let outputs = graph.endpoints();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].kind, EndpointKind::Output);
+        assert_eq!(outputs[0].name, "Sunshine 5.1");
+        assert_eq!(outputs[0].node, "sink-sunshine-surround51");
+        assert_eq!(outputs[0].channels, 6);
+    }
+
+    #[test]
     fn input_channel_count_uses_advertised_format_until_ports_appear() {
         let mut graph = Graph::default();
         graph.nodes.insert(
@@ -1192,6 +1543,7 @@ mod tests {
                 ]),
             );
         }
+        graph.index.take();
         let endpoint = &graph.endpoints()[0];
         assert_eq!(endpoint.channels, 2);
         assert_eq!(endpoint.channel_positions, ["FL", "FR"]);

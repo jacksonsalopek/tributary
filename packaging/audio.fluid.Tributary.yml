@@ -19,6 +19,9 @@ finish-args:
   - --filesystem=~/.local/state/omarchy/current/theme/colors.toml:ro
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.freedesktop.Notifications
+  # Waterfox exposes the active media element under a Firefox instance name.
+  - --talk-name=org.mpris.MediaPlayer2.firefox.*
+  - --talk-name=org.mpris.MediaPlayer2.waterfox.*
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
@@ -26,6 +29,23 @@ build-options:
     LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
     BINDGEN_EXTRA_CLANG_ARGS: -resource-dir=/usr/lib/sdk/llvm22/lib/clang/22
 modules:
+  - name: libebur128
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DENABLE_TESTS=OFF
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/libebur128/COPYING
+      - install -Dm644 doc/license/queue.txt /app/share/licenses/libebur128/queue.txt
+      - install -Dm644 doc/license/R128Scan.txt /app/share/licenses/libebur128/R128Scan.txt
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+    sources:
+      - type: archive
+        url: https://github.com/jiixyj/libebur128/archive/refs/tags/v1.2.6.tar.gz
+        sha256: baa7fc293a3d4651e244d8022ad03ab797ca3c2ad8442c43199afe8059faa613
   - name: tributary
     buildsystem: simple
     build-options:

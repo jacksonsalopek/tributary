@@ -12,11 +12,17 @@ use zbus::{
 
 #[derive(Default)]
 pub struct MeterFrames {
-    pub peaks: Peaks,
-    pub taps: BTreeMap<String, crate::meter::Tap>,
+    pub peaks: Arc<Peaks>,
+    pub bank: Arc<MeterBank>,
 }
 
-impl MeterFrames {
+#[derive(Default)]
+pub struct MeterBank {
+    pub taps: BTreeMap<String, crate::meter::Tap>,
+    pub outputs: BTreeMap<String, (usize, Arc<crate::output_meter::Tap>)>,
+}
+
+impl MeterBank {
     pub fn read_vu(&self, levels: &mut tributary_sdk::metering::VuLevels) {
         levels.retain(|id, _| self.taps.contains_key(id));
         for (key, tap) in &self.taps {
@@ -133,10 +139,12 @@ pub fn start(
             for (kind, rate) in rates {
                 let frame = match kind {
                     Kind::Peak => peak_json.get_or_insert_with(|| {
-                        serde_json::to_string(&peaks.lock().unwrap().peaks).expect("finite peaks")
+                        let frame = peaks.lock().unwrap().peaks.clone();
+                        serde_json::to_string(&*frame).expect("finite peaks")
                     }),
                     Kind::Vu => vu_json.get_or_insert_with(|| {
-                        peaks.lock().unwrap().read_vu(&mut levels);
+                        let bank = peaks.lock().unwrap().bank.clone();
+                        bank.read_vu(&mut levels);
                         serde_json::to_string(&levels).expect("finite levels")
                     }),
                 };

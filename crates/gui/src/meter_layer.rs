@@ -23,10 +23,11 @@ use tributary_sdk::{
     metering::{VuLevels, channels},
 };
 
-fn presentation_interval(publication: Duration, block_ns: Option<&u64>) -> Duration {
+pub(super) const METER_HEIGHT: f32 = 7.;
+
+pub(super) fn presentation_interval(publication: Duration, block: Duration) -> Duration {
     // Publications can repeat a block while a coarse PipeWire graph is running.
     // An exceptionally large block should still settle promptly after audio stops.
-    let block = Duration::from_nanos(block_ns.copied().unwrap_or_default());
     publication.max(block.min(Duration::from_millis(40)))
 }
 
@@ -58,7 +59,8 @@ impl MeterTracks {
                 .get(*channel)
                 .copied()
                 .unwrap_or_default();
-            let interval = presentation_interval(publication, status.meter_block_ns.get(key));
+            let block = status.meter_block_ns.get(key).copied().unwrap_or_default();
+            let interval = presentation_interval(publication, Duration::from_nanos(block));
             changed |= track
                 .motion
                 .change_target(now, fraction(amplitude), interval);
@@ -97,7 +99,7 @@ impl MeterTracks {
                 track.placement = Some((bounds, mask));
             },
         )
-        .h(px(7.))
+        .h(px(METER_HEIGHT))
         .flex_1()
         .min_w_0()
     }
@@ -134,7 +136,12 @@ impl Render for MeterLayer {
     }
 }
 
-fn paint_meter(bounds: Bounds<Pixels>, fraction: f32, window: &mut Window, cx: &mut App) {
+pub(super) fn paint_meter(
+    bounds: Bounds<Pixels>,
+    fraction: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let theme = palette();
     window.paint_quad(fill(bounds, rgb(theme.control)).corner_radii(px(2.)));
     if fraction > 0. {
@@ -183,15 +190,11 @@ mod tests {
         let block = |frames: f64| Duration::from_secs_f64(frames / 48000.);
         for frames in [256., 512., 1024.] {
             let quantum = block(frames);
-            assert_eq!(
-                presentation_interval(poll, Some(&(quantum.as_nanos() as u64))),
-                poll.max(quantum)
-            );
+            assert_eq!(presentation_interval(poll, quantum), poll.max(quantum));
         }
-        assert_eq!(presentation_interval(poll, None), poll);
-        assert_eq!(presentation_interval(poll, Some(&0)), poll);
+        assert_eq!(presentation_interval(poll, Duration::ZERO), poll);
         assert_eq!(
-            presentation_interval(poll, Some(&u64::MAX)),
+            presentation_interval(poll, Duration::MAX),
             Duration::from_millis(40)
         );
     }

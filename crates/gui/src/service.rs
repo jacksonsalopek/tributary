@@ -1,90 +1,459 @@
-use anyhow::{Context, Result};
+//! The process has one configuration writer, one audio status watcher and one
+//! ordered mixer command stream. Windows share immutable snapshots. Only their
+//! selection, open dialogs and other presentation details are window-local.
+mod command;
+mod watch;
+use super::View;
 use async_channel::Sender;
-use futures::{FutureExt, StreamExt, select};
-use gpui::Timer;
-use std::time::Duration;
-use tributary_sdk::{AsyncRouterProxy, Snapshot, Status, connect_router, metering::VuLevels};
+pub(crate) use command::{Command, Playback};
+use gpui::{App, AppContext, Global, WeakEntity};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Instant};
+use tributary_sdk::{Snapshot, Status, model::Config};
+pub(super) use watch::levels;
 
-pub enum Update {
+#[derive(Clone)]
+pub(super) struct Document {
+    pub revision: u64,
+    pub config: Arc<Config>,
+}
+
+impl From<Snapshot> for Document {
+    fn from(snapshot: Snapshot) -> Self {
+        Self {
+            revision: snapshot.revision,
+            config: Arc::new(snapshot.config),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct State {
+    pub snapshot: Option<Document>,
+    pub status: Arc<Status>,
+    // IDs for picker, cable and undo guards must change even for edits that
+    // coalesce into the same daemon revision.
+    pub generation: u64,
+    pub saving: bool,
+}
+
+impl State {
+    pub fn applying(&self) -> bool {
+        self.saving
+            || self.snapshot.as_ref().is_some_and(|s| {
+                self.status
+                    .config_revision
+                    .is_some_and(|revision| revision != s.revision)
+            })
+    }
+}
+
+struct Session {
+    writes: Sender<Document>,
+    commands: Sender<Command>,
+}
+
+enum Update {
+    Connected(Session, Snapshot),
     Configuration(Snapshot),
+    Saved(u64),
+    Rejected(String, Snapshot),
     Status(Status),
-    Levels(VuLevels, Duration),
+    CommandFinished(Option<String>),
     Disconnected,
+    Refresh,
 }
 
-use tributary_sdk::metering::METER_INTERVAL;
-const STATUS_INTERVAL: Duration = Duration::from_millis(550);
+#[derive(Default)]
+struct Store {
+    state: State,
+    session: Option<Session>,
+    writing: Option<u64>,
+    commands: VecDeque<Command>,
+}
 
-pub async fn watch(sender: Sender<Update>) {
-    while !sender.is_closed() {
-        // A new connection also releases subscriptions from the previous daemon.
-        let _ = session(&sender).await;
-        if sender.send(Update::Disconnected).await.is_err() {
-            break;
+impl Store {
+    fn replace(&mut self, generation: u64, config: Arc<Config>) -> Result<State, &'static str> {
+        let state = &mut self.state;
+        if state.generation != generation {
+            return Err("Configuration changed. Try the edit again.");
         }
-        Timer::after(STATUS_INTERVAL).await;
+        let revision = state
+            .snapshot
+            .as_ref()
+            .ok_or("Service unavailable")?
+            .revision;
+        let document = Document { revision, config };
+        let next = state.generation + 1;
+        if self.writing.is_none() {
+            self.session
+                .as_ref()
+                .ok_or("Service unavailable")?
+                .writes
+                .try_send(document.clone())
+                .map_err(|_| "Could not queue the configuration change")?;
+            self.writing = Some(next);
+        }
+        state.saving = true;
+        state.generation = next;
+        state.snapshot = Some(document);
+        Ok(state.clone())
+    }
+
+    fn load(&mut self, snapshot: Snapshot) {
+        self.state.generation += 1;
+        self.state.snapshot = Some(snapshot.into());
+        self.state.saving = false;
+        self.writing = None;
+    }
+
+    fn command(&mut self, command: Command) -> Result<(), &'static str> {
+        // Keep the in-flight command and never reorder different controls.
+        if self.commands.len() > 1 {
+            match (self.commands.back_mut(), &command) {
+                (Some(Command::Gain(key, old)), Command::Gain(target, value))
+                | (Some(Command::Balance(key, old)), Command::Balance(target, value))
+                    if key == target =>
+                {
+                    *old = *value;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if self.commands.len() >= 32 {
+            return Err("The mixer is busy. Try again.");
+        }
+        if self.commands.is_empty() {
+            self.session
+                .as_ref()
+                .ok_or("Service unavailable")?
+                .commands
+                .try_send(command.clone())
+                .map_err(|_| "Could not queue the mixer command")?;
+        }
+        self.commands.push_back(command);
+        Ok(())
+    }
+
+    fn receive(&mut self, update: Update) -> Option<String> {
+        match update {
+            Update::Connected(session, snapshot) => {
+                self.session = Some(session);
+                self.load(snapshot);
+            }
+            Update::Configuration(snapshot) => {
+                // A competing change during a write will fail its revision
+                // check. Rejected carries a fresh read from that same session.
+                if self.writing.is_none()
+                    && self
+                        .state
+                        .snapshot
+                        .as_ref()
+                        .is_none_or(|s| snapshot.revision > s.revision)
+                {
+                    self.load(snapshot);
+                }
+            }
+            Update::Saved(revision) => {
+                let state = &mut self.state;
+                let document = state.snapshot.as_mut()?;
+                document.revision = revision;
+                if self.writing.take() != Some(state.generation) {
+                    // At most one additional document, containing all edits
+                    // made during the write. Use the actual CAS reply.
+                    self.session
+                        .as_ref()?
+                        .writes
+                        .try_send(document.clone())
+                        .ok()?;
+                    self.writing = Some(state.generation);
+                } else {
+                    state.saving = false;
+                }
+            }
+            Update::Rejected(error, current) => {
+                self.load(current);
+                return Some(format!("Changes weren't saved. {error}"));
+            }
+            Update::Status(status) => {
+                if let Some(revision) = status.config_revision
+                    && self
+                        .state
+                        .snapshot
+                        .as_ref()
+                        .is_none_or(|s| revision != s.revision)
+                {
+                    return None;
+                }
+                if *self.state.status != status {
+                    self.state.status = Arc::new(status);
+                }
+            }
+            Update::CommandFinished(error) => {
+                self.commands.pop_front();
+                if let Some(next) = self.commands.front() {
+                    self.session
+                        .as_ref()?
+                        .commands
+                        .try_send(next.clone())
+                        .ok()?;
+                }
+                return error;
+            }
+            Update::Disconnected => {
+                let interrupted = self.state.saving || !self.commands.is_empty();
+                let generation = self.state.generation + 1;
+                *self = Self::default();
+                self.state.generation = generation;
+                if interrupted {
+                    return Some(
+                        "Audio service disconnected during an edit. Check the restored settings."
+                            .into(),
+                    );
+                }
+            }
+            Update::Refresh => {}
+        }
+        None
     }
 }
 
-async fn configuration(
-    proxy: &AsyncRouterProxy<'_>,
-    sender: &Sender<Update>,
-    metering: &mut Option<u8>,
-) -> Result<u64> {
-    let snapshot: Snapshot = serde_json::from_str(&proxy.configuration().await?)?;
-    let enabled = snapshot.config.devices.iter().any(|device| device.enabled);
-    let revision = snapshot.revision;
-    sender.send(Update::Configuration(snapshot)).await?;
-    if enabled && metering.is_none() {
-        let rate = tributary_sdk::subscribe_fast_vu(proxy).await?;
-        *metering = Some(rate);
-    } else if !enabled && let Some(rate) = metering.take() {
-        if rate > 0 {
-            proxy.subscribe_vu(0).await?;
-        }
-        sender
-            .send(Update::Levels(VuLevels::new(), METER_INTERVAL))
-            .await?;
-    }
-    Ok(revision)
+#[derive(Clone)]
+pub(super) struct Model {
+    store: Rc<RefCell<Store>>,
+    views: Rc<RefCell<Vec<WeakEntity<View>>>>,
+    updates: Sender<Update>,
 }
 
-async fn session(sender: &Sender<Update>) -> Result<()> {
-    let proxy = connect_router().await?;
-    let mut owners = proxy.inner().receive_owner_changed().await?;
-    let mut changes = proxy.receive_changed().await?;
-    let mut frames = proxy.receive_vu_changed().await?;
-    let mut last_frame = String::new();
-    let mut metering = None;
-    let mut revision = configuration(&proxy, sender, &mut metering).await?;
-    let mut status_timer = FutureExt::fuse(Timer::after(Duration::ZERO));
-    loop {
-        select! {
-            _ = owners.next().fuse() => return Ok(()),
-            signal = changes.next().fuse() => {
-                let signal = signal.context("Configuration signal stream closed")?;
-                if *signal.args()?.revision() != revision {
-                    revision = configuration(&proxy, sender, &mut metering).await?;
-                    if metering.is_none() { last_frame.clear(); }
-                }
-            },
-            signal = frames.next().fuse() => {
-                let signal = signal.context("VU signal stream closed")?;
-                let args = signal.args()?;
-                let frame: &str = args.frame();
-                let rate = *args.rate();
-                if rate > 0 && metering == Some(rate) && frame != last_frame {
-                    let levels = serde_json::from_str(frame)?;
-                    last_frame.clear();
-                    last_frame.push_str(frame);
-                    sender.send(Update::Levels(levels, Duration::from_secs_f64(1. / f64::from(rate)))).await?;
-                }
-            },
-            _ = status_timer => {
-                let status = serde_json::from_str(&proxy.audio_status().await?)?;
-                sender.send(Update::Status(status)).await?;
-                status_timer = FutureExt::fuse(Timer::after(STATUS_INTERVAL));
-            },
+impl Global for Model {}
+
+impl Model {
+    pub fn attach(&self, view: WeakEntity<View>) -> State {
+        self.views.borrow_mut().push(view);
+        self.store.borrow().state.clone()
+    }
+
+    pub fn replace(&self, generation: u64, config: Arc<Config>) -> Result<State, &'static str> {
+        let state = self.store.borrow_mut().replace(generation, config)?;
+        // Any queued event also republishes the newest state to both views.
+        let _ = self.updates.try_send(Update::Refresh);
+        Ok(state)
+    }
+
+    pub fn command(&self, command: Command) -> Result<(), &'static str> {
+        self.store.borrow_mut().command(command)
+    }
+
+    pub fn pending_gain(&self, control: &Playback) -> Option<f32> {
+        self.store
+            .borrow()
+            .commands
+            .iter()
+            .rev()
+            .find_map(|cmd| match cmd {
+                Command::Gain(key, gain) if key == control => Some(*gain),
+                _ => None,
+            })
+    }
+
+    pub fn pending(&self) -> bool {
+        let store = self.store.borrow();
+        store.state.saving || !store.commands.is_empty()
+    }
+}
+
+pub(super) fn start(cx: &mut App) {
+    let (updates, receiver) = async_channel::bounded(8);
+    let model = Model {
+        store: Default::default(),
+        views: Default::default(),
+        updates: updates.clone(),
+    };
+    cx.set_global(model.clone());
+    let worker = cx.background_spawn(watch::run(updates));
+    cx.spawn(async move |cx| {
+        let _worker = worker;
+        while let Ok(event) = receiver.recv().await {
+            let error = model.store.borrow_mut().receive(event);
+            let state = model.store.borrow().state.clone();
+            model.views.borrow_mut().retain(|view| {
+                view.update(cx, |view, cx| {
+                    let changed = view.apply_state(state.clone(), cx);
+                    let expired = view
+                        .notice
+                        .as_ref()
+                        .is_some_and(|n| Instant::now() >= n.expires);
+                    if expired {
+                        view.notice = None;
+                    }
+                    if let Some(error) = &error {
+                        view.notice(error, None);
+                    }
+                    if changed || expired || error.is_some() {
+                        cx.notify();
+                    }
+                })
+                .is_ok()
+            });
         }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_channel::Receiver;
+
+    fn snapshot(revision: u64) -> Snapshot {
+        Snapshot {
+            revision,
+            config: Config::default(),
+        }
+    }
+
+    fn connect(store: &mut Store, revision: u64) -> (Receiver<Document>, Receiver<Command>) {
+        let (writes, edits) = async_channel::bounded(1);
+        let (commands, mixer) = async_channel::bounded(1);
+        store.receive(Update::Connected(
+            Session { writes, commands },
+            snapshot(revision),
+        ));
+        (edits, mixer)
+    }
+
+    #[test]
+    fn two_windows_share_a_draft_and_coalesce_while_storage_is_slow() {
+        let mut store = Store::default();
+        let (edits, _mixer) = connect(&mut store, 17);
+        let router = store.state.clone();
+        let mut config = Config::default();
+        config
+            .devices
+            .push(tributary_sdk::model::Device::new("Mix", 2));
+        let mixer = store.replace(router.generation, Arc::new(config)).unwrap();
+        assert!(
+            store
+                .replace(router.generation, Default::default())
+                .is_err()
+        );
+        let first = edits.try_recv().unwrap();
+        assert_eq!(first.revision, 17);
+        assert!(Arc::ptr_eq(&first.config, &mixer.snapshot.unwrap().config));
+        for n in 0..200 {
+            let mut config = (*store.state.snapshot.as_ref().unwrap().config).clone();
+            config.bypass_output_processing = n % 2 != 0;
+            store
+                .replace(store.state.generation, Arc::new(config))
+                .unwrap();
+        }
+        assert!(edits.is_empty());
+        store.receive(Update::Saved(18));
+        let last = edits.try_recv().unwrap();
+        assert_eq!(last.revision, 18);
+        assert_eq!(last.config.devices[0].name, "Mix");
+        assert!(last.config.bypass_output_processing);
+        assert!(store.state.saving);
+        store.receive(Update::Saved(19));
+        assert!(!store.state.saving);
+        assert!(edits.is_empty());
+        store.receive(Update::Configuration(snapshot(18)));
+        assert_eq!(store.state.snapshot.unwrap().revision, 19);
+    }
+
+    #[test]
+    fn conflict_rolls_back_dependent_changes_and_drops_stale_graph_status() {
+        let mut store = Store::default();
+        let (edits, _mixer) = connect(&mut store, 5);
+        let draft = Arc::new(Config {
+            bypass_output_processing: true,
+            ..Default::default()
+        });
+        store
+            .replace(store.state.generation, draft.clone())
+            .unwrap();
+        edits.try_recv().unwrap();
+        store.replace(store.state.generation, draft).unwrap();
+        assert!(
+            store
+                .receive(Update::Rejected("conflict".into(), snapshot(6)))
+                .is_some()
+        );
+        assert!(edits.is_empty());
+        assert!(!store.state.saving);
+        assert!(
+            !store
+                .state
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .config
+                .bypass_output_processing
+        );
+        for revision in [6, 5, 7] {
+            store.receive(Update::Status(Status {
+                connected: true,
+                config_revision: Some(revision),
+                ..Default::default()
+            }));
+            assert_eq!(store.state.status.config_revision, Some(6));
+        }
+        store.receive(Update::Configuration(snapshot(7)));
+        assert!(store.state.applying());
+        store.receive(Update::Status(Status {
+            connected: true,
+            config_revision: Some(7),
+            ..Default::default()
+        }));
+        assert!(!store.state.applying());
+    }
+
+    #[test]
+    fn consecutive_balance_updates_preserve_different_targets_and_gain_order() {
+        let mut store = Store::default();
+        let (_, mixer) = connect(&mut store, 1);
+        let output = Playback::Output("phones".into());
+        let stream = Playback::Stream("player".into());
+        store.command(Command::Gain(output.clone(), 0.5)).unwrap();
+        for i in 0..=100 {
+            store
+                .command(Command::Balance(output.clone(), i as f32 / 100.))
+                .unwrap();
+        }
+        store
+            .command(Command::Balance(stream.clone(), -1.))
+            .unwrap();
+        store.command(Command::Gain(stream.clone(), 0.3)).unwrap();
+        assert_eq!(store.commands.len(), 4);
+        assert!(matches!(mixer.try_recv(), Ok(Command::Gain(_, 0.5))));
+        store.receive(Update::CommandFinished(None));
+        assert!(matches!(mixer.try_recv(), Ok(Command::Balance(key, 1.)) if key == output));
+        store.receive(Update::CommandFinished(None));
+        assert!(matches!(mixer.try_recv(), Ok(Command::Balance(key, -1.)) if key == stream));
+    }
+
+    #[test]
+    fn mixer_burst_preserves_mute_order_and_discards_pending_work_on_restart() {
+        let mut store = Store::default();
+        let (_edits, mixer) = connect(&mut store, 100);
+        let target = Playback::Stream("stream".into());
+        for i in 0..100 {
+            store
+                .command(Command::Gain(target.clone(), i as f32 / 100.))
+                .unwrap();
+        }
+        store.command(Command::Mute(target.clone(), true)).unwrap();
+        store.command(Command::Gain(target, 0.1)).unwrap();
+        assert_eq!(store.commands.len(), 4);
+        assert!(matches!(mixer.try_recv(), Ok(Command::Gain(_, 0.))));
+        store.receive(Update::CommandFinished(None));
+        assert!(matches!(mixer.try_recv(), Ok(Command::Gain(_, 0.99))));
+        store.receive(Update::CommandFinished(None));
+        assert!(matches!(mixer.try_recv(), Ok(Command::Mute(_, true))));
+        assert!(store.receive(Update::Disconnected).is_some());
+        assert!(store.state.snapshot.is_none());
+        let (_, next) = connect(&mut store, 1);
+        assert!(next.is_empty() && store.commands.is_empty());
+        assert_eq!(store.state.snapshot.unwrap().revision, 1);
     }
 }

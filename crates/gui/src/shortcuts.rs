@@ -82,7 +82,7 @@ impl Setup {
     }
 
     pub(super) fn render(&self, view: &View, cx: &Context<View>) -> Div {
-        let Some(snapshot) = &view.snapshot else {
+        let Some(snapshot) = &view.state.snapshot else {
             return column().child(subdued("Waiting for the audio service…"));
         };
         if snapshot.config.devices.is_empty() {
@@ -399,7 +399,7 @@ impl View {
                     if Rc::ptr_eq(&instance, &setup.instance) {
                         setup.feedback = feedback;
                         setup.feedback_action = action_id;
-                        if let Some(snapshot) = &view.snapshot {
+                        if let Some(snapshot) = &view.state.snapshot {
                             setup.configuration_changed(&snapshot.config);
                         }
                     } else if setup.settings.is_none() {

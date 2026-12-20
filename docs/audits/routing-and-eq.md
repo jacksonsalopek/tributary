@@ -2,17 +2,19 @@
 
 Updated December 13, 2026 · Native GPUI editor, Rust SDK and CLI, D-Bus daemon, and PipeWire graph.
 
-A broadcaster can mix application playback and a mono microphone, expose the mix as a stereo input, and listen on a hardware monitor. That workflow is implemented and has signal-level regression coverage. System-wide output equalization is the largest gap against the product target.
+A broadcaster can mix application playback and a mono microphone, expose the mix as a stereo input, and listen on a hardware monitor. That workflow is implemented and has signal-level regression coverage. The dedicated Mixer now controls desktop playback and output EQ alongside the Routing editor.
 
-## Product coverage
+The table below records the earlier routing and Mixer audit. The [system audio and DSP specification](../plans/system-audio-dsp.md) tracks the subsequent 24-band implementation, routing policies, measurements and remaining release gates.
+
+## Product coverage at the time of this audit
 
 | Workflow | Current outcome | Verification or remaining gap |
 | --- | --- | --- |
 | Loopback virtual devices | Stereo pass-through, persistent device definitions, custom channel wiring, nested sources and up to 64 output channels | Recorded pass-through and remapped audio. Counted 64 capture and playback ports. Rejected a device cycle. |
 | Loopback application capture | Application matching, route gain and mute, and capture-time redirection of default and explicitly selected playback outputs | Recorded the direct output and virtual input independently, including nested devices. An application that locks its playback route can keep direct audio audible. |
 | Loopback microphone and monitor mix | A new known-mono hardware source feeds the first stereo pair. Source and monitor each have gain, mute and live meters. | Recorded equal left and right output from a synthetic one-port microphone. Separately recorded its headphone monitor at unity, half gain and mute. |
-| eqMac volume mixing | A captured application's level can be adjusted inside each Tributary mix. | A global application mixer still needs ownership of normal desktop playback, device handoff and restoration. |
-| eqMac equalization and presets | The SDK exposes calibrated per-channel spectra and fast peak/VU readings. | Frequency-selective EQ, balance controls and per-output preset binding remain open. |
+| eqMac volume mixing | Mixer groups active playback streams by application and adjusts their desktop gain. Routing retains its per-route gain. | Recorded normal playback at unity and half gain and switched between two synthetic outputs. |
+| Output EQ | The Mixer saves editable parametric bands for each output. Presets open as editable curves. | Recorded simultaneous bass boost and treble cut, measured a bandwidth edit, toggled band and output bypass, and checked output recall. |
 
 The routing reference covers application sources, automatic channel mapping, capture mute and optional monitoring. The mono microphone default follows Loopback’s dual-mono behavior. [Loopback manual](https://rogueamoeba.com/support/manuals/loopback/?print=true) · [Loopback channel controls](https://rogueamoeba.com/support/knowledgebase/?showArticle=Loopback-VoiceOver)
 
@@ -80,7 +82,7 @@ The header now contains Channel Mapping, Remove and Enable. Volume and mute occu
 
 In the integrated shortcut test, an existing desktop binding occupied the first suggested combination. A custom device shortcut was recorded in the pane, and one click assigned the remaining four actions around both existing bindings. All five registrations survived a Hyprland 0.57 reload. A virtual keyboard targeted at the isolated compositor toggled the device while the editor ran on a separate display. A D-Bus portal fixture verified chooser results, canceled changes and activation after daemon restart. Legacy Hyprland registration was exercised against an IPC fixture. [Shortcut pane](../screenshots/global-shortcuts.png)
 
-## Parallel follow-up work
+## Follow-up work identified before the Mixer implementation
 
 | Priority | Owner and deliverable | Acceptance check and dependency |
 | --- | --- | --- |

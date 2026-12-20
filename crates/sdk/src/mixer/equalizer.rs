@@ -1,0 +1,713 @@
+//! Parametric output EQ. Frequencies are in hertz, gains in dB and Q is dimensionless.
+use super::EqPreset;
+use anyhow::{Result, ensure};
+use num_complex::Complex64;
+use serde::{Deserialize, Serialize};
+use std::f64::consts::TAU;
+
+pub const MAX_BANDS: usize = 24;
+pub const FREQUENCY: std::ops::RangeInclusive<f64> = 20.0..=20_000.0;
+pub const GAIN: std::ops::RangeInclusive<f64> = -18.0..=18.0;
+pub const PREAMP: std::ops::RangeInclusive<f64> = -24.0..=24.0;
+pub const Q: std::ops::RangeInclusive<f64> = 0.1..=18.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum FilterShape {
+    Bell,
+    LowShelf,
+    HighShelf,
+    LowCut,
+    HighCut,
+    Notch,
+    BandPass,
+    AllPass,
+    TiltShelf,
+}
+
+impl FilterShape {
+    pub const ALL: [Self; 9] = [
+        Self::Bell,
+        Self::LowShelf,
+        Self::HighShelf,
+        Self::LowCut,
+        Self::HighCut,
+        Self::Notch,
+        Self::BandPass,
+        Self::AllPass,
+        Self::TiltShelf,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bell => "Bell",
+            Self::LowShelf => "Low shelf",
+            Self::HighShelf => "High shelf",
+            Self::LowCut => "Low cut",
+            Self::HighCut => "High cut",
+            Self::Notch => "Notch",
+            Self::BandPass => "Band pass",
+            Self::AllPass => "All pass",
+            Self::TiltShelf => "Tilt shelf",
+        }
+    }
+    pub fn has_gain(self) -> bool {
+        matches!(
+            self,
+            Self::Bell | Self::LowShelf | Self::HighShelf | Self::TiltShelf
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum EqChannel {
+    #[default]
+    Linked,
+    Left,
+    Right,
+    Mid,
+    Side,
+}
+
+impl EqChannel {
+    pub const ALL: [Self; 5] = [Self::Linked, Self::Left, Self::Right, Self::Mid, Self::Side];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linked => "Linked",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Mid => "Mid",
+            Self::Side => "Side",
+        }
+    }
+}
+
+/// A stereo-linked, frequency-selective gain change above a detector threshold.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[repr(C)]
+pub struct DynamicEq {
+    pub threshold_db: f64,
+    pub range_db: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+}
+
+impl Default for DynamicEq {
+    fn default() -> Self {
+        Self {
+            threshold_db: -24.,
+            range_db: 0.,
+            attack_ms: 10.,
+            release_ms: 120.,
+        }
+    }
+}
+
+impl DynamicEq {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (-80.0..=0.0).contains(&self.threshold_db),
+            "Dynamic threshold must be −80 to 0 dBFS"
+        );
+        ensure!(
+            GAIN.contains(&self.range_db),
+            "Dynamic range must be −18 to +18 dB"
+        );
+        ensure!(
+            (0.1..=500.).contains(&self.attack_ms),
+            "Attack must be 0.1 to 500 ms"
+        );
+        ensure!(
+            (1.0..=5000.).contains(&self.release_ms),
+            "Release must be 1 to 5000 ms"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EqBand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<DynamicEq>,
+    #[serde(default)]
+    pub channel: EqChannel,
+    pub shape: FilterShape,
+    pub frequency: f64,
+    pub gain_db: f64,
+    pub q: f64,
+    pub enabled: bool,
+}
+
+impl EqBand {
+    pub fn new(shape: FilterShape, frequency: f64, gain_db: f64) -> Self {
+        Self {
+            shape,
+            channel: EqChannel::Linked,
+            dynamic: None,
+            frequency,
+            gain_db,
+            q: if shape == FilterShape::Bell {
+                1.
+            } else {
+                std::f64::consts::FRAC_1_SQRT_2
+            },
+            enabled: true,
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.active_for_layout(true)
+    }
+
+    pub fn active_for_layout(&self, stereo: bool) -> bool {
+        self.enabled
+            && (stereo || self.channel == EqChannel::Linked)
+            && (!self.shape.has_gain()
+                || self.gain_db != 0.
+                || self.dynamics_for_layout(stereo).is_some())
+    }
+
+    pub fn dynamics_for_layout(&self, stereo: bool) -> Option<DynamicEq> {
+        self.dynamic.filter(|d| {
+            self.enabled
+                && stereo
+                && self.shape == FilterShape::Bell
+                && self.channel == EqChannel::Linked
+                && d.range_db != 0.
+        })
+    }
+    /// Normalized RBJ coefficients, shared by the response display and audio processor.
+    pub fn coefficients(&self, rate: u32) -> Biquad {
+        let (s, c) = (TAU * (self.frequency / f64::from(rate)).min(0.49)).sin_cos();
+        let alpha = s / (2. * self.q);
+        let a = 10f64.powf(self.gain_db / 40.);
+        let (b0, b1, b2, a0, a1, a2) = match self.shape {
+            FilterShape::Bell => (
+                1. + alpha * a,
+                -2. * c,
+                1. - alpha * a,
+                1. + alpha / a,
+                -2. * c,
+                1. - alpha / a,
+            ),
+            FilterShape::BandPass => (alpha, 0., -alpha, 1. + alpha, -2. * c, 1. - alpha),
+            FilterShape::AllPass => (
+                1. - alpha,
+                -2. * c,
+                1. + alpha,
+                1. + alpha,
+                -2. * c,
+                1. - alpha,
+            ),
+            FilterShape::Notch => (1., -2. * c, 1., 1. + alpha, -2. * c, 1. - alpha),
+            FilterShape::LowCut => (
+                (1. + c) / 2.,
+                -(1. + c),
+                (1. + c) / 2.,
+                1. + alpha,
+                -2. * c,
+                1. - alpha,
+            ),
+            FilterShape::HighCut => (
+                (1. - c) / 2.,
+                1. - c,
+                (1. - c) / 2.,
+                1. + alpha,
+                -2. * c,
+                1. - alpha,
+            ),
+            FilterShape::LowShelf | FilterShape::HighShelf | FilterShape::TiltShelf => {
+                let sign = if self.shape == FilterShape::LowShelf {
+                    -1.
+                } else {
+                    1.
+                };
+                // A tilt has opposite endpoint gains in dB and unity magnitude at its pivot.
+                let scale = if self.shape == FilterShape::TiltShelf {
+                    1.
+                } else {
+                    a
+                };
+                let slope = 2. * a.sqrt() * alpha;
+                let numerator = a + 1. + sign * (a - 1.) * c;
+                let denominator = a + 1. - sign * (a - 1.) * c;
+                (
+                    scale * (numerator + slope),
+                    -2. * scale * (sign * (a - 1.) + (a + 1.) * c),
+                    scale * (numerator - slope),
+                    denominator + slope,
+                    2. * (sign * (a - 1.) - (a + 1.) * c),
+                    denominator - slope,
+                )
+            }
+        };
+        Biquad {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct Biquad {
+    pub b0: f64,
+    pub b1: f64,
+    pub b2: f64,
+    pub a1: f64,
+    pub a2: f64,
+}
+impl Biquad {
+    /// Complex transfer function evaluated on the unit circle.
+    pub fn response(&self, frequency: f64, rate: u32) -> Complex64 {
+        let z = Complex64::from_polar(1., -TAU * frequency / f64::from(rate));
+        self.at_z(z)
+    }
+
+    fn at_z(&self, z: Complex64) -> Complex64 {
+        let numerator = self.b0 + z * (self.b1 + z * self.b2);
+        let denominator = 1. + z * (self.a1 + z * self.a2);
+        numerator / denominator
+    }
+
+    pub fn response_db(&self, frequency: f64, rate: u32) -> f64 {
+        10. * self.response(frequency, rate).norm_sqr().max(1e-20).log10()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Equalizer {
+    pub enabled: bool,
+    pub bands: Vec<EqBand>,
+    #[serde(default)]
+    pub preamp_db: f64,
+    #[serde(default)]
+    pub auto_headroom: bool,
+}
+
+/// Complex transfer matrix of a cascade, excluding its scalar gain stage.
+/// Rows select the output (L, R), columns the input (L, R).
+pub struct StereoResponse {
+    filters: Vec<(f64, EqChannel, Biquad)>,
+    rate: u32,
+}
+
+impl StereoResponse {
+    pub fn at(&self, hz: f64) -> [[Complex64; 2]; 2] {
+        let one = Complex64::new(1., 0.);
+        let zero = Complex64::new(0., 0.);
+        let mut matrix = [[one, zero], [zero, one]];
+        let z = Complex64::from_polar(1., -TAU * hz / f64::from(self.rate.max(1)));
+        for (_, channel, filter) in &self.filters {
+            let h = filter.at_z(z);
+            let [left, right] = &mut matrix;
+            for (left, right) in left.iter_mut().zip(right) {
+                let (l, r) = (*left, *right);
+                let (l, r) = match channel {
+                    EqChannel::Linked => (h * l, h * r),
+                    EqChannel::Left => (h * l, r),
+                    EqChannel::Right => (l, h * r),
+                    EqChannel::Mid => {
+                        let delta = (h - one) * ((l + r) * 0.5);
+                        (l + delta, r + delta)
+                    }
+                    EqChannel::Side => {
+                        let delta = (h - one) * ((l - r) * 0.5);
+                        (l + delta, r - delta)
+                    }
+                };
+                *left = l;
+                *right = r;
+            }
+        }
+        matrix
+    }
+}
+
+/// Static frequency-response estimate referenced to a full-scale sine.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GainStaging {
+    pub peak_eq_db: f64,
+    pub compensation_db: f64,
+    pub headroom_db: f64,
+}
+impl Default for Equalizer {
+    fn default() -> Self {
+        EqPreset::Flat.into()
+    }
+}
+impl From<EqPreset> for Equalizer {
+    fn from(preset: EqPreset) -> Self {
+        let (low, high) = preset.shelves();
+        let (low_hz, high_hz) = if preset == EqPreset::Flat {
+            (100., 8000.)
+        } else {
+            (250., 3000.)
+        };
+        Self {
+            enabled: true,
+            preamp_db: 0.,
+            auto_headroom: false,
+            bands: vec![
+                EqBand::new(FilterShape::LowShelf, low_hz, low.into()),
+                EqBand::new(FilterShape::Bell, 1000., 0.),
+                EqBand::new(FilterShape::HighShelf, high_hz, high.into()),
+            ],
+        }
+    }
+}
+impl Equalizer {
+    pub fn active(&self) -> bool {
+        self.active_for_layout(true)
+    }
+
+    pub fn active_for_layout(&self, stereo: bool) -> bool {
+        self.enabled
+            && (self.preamp_db != 0. || self.bands.iter().any(|b| b.active_for_layout(stereo)))
+    }
+
+    pub fn stereo_response(&self, rate: u32, stereo: bool) -> StereoResponse {
+        let filters = self
+            .bands
+            .iter()
+            .filter(|b| {
+                self.enabled
+                    && rate != 0
+                    && b.active()
+                    && (stereo || b.channel == EqChannel::Linked)
+            })
+            .map(|b| {
+                (
+                    b.frequency.min(0.49 * f64::from(rate)),
+                    b.channel,
+                    b.coefficients(rate),
+                )
+            })
+            .collect();
+        StereoResponse { filters, rate }
+    }
+
+    /// Estimate for a front-left/front-right output.
+    pub fn gain_staging(&self, rate: u32) -> GainStaging {
+        self.gain_staging_for_layout(rate, true)
+    }
+
+    /// Sample the maximum output row sum on a 1/96-octave grid, including DC,
+    /// Nyquist and every band center. This is a control-thread operation.
+    pub fn gain_staging_for_layout(&self, rate: u32, stereo: bool) -> GainStaging {
+        if !self.enabled || rate == 0 {
+            return GainStaging::default();
+        }
+        let response = self.stereo_response(rate, stereo);
+        let linked = response
+            .filters
+            .iter()
+            .all(|(_, channel, _)| *channel == EqChannel::Linked);
+        let nyquist = f64::from(rate) / 2.;
+        let amplitude = |hz| {
+            if linked {
+                let z = Complex64::from_polar(1., -TAU * hz / f64::from(rate));
+                return response
+                    .filters
+                    .iter()
+                    .map(|(_, _, f)| f.at_z(z).norm_sqr())
+                    .product::<f64>()
+                    .sqrt();
+            }
+            response
+                .at(hz)
+                .into_iter()
+                .map(|[l, r]| l.norm() + r.norm())
+                .fold(0., f64::max)
+        };
+        let mut peak = 1.;
+        if !response.filters.is_empty() {
+            peak = amplitude(0.).max(amplitude(nyquist));
+            for (hz, _, _) in &response.filters {
+                peak = peak.max(amplitude(*hz));
+            }
+            let step = 2f64.powf(1. / 96.);
+            let mut hz = 1.;
+            while hz < nyquist {
+                peak = peak.max(amplitude(hz));
+                hz *= step;
+            }
+        }
+        let peak_eq_db = 20. * peak.max(1e-10).log10();
+        let compensation_db = if self.auto_headroom {
+            -peak_eq_db.max(0.)
+        } else {
+            0.
+        };
+        GainStaging {
+            peak_eq_db,
+            compensation_db,
+            headroom_db: -(self.preamp_db + compensation_db + peak_eq_db),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            PREAMP.contains(&self.preamp_db),
+            "Preamp must be between −24 and +24 dB"
+        );
+        ensure!(
+            self.bands.len() <= MAX_BANDS,
+            "An equalizer can have at most {MAX_BANDS} bands"
+        );
+        for band in &self.bands {
+            if let Some(dynamic) = band.dynamic {
+                dynamic.validate()?;
+            }
+            ensure!(
+                FREQUENCY.contains(&band.frequency),
+                "Frequency must be between 20 and 20000 Hz"
+            );
+            ensure!(
+                GAIN.contains(&band.gain_db),
+                "Gain must be between −18 and +18 dB"
+            );
+            ensure!(Q.contains(&band.q), "Q must be between 0.1 and 18");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Config;
+
+    #[test]
+    fn bell_center_bandwidth_and_all_shapes_at_multiple_rates() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let mut b = EqBand::new(FilterShape::Bell, 1000., 9.);
+            let db = |b: &EqBand, hz| b.coefficients(rate).response_db(hz, rate);
+            assert!((db(&b, 1000.) - 9.).abs() < 1e-8);
+            let broad = db(&b, 1500.);
+            b.q = 8.;
+            assert!(db(&b, 1500.) < broad - 3.);
+            b.gain_db = -9.;
+            assert!((db(&b, 1000.) + 9.).abs() < 1e-8);
+            for (shape, low, high) in [
+                (FilterShape::LowShelf, -9., 0.),
+                (FilterShape::HighShelf, 0., -9.),
+            ] {
+                let shelf = EqBand::new(shape, 1000., -9.);
+                assert!(
+                    (db(&shelf, 20.) - low).abs() < 0.02
+                        && (db(&shelf, 18000.) - high).abs() < 0.02
+                );
+            }
+            let cut = EqBand::new(FilterShape::LowCut, 1000., 0.);
+            assert!(db(&cut, 50.) < -50. && db(&cut, 10000.).abs() < 0.01);
+            let cut = EqBand::new(FilterShape::HighCut, 1000., 0.);
+            assert!(db(&cut, 10000.) < -40. && db(&cut, 50.).abs() < 0.01);
+            let notch = EqBand::new(FilterShape::Notch, 1000., 0.);
+            assert!(db(&notch, 1000.) < -100.);
+        }
+    }
+
+    #[test]
+    fn band_pass_all_pass_and_tilt_match_their_transfer_functions() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let pivot = 1000.;
+            let nyquist = f64::from(rate) / 2.;
+            let pass = EqBand::new(FilterShape::BandPass, pivot, 0.).coefficients(rate);
+            assert!(pass.response_db(pivot, rate).abs() < 1e-9);
+            assert!(pass.response_db(0., rate) < -120.);
+            assert!(pass.response_db(nyquist, rate) < -120.);
+            let phase = EqBand::new(FilterShape::AllPass, pivot, 0.).coefficients(rate);
+            for hz in [0., 90., pivot, 10_000., nyquist] {
+                assert!(phase.response_db(hz, rate).abs() < 1e-9);
+            }
+            assert!((phase.response(pivot, rate) + 1.).norm() < 1e-9);
+            for gain in [-18., -6., 6., 18.] {
+                let tilt = EqBand::new(FilterShape::TiltShelf, pivot, gain).coefficients(rate);
+                for (hz, target) in [(0., -gain / 2.), (pivot, 0.), (nyquist, gain / 2.)] {
+                    assert!((tilt.response_db(hz, rate) - target).abs() < 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filter_poles_stay_stable_at_parameter_limits() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            for shape in FilterShape::ALL {
+                for frequency in [20., 20_000.] {
+                    for gain in [-18., 18.] {
+                        for q in [0.1, 18.] {
+                            let b = EqBand {
+                                q,
+                                ..EqBand::new(shape, frequency, gain)
+                            };
+                            let f = b.coefficients(rate);
+                            // Second-order Jury stability conditions for a monic denominator.
+                            assert!(
+                                1. + f.a1 + f.a2 > 0. && 1. - f.a1 + f.a2 > 0. && f.a2.abs() < 1.
+                            );
+                            assert!(f.response_db(frequency, rate).is_finite());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_output_and_custom_bypassed_bands_round_trip() {
+        let mut config = Config::default();
+        config.set_output_preset("phones", EqPreset::Warm);
+        let mut eq = config.output_equalizer("phones");
+        assert!(eq.active());
+        assert_eq!((eq.bands[2].frequency, eq.bands[2].gain_db), (3000., -6.));
+        eq.enabled = false;
+        eq.bands[0].enabled = false;
+        assert!(!eq.active());
+        config.set_output_equalizer("phones", eq.clone());
+        let restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.output_equalizer("phones"), eq);
+        assert!(restored.output_presets.is_empty());
+        config.set_output_preset("phones", EqPreset::Flat);
+        assert!(config.output_equalizers.is_empty());
+        assert!(!config.output_equalizer("phones").active());
+    }
+
+    #[test]
+    fn preamp_and_static_compensation_follow_the_complete_active_curve() {
+        let legacy: Equalizer = serde_json::from_str(r#"{"enabled":true,"bands":[]}"#).unwrap();
+        assert_eq!((legacy.preamp_db, legacy.auto_headroom), (0., false));
+        let mut eq = Equalizer {
+            preamp_db: 3.,
+            auto_headroom: true,
+            bands: vec![],
+            enabled: true,
+        };
+        assert!(eq.active());
+        assert_eq!(eq.gain_staging(48_000).headroom_db, -3.);
+        let mut bell = EqBand::new(FilterShape::Bell, 7431., 6.);
+        bell.q = 18.;
+        eq.bands = vec![bell, bell];
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let stage = eq.gain_staging(rate);
+            assert!((stage.peak_eq_db - 12.).abs() < 1e-8);
+            assert!((stage.compensation_db + 12.).abs() < 1e-8);
+            assert!((stage.headroom_db + 3.).abs() < 1e-8);
+        }
+        eq.bands[1].enabled = false;
+        assert!((eq.gain_staging(48_000).compensation_db + 6.).abs() < 1e-8);
+        eq.auto_headroom = false;
+        assert!((eq.gain_staging(48_000).headroom_db + 9.).abs() < 1e-8);
+        eq.enabled = false;
+        assert!(!eq.active());
+        assert_eq!(eq.gain_staging(48_000), GainStaging::default());
+        for invalid in [25., -25., f64::NAN] {
+            eq.preamp_db = invalid;
+            assert!(eq.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn stereo_transfer_preserves_order_and_signed_crossfeed() {
+        let mut eq = Equalizer {
+            bands: vec![EqBand::new(FilterShape::Bell, 1000., 20. * 2f64.log10()); 2],
+            ..Equalizer::default()
+        };
+        eq.bands[0].channel = EqChannel::Mid;
+        eq.bands[1].channel = EqChannel::Left;
+        let check = |eq: &Equalizer, stereo, expected: [[f64; 2]; 2]| {
+            let matrix = eq.stereo_response(48_000, stereo).at(1000.);
+            for (v, target) in matrix
+                .into_iter()
+                .flatten()
+                .zip(expected.into_iter().flatten())
+            {
+                assert!((v - target).norm() < 1e-8);
+            }
+        };
+        check(&eq, true, [[3., 1.], [0.5, 1.5]]);
+        eq.bands.reverse();
+        check(&eq, true, [[3., 0.5], [1., 1.5]]);
+        eq.bands[1].channel = EqChannel::Side;
+        check(&eq, true, [[3., -0.5], [-1., 1.5]]);
+        check(&eq, false, [[1., 0.], [0., 1.]]);
+        assert!(!eq.active_for_layout(false));
+        eq.enabled = false;
+        check(&eq, true, [[1., 0.], [0., 1.]]);
+    }
+
+    #[test]
+    fn compensation_estimates_full_scale_inputs_including_crossfeed() {
+        let mut eq = Equalizer {
+            bands: vec![EqBand::new(FilterShape::AllPass, 3600., 0.)],
+            auto_headroom: true,
+            ..Equalizer::default()
+        };
+        eq.bands[0].channel = EqChannel::Mid;
+        let staging = eq.gain_staging(48_000);
+        // At a quarter turn, either row's two magnitudes add to sqrt(2).
+        assert!((staging.compensation_db + 10. * 2f64.log10()).abs() < 0.002);
+        assert_eq!(
+            eq.gain_staging_for_layout(48_000, false).compensation_db,
+            0.
+        );
+    }
+
+    #[test]
+    fn dynamic_settings_validate_and_only_activate_on_supported_bands() {
+        let mut eq = Equalizer::default();
+        eq.bands[1].dynamic = Some(DynamicEq {
+            range_db: -6.,
+            ..DynamicEq::default()
+        });
+        assert!(
+            eq.validate().is_ok() && eq.active_for_layout(true) && !eq.active_for_layout(false)
+        );
+        eq.bands[1].channel = EqChannel::Side;
+        assert!(!eq.active());
+        eq.bands[1].channel = EqChannel::Linked;
+        eq.bands[1].shape = FilterShape::HighShelf;
+        assert!(!eq.active());
+        eq.bands[1].dynamic.as_mut().unwrap().threshold_db = 0.5;
+        assert!(eq.validate().is_err());
+        eq.bands[1].dynamic.as_mut().unwrap().threshold_db = -40.;
+        eq.bands[1].dynamic.as_mut().unwrap().release_ms = f64::INFINITY;
+        assert!(eq.validate().is_err());
+        let old: EqBand = serde_json::from_str(
+            r#"{"shape":"bell","frequency":1000,"gain_db":0,"q":1,"enabled":true}"#,
+        )
+        .unwrap();
+        assert!(old.dynamic.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_bands_even_when_bypassed() {
+        let mut eq = Equalizer {
+            enabled: false,
+            ..Equalizer::default()
+        };
+        for (frequency, gain, q) in [
+            (0., 0., 1.),
+            (21000., 0., 1.),
+            (800., f64::NAN, 1.),
+            (800., 19., 1.),
+            (800., 0., 0.),
+        ] {
+            eq.bands[0] = EqBand {
+                frequency,
+                gain_db: gain,
+                q,
+                ..eq.bands[0]
+            };
+            assert!(eq.validate().is_err());
+        }
+        eq.bands = vec![EqBand::new(FilterShape::Bell, 1000., 0.); MAX_BANDS + 1];
+        assert!(eq.validate().is_err());
+    }
+}

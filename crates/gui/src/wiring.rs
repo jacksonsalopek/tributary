@@ -1,6 +1,6 @@
 mod actions;
 
-use super::{Route, View, column, heading, palette, row, subdued};
+use super::{Patchbay, Route, View, column, heading, palette, row, subdued};
 use gpui::{
     Bounds, Context, CursorStyle, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString, canvas, div, fill,
@@ -28,9 +28,10 @@ impl CableScope {
     fn current(&self, view: &View) -> bool {
         view.selected.as_ref() == Some(&self.device)
             && view
+                .state
                 .snapshot
                 .as_ref()
-                .is_some_and(|s| s.revision == self.revision)
+                .is_some_and(|_| view.state.generation == self.revision)
             && match (&view.dialog, &self.dialog_route) {
                 (None, None) => true,
                 (Some(crate::Dialog::Wires(editor)), Some(route)) => {
@@ -371,12 +372,9 @@ impl Layout {
                         .then(|| cable_at(&curves, e.position))
                         .flatten();
                     let _ = start_entity.update(cx, |view, cx| {
-                        let Some(snapshot) = &view.snapshot else {
-                            return;
-                        };
                         let scope = CableScope {
                             device: device_id.clone(),
-                            revision: snapshot.revision,
+                            revision: view.state.generation,
                             dialog_route: dialog_route.clone(),
                         };
                         if !scope.current(view) {
@@ -575,21 +573,20 @@ pub fn selection_toolbar(cx: &Context<View>) -> impl IntoElement {
 }
 
 impl View {
-    pub(super) fn clear_stale_cables(&mut self, stacked: bool) {
-        let hidden = stacked && self.dialog.is_none();
-        if hidden
-            || self
-                .selected_cable
-                .as_ref()
-                .is_some_and(|s| !s.scope.current(self))
+    pub(super) fn clear_stale_cables(&mut self, hidden: bool, patchbay: Patchbay) {
+        let visible =
+            |socket: &Socket| self.dialog.is_some() || (!hidden && patchbay.shows(socket));
+        if self
+            .selected_cable
+            .as_ref()
+            .is_some_and(|s| !s.scope.current(self) || !visible(&s.cable.from))
         {
             self.selected_cable = None;
         }
-        if hidden
-            || self
-                .cable_drag
-                .as_ref()
-                .is_some_and(|d| !d.scope.current(self))
+        if self
+            .cable_drag
+            .as_ref()
+            .is_some_and(|d| !d.scope.current(self) || !visible(&d.anchor))
         {
             self.cable_drag = None;
         }
@@ -664,6 +661,15 @@ impl View {
             notice,
         ) {
             self.selected_cable = None;
+        }
+    }
+}
+
+impl Patchbay {
+    fn shows(self, socket: &Socket) -> bool {
+        match socket {
+            Socket::Source(..) | Socket::Input(_) => self.shows_sources(),
+            Socket::Output(_) | Socket::Monitor(..) => self.shows_monitors(),
         }
     }
 }
@@ -783,7 +789,7 @@ impl Editor {
     }
 
     pub fn render(&self, view: &View, window: &gpui::Window, cx: &Context<View>) -> gpui::Div {
-        let Some(snapshot) = &view.snapshot else {
+        let Some(snapshot) = &view.state.snapshot else {
             return column().child(subdued("Route unavailable"));
         };
         let Some(device) = snapshot.config.device(&self.device) else {
@@ -794,13 +800,13 @@ impl Editor {
                 .monitors
                 .iter()
                 .find(|item| item.id == self.route)
-                .map(|monitor| Route::monitor(monitor, device, &view.status))
+                .map(|monitor| Route::monitor(monitor, device, &view.state.status))
         } else {
             device
                 .sources
                 .iter()
                 .find(|item| item.id == self.route)
-                .map(|source| Route::source(source, device, &snapshot.config, &view.status))
+                .map(|source| Route::source(source, device, &snapshot.config, &view.state.status))
         };
         let Some(route) = route else {
             return column().child(subdued("Route unavailable"));
@@ -889,6 +895,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_layouts_keep_both_ends_of_each_visible_cable_editable() {
+        for width in [360., 480., 699., 700., 839., 840., 940.] {
+            for monitors in [false, true] {
+                let layout = Patchbay::for_width(px(width), monitors);
+                assert_eq!(layout.two_columns(), width < 700.);
+                for port in [Socket::Source("app".into(), 0), Socket::Input(0)] {
+                    assert_eq!(layout.shows(&port), width >= 700. || !monitors);
+                }
+                for port in [Socket::Output(0), Socket::Monitor("speakers".into(), 0)] {
+                    assert_eq!(layout.shows(&port), width >= 700. || monitors);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_shared_contact_follows_enabled_routes_regardless_of_draw_order() {

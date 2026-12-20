@@ -5912,6 +5912,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "async-io",
  "freedesktop-icons",
  "futures",
  "gio",
@@ -5924,8 +5925,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+ "tributary-monitor",
  "tributary-sdk",
  "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols 0.32.13",
+ "x11rb",
+]
+
+[[package]]
+name = "tributary-monitor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]
@@ -5946,8 +5960,10 @@ name = "tributaryctl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libloading",
  "serde",
  "serde_json",
+ "tributary-monitor",
  "tributary-sdk",
  "zbus",
 ]
@@ -5961,6 +5977,7 @@ dependencies = [
  "async-lock",
  "blocking",
  "cc",
+ "futures-channel",
  "futures-lite 2.6.1",
  "ksni",
  "pipewire",
@@ -5968,6 +5985,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook-registry",
+ "tempfile",
  "tributary-sdk",
  "xkbcommon",
  "zbus",

@@ -1,10 +1,10 @@
 //! Window-local sidebar geometry and saved desktop layout.
-use super::{View, controls, icon_button, palette};
+use super::{View, controls, icon_button, layout, palette};
 use gpui::{
-    Context, CursorStyle, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window,
-    div, prelude::*, px, rgb,
+    Axis, Context, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window,
+    prelude::*, px, rgb,
 };
-use std::fs;
+use serde_json::Value;
 
 const MIN_WIDTH: f32 = 200.;
 const DEFAULT_WIDTH: f32 = 240.;
@@ -31,35 +31,17 @@ pub(super) struct Sidebar {
     pub(super) collapsed: bool,
     width: Pixels,
     drag: Option<Resize>,
-    changes: async_channel::Sender<(f32, bool)>,
+    changes: async_channel::Sender<Value>,
 }
 
 impl Sidebar {
     pub(super) fn new(cx: &Context<View>) -> Self {
-        let dir = gio::glib::user_config_dir().join("tributary");
-        let path = dir.join("sidebar.json");
-        let state: serde_json::Value = fs::read(&path)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
+        let (state, changes) = layout::preferences::<Value>("sidebar.json", cx);
         let width = state["width"]
             .as_f64()
             .map_or(DEFAULT_WIDTH, |n| n as f32)
             .clamp(MIN_WIDTH, MAX_WIDTH);
         let collapsed = state["collapsed"].as_bool().unwrap_or(false);
-        let (changes, receiver) = async_channel::unbounded();
-        cx.background_spawn(async move {
-            while let Ok((width, collapsed)) = receiver.recv().await {
-                let data = serde_json::json!({"width": width, "collapsed": collapsed}).to_string();
-                if let Err(error) = fs::create_dir_all(&dir)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|()| Ok(gio::glib::file_set_contents(&path, data.as_bytes())?))
-                {
-                    eprintln!("Saving sidebar layout failed: {error}");
-                }
-            }
-        })
-        .detach();
         Self {
             width: px(width),
             collapsed,
@@ -81,7 +63,9 @@ impl Sidebar {
     }
 
     fn save(&self) {
-        let _ = self.changes.try_send((self.width.into(), self.collapsed));
+        let _ = self
+            .changes
+            .try_send(serde_json::json!({"width": self.width, "collapsed": self.collapsed}));
     }
 
     pub(super) fn cancel_resize(&mut self) -> bool {
@@ -149,61 +133,46 @@ impl View {
     }
 
     pub(super) fn sidebar_divider(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
-        let active = self.sidebar.resizing();
-        div()
-            .id("sidebar-divider")
-            .tab_index(0)
-            .group("sidebar-divider")
-            .absolute()
-            .left(width - px(4.))
-            .top_0()
-            .bottom_0()
-            .w(px(8.))
-            .flex()
-            .justify_center()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .focus(|style| style.border_l_2().border_color(rgb(palette().accent)))
-            .child(
-                div()
-                    .w(px(2.))
-                    .h_full()
-                    .when(active, |line| line.bg(rgb(palette().accent)))
-                    .group_hover("sidebar-divider", |line| line.bg(rgb(palette().accent))),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                    view.sidebar.drag = Some(Resize {
-                        original: view.sidebar.width,
-                        offset: event.position.x - width,
-                    });
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if view.sidebar.resizing() {
-                    return;
-                }
-                let viewport = window.viewport_size().width;
-                let width = view.sidebar.visible_width(viewport);
-                let next = match event.keystroke.key.as_str() {
-                    "left" => width - px(16.),
-                    "right" => width + px(16.),
-                    "home" => px(MIN_WIDTH),
-                    "end" => px(MAX_WIDTH),
-                    _ => return,
-                };
-                view.sidebar.width = fit(next, viewport);
-                view.sidebar.save();
-                cx.stop_propagation();
+        layout::divider(
+            "sidebar-divider",
+            Axis::Horizontal,
+            width,
+            self.sidebar.resizing(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                view.sidebar.drag = Some(Resize {
+                    original: view.sidebar.width,
+                    offset: event.position.x - width,
+                });
                 cx.notify();
-            }))
-            .when(self.show_workspace_hints(), |divider| {
-                divider.tooltip(controls::tooltip(
-                    "Resize sidebar",
-                    Some("Drag the edge or use the arrow keys when focused."),
-                ))
-            })
+            }),
+        )
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if view.sidebar.resizing() {
+                return;
+            }
+            let viewport = window.viewport_size().width;
+            let width = view.sidebar.visible_width(viewport);
+            let next = match event.keystroke.key.as_str() {
+                "left" => width - px(16.),
+                "right" => width + px(16.),
+                "home" => px(MIN_WIDTH),
+                "end" => px(MAX_WIDTH),
+                _ => return,
+            };
+            view.sidebar.width = fit(next, viewport);
+            view.sidebar.save();
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .when(self.show_workspace_hints(), |divider| {
+            divider.tooltip(controls::tooltip(
+                "Resize sidebar",
+                Some("Drag the edge or use the arrow keys when focused."),
+            ))
+        })
     }
 
     pub(super) fn move_sidebar(

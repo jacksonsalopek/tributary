@@ -1,14 +1,23 @@
 # Tributary
 
-Tributary creates persistent virtual microphones and playback devices on Linux. Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Add headphones or speakers as a **Monitor** to hear the virtual device’s output.
+Tributary has two independently launchable windows that share one background audio service.
+
+- **Mixer** remembers a parametric EQ for each output. Choose the playback and input devices at the top of the window. App faders share the EQ panel. They sit beside the graph when there’s room and below it when more channels are visible. [Mixer window](docs/screenshots/mixer-compact.png)
+- **Routing** creates persistent virtual microphones and playback devices. Use it to connect sources, map channels and listen through monitors. Output EQ applies to playback on the chosen speakers or headphones. A virtual device keeps its original mix for recorders.
+
+Open either window from the tray menu or the Tributary launcher’s desktop actions. From a terminal, use `tributary --mixer` or `tributary --routing`. Running `tributary` opens Routing. A second launch brings the requested window forward. New installations enable the tray. Its visibility is saved in **Settings → General → Show system tray icon**. **Settings → Diagnostics** shows the audio backend and endpoint names.
+
+Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
 
 **Mute direct playback** silences an app’s normal output while its enabled source is wired to an enabled virtual device. The virtual device still receives the app’s audio. Enable a monitor to hear the mix. With all monitors off, the app stays silent locally even when no recorder is open. Switch off **Mute direct playback**, disable the source or remove its last wire to restore normal playback. If several sources request this for the same app, playback returns when the last one releases it. Tributary reports when a locked stream or manually wired connection keeps direct playback audible. When the system output and monitor are the same device, leave direct playback muted to hear a single copy of the mix.
 
 Drag from an **Output** port to an **Input** port to connect channels. Click an existing cable to highlight it and both of its ports. Click a replacement port to move that end, or choose **Disconnect** to remove the cable. Delete and Backspace also disconnect the selected cable. Escape clears the selection, and **Undo** restores the previous wiring after a move or disconnect. You can still drag the line near either end to rewire it or drop it on **Drop to disconnect**. The cable icon in a source or monitor header opens **Channel Mapping** at any window width. The adjacent trash icon removes the entire source or monitor. [Selected cable](docs/screenshots/selected-cable.png) · [Cable moved from L to R](docs/screenshots/cable-moved.png)
 
-Use the button in the lower-left corner or press **Ctrl+B** to hide or show the sidebar. Drag the sidebar’s right edge to resize it. With the edge focused, use the arrow keys for smaller adjustments. The editor remembers your layout the next time you open it. [Collapsed sidebar](docs/screenshots/sidebar-collapsed.png)
+When the editor is too narrow for all three columns, choose [**Sources**](docs/screenshots/routing-sources-narrow.png) to wire apps and inputs to the output channels, or [**Monitors**](docs/screenshots/routing-monitors-narrow.png) to wire those channels to listening devices. Scroll each list independently to bring the two ports you want to connect into view.
 
-Application sources show their installed desktop icons when available. In a monitor header, an accented speaker means the output is connected, even during silence. An amber broken plug signals an unavailable output or a pending connection. Hover over the icon or name for details. [Disconnected monitor](docs/screenshots/monitor-disconnected.png)
+Press **Ctrl+B** to hide or show the sidebar. The sidebar button is in the lower-left corner on the desktop. In a narrow window, use the back arrow beside the device name to return to the device list. Drag the sidebar’s right edge to resize it. With the edge focused, use the arrow keys for smaller adjustments. The editor remembers your layout the next time you open it. [Collapsed sidebar](docs/screenshots/sidebar-collapsed.png)
+
+Application sources show their installed desktop icons when available. The icon dims while a wired source waits for app audio. In a monitor header, a [white speaker](docs/screenshots/monitor-connected.png) means the output is connected, even during silence or mute. A [gray slashed speaker](docs/screenshots/monitor-disabled.png) means the monitor is disabled, unwired, waiting for an output or still connecting. Hover over the name for details.
 
 Drag a source or monitor’s volume slider to adjust its level during playback. The tick marks 100% gain. Double-click anywhere on the slider to restore it to 100%. With the slider focused, arrow keys adjust by one percentage point and Shift-arrow adjusts by ten. Home and End select 0% and 400%. Escape cancels a drag. Muting the route turns its slider gray. Disabling the source or monitor dims its card and cables. You can still set gain and edit channel mappings before bringing it back. [Muted monitor and disabled source](docs/screenshots/route-states.png) · [Volume slider tooltip](docs/screenshots/volume-tooltip.png)
 
@@ -16,7 +25,21 @@ The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bu
 
 ## Native build
 
-You need Rust 1.92 or later, a C compiler and Clang, pkg-config, GLib and GIO, Fontconfig, libxkbcommon with X11 support, PipeWire, and WirePlumber. The editor uses Vulkan and runs on Wayland or X11.
+You need Rust 1.92 or later, a C compiler and Clang, pkg-config, GLib and GIO, Fontconfig, libxkbcommon with X11 support, PipeWire, and WirePlumber 0.5 with smart filter policy for output EQ. The editor uses Vulkan and runs on Wayland or X11.
+
+Run `make install-user` to build and install Tributary for your account. Search for **Tributary** in your app launcher or run `~/.local/bin/tributary` for Routing and `~/.local/bin/tributary --mixer` for Mixer. The audio service starts on demand. You can close both windows without interrupting your routes.
+
+After GUI changes, finish any pending edits and run this from the repository root in your desktop session.
+
+```sh
+make refresh-gui
+```
+
+This builds the release GUI with the locked dependencies, updates the per-user launcher and executable, then opens Routing and Mixer. It restarts the current GUI if it belongs to this checkout or your per-user install. It verifies that the running and installed executables both match `target/release/tributary`. The audio daemon and CLI stay untouched. Use `make install-user` for a full update.
+
+If the window stays on **Waiting**, check the service with `timeout 5 ~/.local/bin/tributaryctl status`. If the request times out on a systemd desktop, run `systemctl --user restart tributaryd.service`. This briefly interrupts Tributary's routes. Close both windows and relaunch if the indicator still says **Waiting**.
+
+To run from the checkout without installing, start the development daemon only if no other Tributary service is running.
 
 ```sh
 cargo build --locked
@@ -25,6 +48,8 @@ target/debug/tributary
 ```
 
 On a regular install, `make` builds the release binaries and `make install` installs the binaries, launcher, desktop files, and native user service under `/usr/local`. Set `PREFIX` and `SYSTEMD_USER_DIR` if your distribution uses other paths. D-Bus starts the installed service on demand. For login-time startup on a compositor that doesn't run XDG autostart entries, enable the installed systemd user unit with `systemctl --user enable --now tributaryd.service`.
+
+To remove a native installation, turn off **Open at Login**, close both windows and stop the user service with `systemctl --user disable --now tributaryd.service`. For a per-user install, run `make uninstall-user`. For a system-wide install, run `make uninstall` with the same installation prefix and privileges as installation, then `systemctl --user daemon-reload`. User configuration stays under the XDG config directory. Flatpak installations use `flatpak uninstall audio.fluid.Tributary`.
 
 Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart.
 
@@ -42,7 +67,75 @@ tributaryctl export
 
 Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWire playback and capture node names are `tributary.<device-id>.sink` and `tributary.<device-id>.source`. Use `tributaryctl export` and `tributaryctl import` to edit or restore a configuration through the daemon.
 
+## Mixing applications
+
+The mixer shows PipeWire playback apps and open desktop apps. An open app without a playback stream appears as **Idle**. Its controls become available when it starts a controllable stream. **Read-only** means PipeWire reports a stream without writable volume. Desktop discovery uses X11 window classes or the Wayland foreign toplevel list. On desktops that withhold that list, the mixer still shows playback streams.
+
+In **Settings → General**, enable [**Keep faders beside EQ**](docs/screenshots/mixer-compact.png) and click **Save** to keep the EQ and channels in one row as apps open. In [narrow windows](docs/screenshots/mixer-compact-menu.png), the arrows move above the fader. The default layout moves the faders below the EQ when space is limited. Scroll over the faders with the wheel, swipe horizontally, or use the arrows to reach more channels.
+
+Drag the divider between the EQ and the faders to give either side more room. Mixer remembers the fader width beside the graph and the fader height below it separately. With the divider focused, use the arrow keys to adjust it. Press Escape to cancel a drag or double-click the divider to reset the current layout.
+
+Drag a fader up to raise the volume. The handle shows its current percentage. Double-click to reset to 100%. Click the app icon below the fader to mute or unmute. A crossed-out speaker on the icon means the app is muted. Hover over the icon to see the app’s name. If no artwork is available, the icon shows the app’s initial.
+
+When Waterfox exposes an active media session, its fader also adjusts the player on the page. Tributary matches the media session to the playback process. If several tabs have streams, the app fader controls the group and the individual faders adjust only their own PipeWire streams. At 0% Tributary silences the stream directly so Waterfox keeps it available to turn back up. Boost above 100% also stays in PipeWire.
+
+Right-click the app icon or anywhere on its fader strip to adjust stereo balance, select an output or show individual streams. With the icon or fader focused, press **Shift+F10** to open the same menu. Each stream has its own fader, icon and settings menu. Available controls depend on the stream. The master output stays at the bottom of the window.
+
+Drag a balance dial right or up toward **100R**, or left or down toward **100L**. Hold Ctrl for fine adjustment. Double-click the dial to center it, or click the value to enter a position such as **25L**, **C** or **75R**.
+
+## Working with output EQ
+
+Click a numbered point on the graph to open its [band controls](docs/screenshots/mixer-band.png) at the bottom center of the graph. The controls stay in place as you switch bands. Drag a knob or click its value for exact entry. Double-click **Gain** to return to 0 dB or **Q** to restore the filter shape’s starting Q. Each reset applies to the selected bands and can be undone. The filter menu previews each shape. The band number opens a list for choosing overlapping bands. Open **…** for dynamics, duplication and deletion. Click empty graph space or press **Esc** to dismiss the controls.
+
+Double-click the graph to add a band, drag a handle to tune it, and scroll over it to adjust Q. Use **Preset** to load an editable starting curve. The question mark opens the shortcut list. Use the arrow keys to move through a menu, Enter to choose, and Escape to dismiss it.
+
+An output supports 24 causal EQ bands. For stereo outputs, use the channel menu next to the filter shape to select Linked, Left, Right, Mid or Side. The response graph shows the direct and cross-channel paths for the selected input. Other layouts process linked bands across all channels. The active output retains its own EQ when the default device changes.
+
+Use **A** and **B** to compare whole EQs, **Ctrl+D** to duplicate a band, **Ctrl+Z** to undo and **Ctrl+Shift+Z** to redo. Use Ctrl+Left or Ctrl+Right to step through bands. Shift-click band handles to select a group. Ctrl+A selects all. Drag or use the arrow keys to adjust the selection together. Alt locks a drag to one axis. Each drag is one undo step. **L** auditions the selected band for up to three seconds. Press L again or Escape to stop. **D** opens response drawing. Sketch the desired correction, fit it, check the error and apply. The daemon continues processing the last applied EQ while a fit is being reviewed. The active A/B slot is saved as the output EQ. The other slot and editing history live in the editor session.
+
+Open **Output** at the bottom of the EQ panel for gain, limiting and per-channel measurements. **Preamp** sets a fixed output trim. **Auto trim** compensates for the predicted positive static EQ response. Each output can also enable a linked sample-peak limiter and set its ceiling from −24 to 0 dBFS. The power icon beside **Parametric EQ** bypasses that EQ and preserves its limiter. **Bypass all** beside the master volume bypasses both across all outputs. Hardware volume, stream routing and the raw virtual recording mix remain under their respective controls. The [DSP audit](docs/audits/output-eq.md) specifies the filters, channel math and measured costs.
+
+Use **Ctrl+E** to expand the EQ. Ctrl-scroll zooms around the pointer and Shift-scroll pans. Open **View** to set exact frequency and gain bounds or reset the graph.
+
+The graph follows playback on the selected output, even when another window has focus. Open [**Analyzer**](docs/screenshots/mixer-analyzer.png) to show **Pre** and **Post** independently, choose the channel, or select a Hann, Blackman or rectangular window. The default 4,096-sample FFT gives more detail near 20 Hz. Choose 1,024 or 256 samples for a shorter analysis window. The display smooths the traces and interpolates between measurements at the edges of the graph. The spectrum uses dBFS on the left and the EQ curves use dB gain on the right.
+
+The VU bars beside **Output** use the same scale and timing as Routing. Stereo outputs show both channels. Other layouts show the selected channel. Turning off both analyzer traces leaves the VU bars running. The adjacent dBFS number shows the peak from the output processor when it’s active.
+
+The VU bars use a passive PipeWire monitor. With no output processor, the graph shares that monitor and Pre and Post show the same audio. Playback keeps its normal routing. The 48 kHz preview label refers to the EQ curve. The analyzer uses the monitor’s negotiated sample rate.
+
+The CLI’s output spectrum and level commands require an active output processor. Routing taps remain available independently. Use the CLI to read those measurements or move one output EQ between devices. Output keys appear under `mixer.outputs` in `tributaryctl status`.
+
+```sh
+tributaryctl eq-export "$OUTPUT" > headphones.json
+tributaryctl eq-import "$OTHER_OUTPUT" < headphones.json
+tributaryctl output-spectrum "$OUTPUT" 1 4096 blackman
+tributaryctl balance output "$OUTPUT" -0.5
+tributaryctl output-levels "$OUTPUT"
+tributaryctl loudness "$OUTPUT" 30
+tributaryctl dynamic "$OUTPUT" 1 -30 -6 15 160
+tributaryctl limit "$OUTPUT" -1
+```
+
+The optional loudness command reads the selected sink monitor for the requested number of seconds. It reports momentary, short-term and integrated LUFS and per-channel dBTP. Native installs use libebur128 1.2.6 or later (ABI 1). The Flatpak includes the library. Channel support, reset behavior and measurements are in the [metering audit](docs/audits/output-loudness.md).
+
+To match material, capture comparable passages on the reference and source routes. A capture averages 16 measured FFT windows by default. Use `pre` or `post` for an active output processor or `route` for a Routing meter key. Supply the intended processing rate in Hz to the fitter. Both fit commands apply the resulting bands and print the fitted EQ, covered frequency interval and residual errors. Export the previous EQ first to keep a copy.
+
+```sh
+tributaryctl profile-capture route "$REFERENCE_ROUTE" 1 > reference.json
+tributaryctl profile-capture pre "$OUTPUT" 1 > source.json
+tributaryctl eq-match "$OUTPUT" 48000 source.json reference.json 8 9
+printf '%s\n' '{"points":[[40,0],[100,-4],[400,0],[16000,0]]}' | tributaryctl eq-fit "$OUTPUT" 48000 8 9
+```
+
+An invalid version-1 configuration is preserved beside the original as `config.invalid-N.json`. The service starts with empty routing and output policies and shows the backup path in Diagnostics. A successful edit writes the recovered configuration. A newer numbered schema requires a compatible daemon. For project status, acceptance gates and integration evidence, see the [system audio and DSP specification](docs/plans/system-audio-dsp.md).
+
+The [desktop audio roadmap](docs/plans/desktop-audio-ux.md) starts with shared UI components and visual regression checks, followed by Quick Mixer, device switching, microphones, Bluetooth, scenes and professional audio.
+
 ## Channel meters and the SDK
+
+Routing and Mixer share a configuration writer and one live graph snapshot. **Applying** means a save or engine update is pending. Clients can subscribe to `Changed` and `AudioStatusChanged` before reading the initial state. Compare `Status.config_revision` with the configuration revision and check `live_routes` and `error` for actual connectivity. The [performance and synchronization audit](docs/audits/performance-and-state.md) covers conflict handling, large graphs and measured latency.
+
+Desktop mixer clients read `Client::status()?.mixer` for playing applications, available outputs and the current desktop output. Pass the reported keys to `Client::set_app_volume` (linear gain, 1.0 for unity) or `Client::select_output`. Read and write an output’s bands with `Config::output_equalizer` and `Config::set_output_equalizer`, then use the usual revision-checked `Client::replace`. The editor opens older Flat, Warm, Voice and Bright settings as editable curves.
 
 Each source, virtual output and monitor has a horizontal VU meter for every channel. The line on each meter marks 0 VU, calibrated to a sine wave peaking at −18 dBFS. A steady tone reaches 99% of its settled reading in 300 ms. When a cable moves, the source meter continues to show its own channel and the destination meter follows its new mix. [Routing example](docs/screenshots/oled-routing.png)
 
@@ -71,7 +164,7 @@ Open the sidebar’s **Settings** gear and choose **Appearance**. Changes apply 
 - **Use system theming** uses your desktop colors. Choose **Automatic** to combine the Omarchy palette, native Hyprland border colors and desktop preferences. Choose **Hyprland**, **Omarchy** or **GTK** to use that source explicitly. If the source disappears, Tributary uses its built-in colors until it returns.
 - With system theming off, choose a **Primary color** from the swatches or enter a six-digit hex value. Tributary remembers it when you switch back to system colors. [Custom color in Light mode](docs/screenshots/appearance-custom-light.png)
 - **Color mode** offers **Light**, **Dark** and **Match**. Match follows the selected theme’s appearance or the desktop preference when you use a custom color. Without a scheme preference, the built-in appearance is OLED black.
-- **Minimal color** makes switches, volume sliders and cables grayscale. VU meters keep a solid color, and warnings retain their color. [Appearance settings](docs/screenshots/appearance-settings.png) · [Minimal color during playback](docs/screenshots/appearance-minimal.png)
+- **Minimal color** makes switches, volume sliders, cables and the analyzer grayscale. EQ bands keep their individual colors, VU meters keep a solid color, and warnings retain their color. [Appearance settings](docs/screenshots/appearance-settings.png) · [Minimal color during playback](docs/screenshots/appearance-minimal.png)
 
 Omarchy supplies `omarchy/current/theme/colors.toml` from the XDG state or config directory. On native Hyprland, Automatic and Hyprland can display the active border gradient on the meters. The quieter end starts subdued on the left and the full-strength peak appears on the right. Native GTK reads GTK 4 and GTK 3 settings and GNOME interface preferences. Native sources are checked every four seconds. [Quiet and near-peak channels](docs/screenshots/meter-level-gradient.png)
 
@@ -98,9 +191,15 @@ The Flatpak requests these permissions.
 ```sh
 cargo fmt --all --check
 cargo test --locked --workspace
+cargo build --locked --workspace
 scripts/test-isolated.sh
+cargo build --locked --release -p tributaryd
+TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --density
+scripts/test-isolated.sh --eq-rates
+scripts/test-isolated.sh --loudness
+scripts/test-isolated.sh --stream-eq-audit
 ```
 
-The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. It checks stereo pass-through, dual-mono microphone capture through a stereo monitor, monitor gain and mute, wire mapping, route gain and mute, application matching, live peak and per-channel VU values, swapped stereo channels, signals that cancel at a monitor, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
+The private test session uses its own D-Bus, PipeWire, and WirePlumber instances. The rate run measures settled response and edit latency at a 256-frame quantum. The optional native editor run and measured results are in the [delivery record](docs/plans/system-audio-dsp.md#delivery-record). It records per-app gain, per-output EQ, output switching, and hot-unplug fallback. It also checks stereo pass-through, dual-mono microphone capture through a stereo monitor, monitor gain and mute, wire mapping, route gain and mute, application matching, live peak and per-channel VU values, swapped stereo channels, signals that cancel at a monitor, 64-channel endpoints, feedback rejection, latency against a one-quantum budget, capture mute and restoration, and recovery after restarting the daemon and audio services. The same routing checks can be run against a live desktop with `python3 scripts/check-audio.py`, which uses temporary virtual devices and synthetic audio.
 
 The Flathub submission, domain verification, and GNOME, Plasma, and X11 desktop smoke tests are release tasks. Another Linux audio application already uses the Tributary name, so name and trademark clearance are pending.
