@@ -57,6 +57,12 @@ impl Capabilities {
     }
 }
 
+impl MixerNode {
+    pub(in crate::engine) fn movable(&self) -> bool {
+        self.routing.get().is_some_and(|c| c.movable)
+    }
+}
+
 impl Metadata {
     fn claim(&self, id: u32, graph: &Graph) -> Option<Change> {
         let state = self.state.borrow();
@@ -111,7 +117,7 @@ impl Metadata {
     pub(super) fn can_route(&self, id: u32, node: &MixerNode) -> bool {
         let state = self.state.borrow();
         self.writable
-            && node.routing.get().is_some_and(|c| c.movable)
+            && node.movable()
             && !state.restore.contains_key(&id)
             && state.targets.get(&id).is_none_or(|(_, t)| t != SILENT_SINK)
     }

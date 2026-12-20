@@ -101,7 +101,7 @@ struct gain_filter *tributary_gain_create(struct pw_core *core, const char *name
         core, name,
         pw_properties_new(
             PW_KEY_NODE_NAME, name,
-            PW_KEY_MEDIA_CLASS, "Audio/Filter",
+            PW_KEY_MEDIA_CLASS, "DSP/Audio",
             PW_KEY_MEDIA_TYPE, "Audio",
             PW_KEY_NODE_AUTOCONNECT, "false",
             PW_KEY_NODE_PASSIVE, "true",

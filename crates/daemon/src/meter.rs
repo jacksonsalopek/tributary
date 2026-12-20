@@ -54,11 +54,15 @@ struct Data {
 impl Meter {
     pub fn new(core: &pw::core::CoreRc, name: &str, channels: usize) -> Result<Self> {
         let positions = super::engine::port_names(channels);
+        // These taps own their ports and links. Advertising a capture
+        // stream makes policy try to reconfigure a running adapter and can
+        // stall unrelated stream moves during a graph rebuild.
         let stream = pw::stream::StreamRc::new(
             core.clone(),
             "Tributary peak meter",
             properties! {
                 "node.name" => name,
+                "media.class" => "DSP/Audio",
                 "media.type" => "Audio",
                 "media.category" => "Capture",
                 "node.autoconnect" => "false",

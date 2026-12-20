@@ -153,15 +153,21 @@ impl Metadata {
                 result.pending = true;
             }
         }
-        if apps.is_empty() || graph.node(SILENT_SINK).is_none() {
+        let Some(silent) = graph.node(SILENT_SINK).filter(|_| !apps.is_empty()) else {
+            return result;
+        };
+        if graph.ports(silent, "in").len() < 2 {
             return result;
         }
-        let audible: HashSet<_> = graph
-            .linked_nodes()
-            .filter_map(|(app, sink)| {
-                (apps.contains(&app) && graph.external_sink(sink)).then_some(app)
-            })
-            .collect();
+        let mut audible = HashSet::new();
+        let mut redirected = HashSet::new();
+        for (app, sink) in graph.linked_nodes().filter(|(app, _)| apps.contains(app)) {
+            if sink == silent {
+                redirected.insert(app);
+            } else if graph.external_sink(sink) {
+                audible.insert(app);
+            }
+        }
         for app in audible {
             let Some(stream) = graph.nodes.get(&app) else {
                 continue;
@@ -170,10 +176,14 @@ impl Metadata {
             // explicit node target, a legacy target.node or the system default.
             // Leave those lower-priority selections in place for restoration.
             let previous = state.targets.get(&app);
-            if previous.is_some_and(|(_, target)| target == SILENT_SINK)
-                || prop(stream, "node.dont-move") == "true"
-                || prop(stream, "node.dont-reconnect") == "true"
-            {
+            let owns = previous.is_some_and(|(_, target)| target == SILENT_SINK);
+            let movable = self.writable
+                && graph
+                    .streams
+                    .get(&app)
+                    .is_some_and(mixer::MixerNode::movable)
+                && !redirected.contains(&app);
+            if owns || !movable {
                 let name = graph.application(stream, AppProperty::Name);
                 let label = if name.is_empty() {
                     "this application"
@@ -511,24 +521,35 @@ pub(crate) fn port_names(channels: usize) -> String {
     format!("[ {} ]", positions.join(" "))
 }
 
-fn create_node(core: &pw::core::Core, name: &str, spec: &NodeSpec) -> Result<pw::node::Node> {
-    Ok(core.create_object(
-        "adapter",
-        &properties! {
-            "factory.name" => "support.null-audio-sink",
-            "node.name" => name,
-            "node.description" => spec.description.as_str(),
-            "media.class" => spec.class,
-            "audio.channels" => spec.channels.to_string(),
-            "audio.position" => port_names(spec.channels),
-            "adapter.auto-port-config" => "{ mode = dsp monitor = true position = preserve }",
-            "monitor.channel-volumes" => "true",
-            "monitor.passthrough" => "true",
-            "node.virtual" => "true",
-            "priority.session" => if name == SILENT_SINK { "-10000" } else { "0" },
-            "node.hidden" => if name == SILENT_SINK { "true" } else { "false" },
-        },
-    )?)
+fn create_node(
+    core: &pw::core::Core,
+    name: &str,
+    spec: &NodeSpec,
+    managed: bool,
+) -> Result<pw::node::Node> {
+    let mut props = properties! {
+        "factory.name" => "support.null-audio-sink",
+        "node.name" => name,
+        "node.description" => spec.description.as_str(),
+        "media.class" => spec.class,
+        "audio.channels" => spec.channels.to_string(),
+        "audio.position" => port_names(spec.channels),
+        "monitor.channel-volumes" => "true",
+        "monitor.passthrough" => "true",
+        "node.virtual" => "true",
+        "priority.session" => if name == SILENT_SINK { "-10000" } else { "0" },
+        "node.hidden" => if name == SILENT_SINK { "true" } else { "false" },
+    };
+    // When policy is present, wait for its port configuration before
+    // making any links. Starting the adapter with our own ports can race
+    // WirePlumber's PortConfig, stalling unrelated stream moves.
+    if !managed {
+        props.insert(
+            "adapter.auto-port-config",
+            "{ mode = dsp monitor = true position = preserve }",
+        );
+    }
+    Ok(core.create_object("adapter", &props)?)
 }
 
 fn source_name(id: &str) -> String {
@@ -711,7 +732,7 @@ impl Router {
                     name.clone(),
                     (
                         NodeSpec {
-                            class: "Audio/Filter",
+                            class: "DSP/Audio",
                             description: source.name.clone(),
                             channels,
                         },
@@ -804,7 +825,7 @@ impl Router {
                     name.clone(),
                     (
                         NodeSpec {
-                            class: "Audio/Filter",
+                            class: "DSP/Audio",
                             description: monitor.name.clone(),
                             channels: count,
                         },
@@ -940,7 +961,7 @@ impl Router {
                             gain,
                         )?),
                         None => NodeHandle::Endpoint {
-                            _proxy: create_node(core, entry.key(), &spec)?,
+                            _proxy: create_node(core, entry.key(), &spec, metadata.is_some())?,
                         },
                     };
                     entry.insert(OwnedNode { handle, spec, gain });

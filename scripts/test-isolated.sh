@@ -104,6 +104,10 @@ if [ "${2:-}" = --devices ]; then
     TRIBUTARY_PRIVATE_DEVICE_TEST=1 python3 scripts/check-device-priority.py
     exit
 fi
+if [ "${2:-}" = --capture-rebuild ]; then
+    TRIBUTARY_PRIVATE_REBUILD_TEST=1 python3 scripts/check-capture-rebuild.py
+    exit
+fi
 if [ "${2:-}" = --density ]; then
     TRIBUTARY_PRIVATE_DENSITY_TEST=1 python3 scripts/check-density.py
     exit
