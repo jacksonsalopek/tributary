@@ -67,6 +67,7 @@ impl Request {
 impl Setup {
     pub(super) fn configuration_changed(&mut self, config: &Config) {
         let exists = |id: &str| match ShortcutAction::from_id(id) {
+            Some(ShortcutAction::QuickMixer) => true,
             Some(ShortcutAction::ToggleDevice(id)) => config.device(id).is_some(),
             Some(ShortcutAction::ToggleSourceMute { device, source }) => config
                 .device(device)
@@ -85,9 +86,6 @@ impl Setup {
         let Some(snapshot) = &view.state.snapshot else {
             return column().child(subdued("Waiting for the audio service…"));
         };
-        if snapshot.config.devices.is_empty() {
-            return column().child(subdued("Create a virtual device to assign a shortcut."));
-        }
         let mut body = column().gap_3();
         if self.feedback_action.is_none()
             && let Some(feedback) = &self.feedback
@@ -162,6 +160,13 @@ impl Setup {
                 }
             }
         }
+        body = body.child(self.action_row(
+            ShortcutAction::QuickMixer,
+            "Open Quick Mixer".into(),
+            settings,
+            view,
+            cx,
+        ));
         body.children(snapshot.config.devices.iter().map(|device| {
             let group = column()
                 .gap_0()

@@ -7,7 +7,7 @@ Tributary has two workspaces and a Quick Mixer panel that share one background a
 
 Open either window from the tray menu or the Tributary launcher’s desktop actions. From a terminal, use `tributary --mixer` or `tributary --routing`. Running `tributary` opens Routing. A second launch brings the requested window forward. New installations enable the tray. Its visibility is saved in **Settings → General → Show system tray icon**. **Settings → Diagnostics** shows the audio backend and endpoint names.
 
-Use `tributary --quick-mixer` for a compact output picker, input selection when available, master volume, and application levels. Open a channel menu for stereo balance. Tab moves between controls. Escape cancels a gesture or dismisses a menu before it closes the panel. Switching to another window also closes it.
+Open **Quick Mixer** from the tray, launcher actions, **Global Shortcuts**, or `tributary --quick-mixer` for a compact output picker, input selection when available, master volume, and application levels. Open a channel menu for stereo balance. Tab moves between controls. Escape cancels a gesture or dismisses a menu before it closes the panel. Switching to another window also closes it.
 
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
 
@@ -55,7 +55,7 @@ To remove a native installation, turn off **Open at Login**, close both windows 
 
 Use **Settings** to show the system tray icon or enable **Open at Login** on desktops that process XDG autostart.
 
-Open **Global Shortcuts** from the sidebar. On a native Hyprland install, **Assign automatically** finds free combinations for the listed devices and sources. To pick your own, select **Set shortcut** or click an existing combination and press the keys. Use the clear button to remove an assignment. Tributary remembers your choices in its own settings and restores them when Hyprland reloads. [Shortcut pane](docs/screenshots/global-shortcuts.png)
+Open **Global Shortcuts** from the sidebar. On a native Hyprland install, **Assign automatically** finds free combinations for Quick Mixer and the listed devices and sources. To pick your own, select **Set shortcut** or click an existing combination and press the keys. Use the clear button to remove an assignment. Tributary remembers your choices in its own settings and restores them when Hyprland reloads. [Shortcut pane](docs/screenshots/global-shortcuts.png)
 
 On desktops that provide a shortcut chooser, select **Choose shortcuts…** and confirm the assignments there. The Flatpak uses the desktop portal. Hyprland’s portal provides no key chooser, so automatic assignment on Hyprland currently requires the native build. [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) · [Hyprland global bindings](https://github.com/hyprwm/hyprland-wiki/blob/main/content/configuring/core/binds/globals.md)
 

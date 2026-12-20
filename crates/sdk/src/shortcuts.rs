@@ -1,4 +1,4 @@
-//! User-assignable actions for virtual audio devices.
+//! User-assignable desktop and virtual audio actions.
 use crate::model::Config;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,7 @@ impl fmt::Display for ShortcutChord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutAction<'a> {
+    QuickMixer,
     ToggleDevice(&'a str),
     ToggleSourceMute { device: &'a str, source: &'a str },
 }
@@ -169,13 +170,16 @@ impl<'a> ShortcutAction<'a> {
     /// Stable portal identifier, independent of display names.
     pub fn id(self) -> String {
         match self {
+            Self::QuickMixer => "quick-mixer".into(),
             Self::ToggleDevice(id) => format!("device-{id}"),
             Self::ToggleSourceMute { device, source } => format!("source-{device}/{source}"),
         }
     }
 
     pub fn from_id(id: &'a str) -> Option<Self> {
-        if let Some(device) = id.strip_prefix("device-") {
+        if id == "quick-mixer" {
+            Some(Self::QuickMixer)
+        } else if let Some(device) = id.strip_prefix("device-") {
             Some(Self::ToggleDevice(device))
         } else {
             let (device, source) = id.strip_prefix("source-")?.split_once('/')?;
@@ -186,6 +190,7 @@ impl<'a> ShortcutAction<'a> {
     /// Arguments for a desktop custom shortcut using `tributaryctl`.
     pub fn command_args(self) -> Vec<&'a str> {
         match self {
+            Self::QuickMixer => vec!["quick-mixer"],
             Self::ToggleDevice(id) => vec!["toggle", id],
             Self::ToggleSourceMute { device, source } => {
                 vec!["control", device, source, "toggle-mute"]
@@ -193,9 +198,10 @@ impl<'a> ShortcutAction<'a> {
         }
     }
 
-    /// Apply an activation. A stale binding for a deleted route is a no-op.
+    /// Apply a configuration action. Desktop actions are dispatched by the host. A stale binding for a deleted route is a no-op.
     pub fn activate(self, config: &mut Config) -> bool {
         match self {
+            Self::QuickMixer => return false,
             Self::ToggleDevice(id) => {
                 let Some(d) = config.device_mut(id) else {
                     return false;
@@ -217,27 +223,49 @@ impl<'a> ShortcutAction<'a> {
 }
 
 pub fn actions(config: &Config) -> impl Iterator<Item = (ShortcutAction<'_>, String)> {
-    config.devices.iter().flat_map(|device| {
-        std::iter::once((
-            ShortcutAction::ToggleDevice(device.id.as_str()),
-            format!("Toggle {}", device.name),
-        ))
-        .chain(device.sources.iter().map(move |source| {
-            (
-                ShortcutAction::ToggleSourceMute {
-                    device: &device.id,
-                    source: &source.id,
-                },
-                format!("Mute or unmute {} in {}", source.name, device.name),
-            )
-        }))
-    })
+    config
+        .devices
+        .iter()
+        .flat_map(|device| {
+            std::iter::once((
+                ShortcutAction::ToggleDevice(device.id.as_str()),
+                format!("Toggle {}", device.name),
+            ))
+            .chain(device.sources.iter().map(move |source| {
+                (
+                    ShortcutAction::ToggleSourceMute {
+                        device: &device.id,
+                        source: &source.id,
+                    },
+                    format!("Mute or unmute {} in {}", source.name, device.name),
+                )
+            }))
+        })
+        .chain(std::iter::once((
+            ShortcutAction::QuickMixer,
+            "Open Quick Mixer".into(),
+        )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Device;
+
+    #[test]
+    fn opening_the_panel_needs_no_virtual_devices_or_config_changes() {
+        let mut config = Config::default();
+        config.devices.clear();
+        let original = serde_json::to_value(&config).unwrap();
+        let (action, _) = actions(&config).next().unwrap();
+        assert_eq!(
+            ShortcutAction::from_id(&action.id()),
+            Some(ShortcutAction::QuickMixer)
+        );
+        assert_eq!(action.command_args(), ["quick-mixer"]);
+        assert!(!ShortcutAction::QuickMixer.activate(&mut config));
+        assert_eq!(serde_json::to_value(config).unwrap(), original);
+    }
 
     #[test]
     fn shortcut_chords_round_trip_key_events_and_reject_incomplete_combinations() {

@@ -35,9 +35,6 @@ impl Shortcuts {
         let bindings: Vec<_> = actions(&snapshot.config)
             .map(|(action, description)| (action.id(), description))
             .collect();
-        if bindings.is_empty() {
-            bail!("Create a device before assigning shortcuts");
-        }
         let portal = portal(conn).await?;
         let previous = self
             .session
@@ -301,8 +298,15 @@ async fn close(conn: &Connection, path: &OwnedObjectPath) {
 }
 
 fn activate(client: &Client, id: &str) -> Result<()> {
+    let Some(action) = ShortcutAction::from_id(id) else {
+        return Ok(());
+    };
+    if action == ShortcutAction::QuickMixer {
+        crate::tray::open_window("--quick-mixer");
+        return Ok(());
+    }
     let mut snapshot = client.snapshot()?;
-    if ShortcutAction::from_id(id).is_some_and(|action| action.activate(&mut snapshot.config)) {
+    if action.activate(&mut snapshot.config) {
         client.replace(snapshot.revision, &snapshot.config)?;
     }
     Ok(())
@@ -321,7 +325,6 @@ pub fn listen(bus: zbus::blocking::Connection, shortcuts: Arc<Shortcuts>) {
             let signals = portal.receive_signal("Activated")?;
             // Use the same service method as the editor so portal I/O runs on the D-Bus executor.
             if !hyprland_desktop()
-                && !client.snapshot()?.config.devices.is_empty()
                 && let Err(error) = client.shortcut_settings()
             {
                 eprintln!("Restore desktop shortcuts: {error}");

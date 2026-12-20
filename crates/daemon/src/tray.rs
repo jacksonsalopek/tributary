@@ -20,18 +20,26 @@ impl ksni::Tray for Tray {
         "Tributary".into()
     }
 
+    fn activate(&mut self, _: i32, _: i32) {
+        open_window("--quick-mixer");
+    }
+
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        let mut menu: Vec<_> = [("Open Mixer", "--mixer"), ("Open Routing", "--routing")]
-            .into_iter()
-            .map(|(label, flag)| {
-                StandardItem {
-                    label: label.into(),
-                    activate: Box::new(move |_| open_window(flag)),
-                    ..Default::default()
-                }
-                .into()
-            })
-            .collect();
+        let mut menu: Vec<_> = [
+            ("Quick Mixer", "--quick-mixer"),
+            ("Open Mixer", "--mixer"),
+            ("Open Routing", "--routing"),
+        ]
+        .into_iter()
+        .map(|(label, flag)| {
+            StandardItem {
+                label: label.into(),
+                activate: Box::new(move |_| open_window(flag)),
+                ..Default::default()
+            }
+            .into()
+        })
+        .collect();
         if !self.devices.is_empty() {
             menu.push(ksni::MenuItem::Separator);
         }
@@ -55,7 +63,7 @@ impl ksni::Tray for Tray {
     }
 }
 
-fn open_window(flag: &'static str) {
+pub(crate) fn open_window(flag: &'static str) {
     thread::spawn(move || {
         let result = std::env::current_exe().and_then(|path| {
             std::process::Command::new(path.with_file_name("tributary"))

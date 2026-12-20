@@ -9,7 +9,7 @@ mod loudness;
 
 const HELP: &str = "tributaryctl <command>
 
-  list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | export | import
+  list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | quick-mixer | export | import
   balance app|stream|output KEY POSITION  (-1 left to +1 right, 0 center)
   spectrum KEY CHANNEL | output-spectrum OUTPUT CHANNEL [256|1024|4096 hann|blackman|rectangular]
   loudness OUTPUT SECONDS  (1–3600, JSON per measured second)
@@ -43,6 +43,12 @@ fn main() -> Result<()> {
     if args.is_empty() || matches!(args[0], "help" | "--help" | "-h") {
         println!("{HELP}");
         return Ok(());
+    }
+    if args == ["quick-mixer"] {
+        use std::os::unix::process::CommandExt;
+        let gui = std::env::current_exe()?.with_file_name("tributary");
+        return Err(std::process::Command::new(gui).arg("--quick-mixer").exec())
+            .context("Opening Quick Mixer");
     }
     let client = Client::connect().context("Connecting to the session bus")?;
     if let ["balance", kind, key, position] = args.as_slice() {

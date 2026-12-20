@@ -8,7 +8,11 @@ Terminal=false
 Categories=AudioVideo;Audio;
 Keywords=Mixer;Equalizer;Audio;Routing;Virtual Device;
 StartupNotify=true
-Actions=Mixer;Routing;
+Actions=QuickMixer;Mixer;Routing;
+
+[Desktop Action QuickMixer]
+Name=Quick Mixer
+Exec=tributary-launch --quick-mixer
 
 [Desktop Action Mixer]
 Name=Open Mixer

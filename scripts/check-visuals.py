@@ -109,7 +109,7 @@ def main():
         until("Quick Mixer did not unmute Studio", lambda: not status()["mixer"]["outputs"][0]["muted"])
         editor["key"]("Escape")
         until("Quick Mixer stayed open", lambda: not editor["window"]("Quick Mixer"))
-        run("target/debug/tributary", "--quick-mixer")
+        run("target/debug/tributaryctl", "quick-mixer")
         quick = until("Quick Mixer did not reopen", lambda: editor["window"]("Quick Mixer"))
         run("xdotool", "windowfocus", quick)
         time.sleep(.3)
