@@ -42,6 +42,22 @@ The comparison used release daemons built from the working tree before and after
 
 These short synthetic runs cover command latency, software audio delivery and consistency. They do not establish an application limit, long-session stability, hardware round-trip latency, slow-disk behavior or native Wayland frame rates. The large graph still creates actual PipeWire nodes and links per route. Graph changes, configuration validation and serialization still scale with graph size. Measure the target hardware and workload before setting latency guarantees.
 
+### Desktop audio follow-up
+
+The release daemon was retested with the shared Quick Mixer model, device priorities, native microphone controls and capture reporting enabled. The private server used 48 kHz stereo test audio and a 256-frame quantum. Configuration and command times below are in milliseconds. Convergence ends when status reports the full set of live routes.
+
+| Stereo sources | Configuration p50 / p95 | Following mixer call p50 / p95 | Convergence |
+| --- | --- | --- | --- |
+| 16 | 0.09 / 0.29 | 0.07 / 0.20 | 78.1 |
+| 64 | 0.14 / 0.27 | 0.21 / 0.45 | 93.8 |
+| 128 | 0.22 / 0.56 | 0.52 / 0.81 | 88.9 |
+
+The 128-route mix retained the expected peaks at unity and half gain. The steady recording contained 42,528 frames with zero counter discontinuities during 48 edits. The subscriber received 127 VU frames at a requested 120 Hz. A separate notification exposed the updated mixer gain in 1.73 ms. All 32 independent players entered and left both inventories. The editor changed only the last of 128 sources, then reversed the edit in the narrow view.
+
+**Capture mute recovery** — Rebuilding a virtual device could leave two playback streams on the physical speakers even though their metadata named the silent sink. PipeWire reported a port configuration change on an already running adapter. With a session manager present, Tributary now waits for it to configure the virtual endpoints and owns the manually wired ports of its internal DSP and meter nodes. The isolated rebuild check passed four consecutive 50-cycle runs. Each run checked both stream paths at every transition and sampled the speaker ports before and after the cycles. This verifies the settled paths. It does not guarantee silence at every sample during a transition.
+
+**Interface scope** — The device test recorded separate left and right signals on pairs 1–2 and 3–4 of a simulated four-channel sink. The assignments survived removal and recreation. The test cannot establish USB or Thunderbolt reconnect behavior, hardware monitoring, inter-device clock drift or support for any particular Focusrite, RME or Universal Audio model.
+
 ## Reproduction
 
 Build the GUI and CLI in debug mode and the daemon in release mode. The density test uses Python with PyGObject, PipeWire utilities and WirePlumber. The optional editor runs require an isolated X11 display, xdotool, ImageMagick and a working Vulkan renderer.
@@ -51,6 +67,8 @@ cargo build --locked --workspace
 cargo build --locked --release -p tributaryd
 export TRIBUTARY_TEST_DAEMON=target/release/tributaryd
 scripts/test-isolated.sh --density
+scripts/test-isolated.sh --devices
+scripts/test-isolated.sh --capture-rebuild
 scripts/test-isolated.sh --eq-rates
 scripts/test-isolated.sh --loudness
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET TRIBUTARY_TEST_EDITOR=1 \
