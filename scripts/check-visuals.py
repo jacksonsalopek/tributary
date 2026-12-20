@@ -115,6 +115,14 @@ def main():
         run("wpctl", "set-volume", sink, "50%")
         until("External 50% change missing", lambda: matches_volume(50))
         capture("quick-external", quick, 460, 248)
+        for action, expected in (("volume-down", 45), ("volume-up-fine", 46),
+                                 ("volume-up", 51), ("volume-down-fine", 50)):
+            call(action)
+            until(f"{action} failed", lambda: matches_volume(expected))
+        for expected in (True, False):
+            call("toggle-output-mute")
+            until("Output mute shortcut failed", lambda: ("MUTED" in run("wpctl", "get-volume", sink)) == expected
+                  and status()["mixer"]["outputs"][0]["muted"] == expected)
         run("wpctl", "set-volume", sink, "100%")
         until("External unity change missing", lambda: matches_volume(100))
         click_quick(379, 156)

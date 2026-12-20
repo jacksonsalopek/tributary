@@ -4,7 +4,9 @@ use std::rc::Rc;
 use tributary_sdk::{
     Client,
     model::Config,
-    shortcuts::{ShortcutAction, ShortcutBackend, ShortcutChord, ShortcutSettings, actions},
+    shortcuts::{
+        PlaybackAction, ShortcutAction, ShortcutBackend, ShortcutChord, ShortcutSettings, actions,
+    },
 };
 
 #[derive(Default)]
@@ -67,7 +69,7 @@ impl Request {
 impl Setup {
     pub(super) fn configuration_changed(&mut self, config: &Config) {
         let exists = |id: &str| match ShortcutAction::from_id(id) {
-            Some(ShortcutAction::QuickMixer) => true,
+            Some(ShortcutAction::QuickMixer | ShortcutAction::Playback(_)) => true,
             Some(ShortcutAction::ToggleDevice(id)) => config.device(id).is_some(),
             Some(ShortcutAction::ToggleSourceMute { device, source }) => config
                 .device(device)
@@ -167,6 +169,15 @@ impl Setup {
             view,
             cx,
         ));
+        body = body.children(PlaybackAction::ALL.into_iter().map(|action| {
+            self.action_row(
+                ShortcutAction::Playback(action),
+                action.label().into(),
+                settings,
+                view,
+                cx,
+            )
+        }));
         body.children(snapshot.config.devices.iter().map(|device| {
             let group = column()
                 .gap_0()

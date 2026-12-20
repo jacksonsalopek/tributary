@@ -1,6 +1,8 @@
 //! User-assignable desktop and virtual audio actions.
+mod playback;
 use crate::model::Config;
 use anyhow::{Result, bail, ensure};
+pub use playback::PlaybackAction;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, str::FromStr};
 use xkbcommon::xkb;
@@ -162,6 +164,7 @@ impl fmt::Display for ShortcutChord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutAction<'a> {
     QuickMixer,
+    Playback(PlaybackAction),
     ToggleDevice(&'a str),
     ToggleSourceMute { device: &'a str, source: &'a str },
 }
@@ -171,6 +174,7 @@ impl<'a> ShortcutAction<'a> {
     pub fn id(self) -> String {
         match self {
             Self::QuickMixer => "quick-mixer".into(),
+            Self::Playback(action) => action.id().into(),
             Self::ToggleDevice(id) => format!("device-{id}"),
             Self::ToggleSourceMute { device, source } => format!("source-{device}/{source}"),
         }
@@ -179,6 +183,8 @@ impl<'a> ShortcutAction<'a> {
     pub fn from_id(id: &'a str) -> Option<Self> {
         if id == "quick-mixer" {
             Some(Self::QuickMixer)
+        } else if let Some(action) = PlaybackAction::from_id(id) {
+            Some(Self::Playback(action))
         } else if let Some(device) = id.strip_prefix("device-") {
             Some(Self::ToggleDevice(device))
         } else {
@@ -191,6 +197,7 @@ impl<'a> ShortcutAction<'a> {
     pub fn command_args(self) -> Vec<&'a str> {
         match self {
             Self::QuickMixer => vec!["quick-mixer"],
+            Self::Playback(action) => vec![action.id()],
             Self::ToggleDevice(id) => vec!["toggle", id],
             Self::ToggleSourceMute { device, source } => {
                 vec!["control", device, source, "toggle-mute"]
@@ -201,7 +208,7 @@ impl<'a> ShortcutAction<'a> {
     /// Apply a configuration action. Desktop actions are dispatched by the host. A stale binding for a deleted route is a no-op.
     pub fn activate(self, config: &mut Config) -> bool {
         match self {
-            Self::QuickMixer => return false,
+            Self::QuickMixer | Self::Playback(_) => return false,
             Self::ToggleDevice(id) => {
                 let Some(d) = config.device_mut(id) else {
                     return false;
@@ -245,6 +252,11 @@ pub fn actions(config: &Config) -> impl Iterator<Item = (ShortcutAction<'_>, Str
             ShortcutAction::QuickMixer,
             "Open Quick Mixer".into(),
         )))
+        .chain(
+            PlaybackAction::ALL
+                .into_iter()
+                .map(|a| (ShortcutAction::Playback(a), a.label().into())),
+        )
 }
 
 #[cfg(test)]
@@ -257,6 +269,10 @@ mod tests {
         let mut config = Config::default();
         config.devices.clear();
         let original = serde_json::to_value(&config).unwrap();
+        for (action, _) in actions(&config) {
+            assert_eq!(ShortcutAction::from_id(&action.id()), Some(action));
+            assert_eq!(action.command_args(), [action.id()]);
+        }
         let (action, _) = actions(&config).next().unwrap();
         assert_eq!(
             ShortcutAction::from_id(&action.id()),

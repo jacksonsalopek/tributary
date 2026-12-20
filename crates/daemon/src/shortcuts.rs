@@ -301,6 +301,9 @@ fn activate(client: &Client, id: &str) -> Result<()> {
     let Some(action) = ShortcutAction::from_id(id) else {
         return Ok(());
     };
+    if let ShortcutAction::Playback(action) = action {
+        return action.apply(client);
+    }
     if action == ShortcutAction::QuickMixer {
         crate::tray::open_window("--quick-mixer");
         return Ok(());

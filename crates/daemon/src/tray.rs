@@ -2,10 +2,12 @@ use ksni::{
     blocking::{Handle, TrayMethods},
     menu::{CheckmarkItem, StandardItem},
 };
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::{collections::HashMap, thread, time::Duration};
-use tributary_sdk::{Client, model::Device};
+use tributary_sdk::{Client, model::Device, shortcuts::PlaybackAction};
 
 struct Tray {
+    playback: SyncSender<PlaybackAction>,
     devices: Vec<Device>,
 }
 
@@ -22,6 +24,21 @@ impl ksni::Tray for Tray {
 
     fn activate(&mut self, _: i32, _: i32) {
         open_window("--quick-mixer");
+    }
+
+    fn secondary_activate(&mut self, _: i32, _: i32) {
+        let _ = self.playback.try_send(PlaybackAction::ToggleMute);
+    }
+
+    fn scroll(&mut self, delta: i32, orientation: ksni::Orientation) {
+        if matches!(orientation, ksni::Orientation::Vertical) && delta != 0 {
+            // Hosts report a notch as either one unit or 120.
+            let _ = self.playback.try_send(if delta > 0 {
+                PlaybackAction::Louder
+            } else {
+                PlaybackAction::Quieter
+            });
+        }
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -112,8 +129,27 @@ fn notify_background() -> zbus::Result<()> {
     Ok(())
 }
 
+// Keep blocking status reads off the tray host. A short queue bounds latency
+// during wheel bursts and gives PipeWire time to publish the previous step.
+fn playback_worker() -> SyncSender<PlaybackAction> {
+    let (tx, rx) = sync_channel::<PlaybackAction>(6);
+    thread::spawn(move || {
+        let Ok(client) = Client::connect() else {
+            return;
+        };
+        while let Ok(action) = rx.recv() {
+            if let Err(error) = action.apply(&client) {
+                eprintln!("Tray playback: {error}");
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+    });
+    tx
+}
+
 pub fn start(snapshot: crate::SharedSnapshot) {
     thread::spawn(move || {
+        let playback = std::sync::LazyLock::new(playback_worker);
         let mut active: Option<Handle<Tray>> = None;
         let mut last_revision = None;
         let mut notified = false;
@@ -131,6 +167,7 @@ pub fn start(snapshot: crate::SharedSnapshot) {
                 } else if std::time::Instant::now() >= retry_at {
                     retry_at = std::time::Instant::now() + Duration::from_secs(5);
                     let tray = Tray {
+                        playback: playback.clone(),
                         devices: next.config.devices.clone(),
                     };
                     active = tray
@@ -152,4 +189,32 @@ pub fn start(snapshot: crate::SharedSnapshot) {
             thread::sleep(Duration::from_millis(600));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ksni::{Orientation, Tray as _};
+
+    #[test]
+    fn wheel_and_middle_button_send_only_the_requested_actions() {
+        let (playback, rx) = sync_channel(4);
+        let mut tray = Tray {
+            playback,
+            devices: vec![],
+        };
+        tray.scroll(1, Orientation::Horizontal);
+        tray.scroll(0, Orientation::Vertical);
+        tray.scroll(120, Orientation::Vertical);
+        tray.scroll(-1, Orientation::Vertical);
+        tray.secondary_activate(0, 0);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                PlaybackAction::Louder,
+                PlaybackAction::Quieter,
+                PlaybackAction::ToggleMute
+            ]
+        );
+    }
 }
