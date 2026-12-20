@@ -108,6 +108,56 @@ static void check_edits(unsigned rate)
     }
 }
 
+static void check_downstream_resonance(void)
+{
+    // A 50 Hz, Q 18 band-pass takes much longer to settle than a 5 ms fade.
+    // A tiny edit in front of it must not interrupt the sustained note.
+    struct eq_processor dsp = {0};
+    eq_init(&dsp, 2);
+    double w = 2. * acos(-1.) * 50. / 48000.;
+    double alpha = sin(w) / 36.;
+    struct biquad bass = {alpha / (1. + alpha), 0., -alpha / (1. + alpha),
+                           -2. * cos(w) / (1. + alpha), (1. - alpha) / (1. + alpha)};
+    struct eq_bank bank = {.gain = 1., .count = 2, .rate = 48000,
+                           .filters = {{.b0 = 1.}, bass}};
+    float input[QUANTUM], silent[QUANTUM] = {0}, l[QUANTUM], r[QUANTUM];
+    eq_publish(&dsp, &bank);
+    for (unsigned block = 0; block < 320; block++) {
+        if (block == 300 || block == 304) {
+            bank.count = 2;
+            bank.filters[0] = (struct biquad){.b0 = .999};
+            eq_publish(&dsp, &bank);
+        } else if (block == 302) {
+            bank.count = 1;
+            bank.filters[0] = bass;
+            eq_publish(&dsp, &bank);
+        }
+        for (unsigned i = 0; i < QUANTUM; i++) input[i] = sin(w * (block * QUANTUM + i));
+        eq_begin(&dsp);
+        eq_plane(&dsp, 0, input, l, QUANTUM);
+        eq_plane(&dsp, 1, silent, r, QUANTUM);
+        eq_end(&dsp, QUANTUM);
+        if (block >= 299) for (unsigned i = 0; i < QUANTUM; i++) {
+            assert(fabs(l[i] - input[i]) < .002);
+            assert(r[i] == 0.f);
+        }
+    }
+    // A changed channel target and a changed rate both invalidate old state.
+    for (int change = 0; change < 2; change++) {
+        assert(fabs(dsp.cascades[dsp.active].history[0][1].z1) > .01);
+        if (change == 0) {
+            bank.target[1] = EQ_LEFT;
+            bank.paired = true;
+        } else bank.rate = 96000;
+        eq_publish(&dsp, &bank);
+        eq_begin(&dsp);
+        struct eq_history h = dsp.cascades[dsp.active].history[0][1];
+        assert(h.z1 == 0. && h.z2 == 0.);
+        eq_stereo(&dsp, 0, input, silent, l, r, QUANTUM);
+        eq_end(&dsp, QUANTUM);
+    }
+}
+
 static void check_stereo_targets(void)
 {
     const struct { unsigned target; float ll, rl, lr, rr; } cases[] = {
@@ -191,6 +241,17 @@ static void check_dynamics(double range_db)
         assert(fabs(out_l[i] - scale * l[i]) < 1e-6);
         assert(fabs(out_r[i] - scale * r[i]) < 1e-7);
     }
+    double level = dsp.cascades[dsp.active].detector[0].level;
+    assert(level > 0.);
+    bank.filters[0].b0 = .999;
+    eq_publish(&dsp, &bank);
+    eq_begin(&dsp);
+    assert(dsp.cascades[dsp.active].detector[0].level == level);
+    bank.filters[0].b0 = 1.;
+    eq_end(&dsp, QUANTUM);
+    eq_publish(&dsp, &bank);
+    eq_begin(&dsp);
+    eq_end(&dsp, QUANTUM);
     unsigned bits = atomic_load(&dsp.activity[0]);
     float reported;
     memcpy(&reported, &bits, sizeof(bits));
@@ -283,6 +344,7 @@ int main(int argc, char **argv)
     check_limiter();
     check_bypass_and_invalid_input();
     check_stereo_targets();
+    check_downstream_resonance();
     check_dynamics(-12.);
     check_dynamics(6.);
     for (unsigned i = 0; i < 4; i++) check_edits((unsigned[]){44100, 48000, 96000, 192000}[i]);

@@ -65,6 +65,13 @@ static inline void eq_publish(struct eq_processor *dsp, const struct eq_bank *ba
                                             memory_order_acq_rel) & ~EQ_FRESH;
 }
 
+static inline bool eq_same_section(const struct eq_bank *a, unsigned i, const struct eq_bank *b, unsigned j)
+{
+    return a->target[i] == b->target[j] &&
+           memcmp(&a->dynamics[i], &b->dynamics[j], sizeof(struct eq_dynamic)) == 0 &&
+           memcmp(&a->filters[i], &b->filters[j], sizeof(struct biquad)) == 0;
+}
+
 static inline void eq_begin(struct eq_processor *dsp)
 {
     // Finish the current ramp before accepting the newest available edit.
@@ -73,23 +80,34 @@ static inline void eq_begin(struct eq_processor *dsp)
     dsp->reader = atomic_exchange_explicit(&dsp->spare, dsp->reader, memory_order_acq_rel) & ~EQ_FRESH;
     const struct eq_bank *bank = &dsp->banks[dsp->reader];
     const struct eq_cascade *previous = &dsp->cascades[dsp->active];
-    unsigned common = 0;
-    if (previous->bank.rate == bank->rate) {
-        while (common < previous->bank.count && common < bank->count &&
-               previous->bank.target[common] == bank->target[common] &&
-               memcmp(&previous->bank.dynamics[common], &bank->dynamics[common], sizeof(struct eq_dynamic)) == 0 &&
-               memcmp(&previous->bank.filters[common], &bank->filters[common], sizeof(struct biquad)) == 0)
-            common++;
-    }
+    const struct eq_bank *old = &previous->bank;
     dsp->active ^= 1;
     struct eq_cascade *current = &dsp->cascades[dsp->active];
-    for (unsigned ch = 0; ch < dsp->channels; ch++) {
-        memcpy(current->history[ch], previous->history[ch], common * sizeof(struct eq_history));
-        memset(current->history[ch] + common, 0, (bank->count - common) * sizeof(struct eq_history));
+
+    // A change upstream does not erase the input a downstream filter has
+    // already heard. Match by position for parameter edits. When the active
+    // count changes (e.g. a bell crosses 0 dB), align the unchanged ends.
+    unsigned prefix = 0, suffix = 0;
+    if (old->rate == bank->rate && old->count != bank->count) {
+        unsigned limit = old->count < bank->count ? old->count : bank->count;
+        while (prefix < limit && eq_same_section(old, prefix, bank, prefix)) prefix++;
+        while (suffix < limit - prefix &&
+               eq_same_section(old, old->count - 1 - suffix, bank, bank->count - 1 - suffix))
+            suffix++;
     }
-    if (bank->dynamic) {
-        memcpy(current->detector, previous->detector, common * sizeof(struct eq_detector));
-        memset(current->detector + common, 0, (bank->count - common) * sizeof(struct eq_detector));
+    for (unsigned i = 0; i < bank->count; i++) {
+        bool aligned = old->rate == bank->rate && old->count == bank->count;
+        bool tail = i >= bank->count - suffix;
+        unsigned j = tail ? old->count - (bank->count - i) : i;
+        bool keep = i < prefix || tail || (aligned && eq_same_section(old, j, bank, i));
+        for (unsigned ch = 0; ch < dsp->channels; ch++)
+            current->history[ch][i] = keep ? previous->history[ch][j] : (struct eq_history){0};
+        if (bank->dynamics[i].inverse_threshold != 0.) {
+            // Static gain edits leave the detector and its release envelope intact.
+            bool same = keep || (aligned && old->target[j] == bank->target[i] &&
+                                  memcmp(&old->dynamics[j], &bank->dynamics[i], sizeof(struct eq_dynamic)) == 0);
+            current->detector[i] = same ? previous->detector[j] : (struct eq_detector){0};
+        }
     }
     current->bank = *bank;
     dsp->fade_length = bank->rate / 200;

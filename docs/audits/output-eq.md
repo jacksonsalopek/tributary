@@ -17,7 +17,9 @@ The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻
 
 All shapes are causal and introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Samples are never held awaiting a parameter update.
 
-Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A change crossfades the two cascades over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. An identical leading section retains its running state when the sample rate is unchanged. Edits that change the rate reset affected histories.
+Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A change crossfades the two cascades over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
+
+The native regression drives a 50 Hz sine into a Q 18 band-pass at 48 kHz. It changes a preceding gain from 1 to 0.999, removes it, then reinserts it. Resetting the later band on every edit produced a maximum absolute sample deviation of 0.958 from the uninterrupted unit sine. Retaining the band's history reduced that deviation to 0.00056, including the intended gain change. The other channel remained silent. This test covers unchanged downstream sections. A retuned resonator still starts from rest in the new bank and can take longer than 5 ms to settle.
 
 ## Filter design
 
@@ -93,12 +95,12 @@ The default invocation runs the native kernel assertions. The benchmark addition
 
 | Rate and channels | Workload | p50 µs | p95 µs | p99 µs | Max µs | Blocks over deadline |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 48 kHz stereo | Settled bypass | 0.20 | 0.21 | 0.22 | 4.10 | 0/4096 |
-| 48 kHz stereo | 24 bands | 15.12 | 15.19 | 17.07 | 37.14 | 0/4096 |
-| 48 kHz stereo | 24 bands with edits | 27.77 | 27.94 | 30.05 | 304.29 | 0/4096 |
-| 48 kHz stereo | 24 bands cycling all five targets with edits | 20.17 | 20.60 | 24.67 | 190.01 | 0/4096 |
-| 48 kHz stereo | 24 linked dynamic sections with edits | 114.37 | 116.83 | 117.93 | 369.64 | 0/4096 |
-| 192 kHz, eight channels | 24 bands with edits | 114.32 | 116.63 | 118.01 | 356.01 | 0/4096 |
+| 48 kHz stereo | Settled bypass | 0.21 | 0.21 | 0.22 | 3.29 | 0/4096 |
+| 48 kHz stereo | 24 bands | 15.91 | 16.16 | 18.39 | 39.77 | 0/4096 |
+| 48 kHz stereo | 24 bands with edits | 29.48 | 30.68 | 32.98 | 48.85 | 0/4096 |
+| 48 kHz stereo | 24 bands cycling all five targets with edits | 21.44 | 21.57 | 23.92 | 36.87 | 0/4096 |
+| 48 kHz stereo | 24 linked dynamic sections with edits | 133.74 | 136.08 | 137.29 | 141.25 | 0/4096 |
+| 192 kHz, eight channels | 24 bands with edits | 119.78 | 122.67 | 123.49 | 241.27 | 0/4096 |
 
 Measured on an AMD Ryzen 9 9950X3D with x86-64 Arch Linux kernel 7.3.5-arch1-1 and GCC 16.2.1 using the command above. The processor state, including storage for 64 channels, occupied 65,664 bytes per output on this ABI. The stereo block deadline was 5,333 µs and the 192 kHz deadline was 1,333 µs. PipeWire xruns, physical loopback latency, long-running behavior and UI-to-audio response require their own measurements.
 
@@ -139,5 +141,7 @@ On the same 48 kHz private graph with a 256-frame quantum, one 24-band output, a
 | CLI launch to sink recorder | 52.0 / 60.5 | 23.4 / 29.8 | 4/16 |
 
 The D-Bus series used a persistent client and a prebuilt request payload. The CLI used the normal `tributaryctl import` entry point. The DSP observer requested real output levels continuously and timestamped the reply for the first block whose absolute peak was within 0.005 of the target amplitude. This includes meter polling and reply transport and gives an upper bound on when that PCM was processed. The independent sink observer timestamped delivery of each 256-frame stereo block from the monitor recorder's stdout. It includes downstream graph scheduling and recorder buffering. Neither observer measures the physical device or the time from GUI input.
+
+With the release daemon, a 24-band Matched output and the same 256-frame quantum, the 48 → 44.1 → 96 → 192 → 48 kHz sweep sampled 1,674 cycles. No playback cycle exceeded its deadline and driver xrun counters stayed unchanged. The 16 persistent preamp edits at 48 kHz reached the DSP observer in 6.8 ms median and 11.9 ms maximum, and the sink recorder in 19.4 ms median and 26.8 ms maximum. Switching a single 15 kHz bell from Classic to Matched and back restored the 20 kHz shoulder from +4.467 dB to +1.160 dB without replacing the EQ node.
 
 Reproduce the comparison on the current code with `scripts/test-isolated.sh --eq-rates` after building the debug binaries. The optional rate profile uses Python GObject introspection for its persistent GIO D-Bus client (Arch package `python-gobject`). Startup, creation of a new output processor and long-running stress remain separate workloads.
