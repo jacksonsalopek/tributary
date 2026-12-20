@@ -211,6 +211,7 @@ impl Metadata {
 
 #[derive(Default)]
 struct Graph {
+    group_alerts: Cell<bool>,
     index: OnceCell<GraphIndex>,
     streams: BTreeMap<u32, mixer::MixerNode>,
     captures: BTreeMap<u32, capture::CaptureNode>,
@@ -756,7 +757,16 @@ impl Router {
                         .collect(),
                     SourceKind::Application {
                         property, value, ..
-                    } => graph.matching_streams(*property, value).to_vec(),
+                    } => graph
+                        .matching_streams(*property, value)
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            !(config.system_sounds.grouped
+                                && config.system_sounds.exclude_from_app_sources
+                                && graph.is_alert(&graph.nodes[id]))
+                        })
+                        .collect(),
                 };
                 let capture_mute = !source.wires.is_empty()
                     && matches!(
@@ -1341,6 +1351,15 @@ fn session(
             };
             let controls = controls_dirty.take();
             let graph = graph.borrow();
+            let alerts = latest.config.system_sounds;
+            let was_grouped = graph.group_alerts.replace(alerts.grouped);
+            if alerts.grouped {
+                if !was_grouped {
+                    graph.preserve_running_alerts();
+                } else if controls || dirty.get() {
+                    graph.start_alerts(alerts);
+                }
+            }
             if cached
                 .as_ref()
                 .is_some_and(|old| old.revision == latest.revision)

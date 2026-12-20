@@ -223,6 +223,7 @@ impl MixerControl {
 }
 
 pub(super) struct MixerNode {
+    alert_started: Cell<bool>,
     routing: Rc<Cell<Option<routing::Capabilities>>>,
     route_device: Rc<Cell<Option<(u32, i32)>>>,
     key: String,
@@ -426,7 +427,7 @@ impl MixerNode {
                                 changed = true;
                             }
                         }
-                        for key in ["target.object", "node.target"] {
+                        for key in ["target.object", "node.target", "media.role"] {
                             if props.get(key) != node.get(key).map(String::as_str) {
                                 if let Some(value) = props.get(key) {
                                     node.insert(key.into(), value.into());
@@ -470,6 +471,7 @@ impl MixerNode {
             // PipeWire can reuse a global ID, and a new server can reuse object serials.
             // Bind the control handle to this exact proxy lifetime.
             key: tributary_sdk::new_id(),
+            alert_started: Cell::new(false),
             routing,
             route_device,
             _listener: listener,
@@ -491,7 +493,41 @@ impl MixerNode {
 }
 
 impl Graph {
+    pub(super) fn is_alert(&self, props: &Properties) -> bool {
+        matches!(prop(props, "media.role"), "Notification" | "Event")
+    }
+
+    pub(super) fn preserve_running_alerts(&self) {
+        for stream in self.streams.values() {
+            stream.alert_started.set(true);
+        }
+    }
+
+    pub(super) fn start_alerts(&self, prefs: tributary_sdk::model::SystemSounds) {
+        for (&id, stream) in &self.streams {
+            if stream.alert_started.get() || !self.is_alert(&self.nodes[&id]) {
+                continue;
+            }
+            let (gain, muted, _) = stream.controls.borrow().status();
+            if gain.is_none() {
+                continue;
+            }
+            // One initialization per bound stream. Never replay policy on an
+            // external level update, another device arriving or a reused ID.
+            stream.alert_started.set(true);
+            if prefs.mute_new && muted == Some(false) {
+                let _ = stream.apply(Setting::Mute(true));
+            }
+            if let Some(percent) = prefs.starting_percent {
+                let _ = stream.apply(Setting::Volume(mixer::desktop_gain(f32::from(percent))));
+            }
+        }
+    }
+
     fn app_key(&self, props: &Properties) -> String {
+        if self.group_alerts.get() && self.is_alert(props) {
+            return mixer::SYSTEM_SOUNDS.into();
+        }
         for key in [
             "application.flatpak.id",
             "application.id",
@@ -610,7 +646,9 @@ impl Graph {
             };
             let key = self.app_key(p);
             let app_name = self.app_property(p, "application.name");
-            let name = if app_name.is_empty() {
+            let name = if key == mixer::SYSTEM_SOUNDS {
+                "System Sounds"
+            } else if app_name.is_empty() {
                 display_name(p, "Application")
             } else {
                 app_name
@@ -668,6 +706,7 @@ impl Graph {
     // Match it by process, never by the tab title or the global default player.
     fn volume_player(&self, command: &Command) -> Option<u32> {
         let (key, single, gain) = match command {
+            Command::Application(key, _) if key == mixer::SYSTEM_SOUNDS => return None,
             Command::Application(key, Setting::Volume(gain)) => (key, false, gain),
             Command::Stream(key, Setting::Volume(gain)) => (key, true, gain),
             _ => return None,
@@ -689,6 +728,9 @@ impl Graph {
             };
             if !targeted {
                 continue;
+            }
+            if self.group_alerts.get() && self.is_alert(props) {
+                return None;
             }
             if !matches!(
                 self.app_property(props, "application.process.binary"),
@@ -805,6 +847,25 @@ pub(super) fn display_name<'a>(props: &'a Properties, fallback: &'a str) -> &'a 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_identity_changes_only_for_explicit_opted_in_alert_roles() {
+        let graph = Graph::default();
+        let mut node = Properties::from([
+            ("application.name".into(), "Player".into()),
+            ("media.role".into(), "Notification".into()),
+        ]);
+        assert_eq!(graph.app_key(&node), "application.name:Player");
+        graph.group_alerts.set(true);
+        for role in ["Notification", "Event"] {
+            node.insert("media.role".into(), role.into());
+            assert_eq!(graph.app_key(&node), mixer::SYSTEM_SOUNDS);
+        }
+        for role in ["", "Music", "Communication", "Alarm"] {
+            node.insert("media.role".into(), role.into());
+            assert_eq!(graph.app_key(&node), "application.name:Player");
+        }
+    }
 
     #[test]
     fn mute_all_reports_only_unavailable_physical_inputs() {

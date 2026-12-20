@@ -26,8 +26,29 @@ pub struct Config {
     pub endpoint_preferences: std::collections::BTreeMap<String, EndpointPreferences>,
     #[serde(default, skip_serializing_if = "VolumePreferences::is_default")]
     pub playback_volume: VolumePreferences,
+    #[serde(default, skip_serializing_if = "SystemSounds::is_default")]
+    pub system_sounds: SystemSounds,
     pub devices: Vec<Device>,
     pub preferences: Preferences,
+}
+
+/// Opt-in handling of streams that explicitly identify as notifications or events.
+/// These defaults apply to a new stream once. Live controls remain independent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemSounds {
+    pub grouped: bool,
+    pub exclude_from_app_sources: bool,
+    pub mute_new: bool,
+    /// Desktop percent from 0 to 100. None retains the stream's initial level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starting_percent: Option<u8>,
+}
+
+impl SystemSounds {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +150,7 @@ impl Default for Config {
             pinned_applications: Default::default(),
             endpoint_preferences: Default::default(),
             playback_volume: Default::default(),
+            system_sounds: Default::default(),
             devices: Vec::new(),
             preferences: Preferences::default(),
         }
@@ -355,6 +377,10 @@ impl Config {
         ensure!(
             (100..=159).contains(&self.playback_volume.maximum_percent),
             "Playback maximum must be 100–159%"
+        );
+        ensure!(
+            self.system_sounds.starting_percent.is_none_or(|n| n <= 100),
+            "System sound level must be 0–100%"
         );
         for (node, prefs) in &self.endpoint_preferences {
             validate_label(node, "Audio endpoint")?;
@@ -732,6 +758,27 @@ mod desktop_tests {
             cfg.playback_volume.maximum_percent = value;
             assert!(cfg.validate().is_err());
         }
+    }
+
+    #[test]
+    fn alerts_are_opt_in_and_only_the_reserved_role_accepts_a_destination() {
+        let mut cfg = Config::default();
+        assert!(
+            serde_json::to_value(&cfg)
+                .unwrap()
+                .get("system_sounds")
+                .is_none()
+        );
+        cfg.system_sounds.grouped = true;
+        cfg.system_sounds.starting_percent = Some(50);
+        cfg.application_outputs
+            .insert(crate::mixer::SYSTEM_SOUNDS.into(), "desk".into());
+        cfg.validate().unwrap();
+        let mut cfg: Config = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        assert_eq!(cfg.system_sounds.starting_percent, Some(50));
+        cfg.system_sounds.starting_percent = Some(101);
+        assert!(cfg.validate().is_err());
+        assert!(!crate::mixer::persistent_app_key("media.role:Music"));
     }
 
     #[test]

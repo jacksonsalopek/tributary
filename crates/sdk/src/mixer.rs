@@ -166,7 +166,13 @@ pub struct PlaybackStream {
     pub output_override: Option<String>,
 }
 
+/// Stable identity of the opt-in notification and event playback group.
+pub const SYSTEM_SOUNDS: &str = "media.role:Notification";
+
 pub fn persistent_app_key(key: &str) -> bool {
+    if key == SYSTEM_SOUNDS {
+        return true;
+    }
     key.split_once(':').is_some_and(|(kind, id)| {
         matches!(
             kind,

@@ -271,3 +271,67 @@ def check_output_preferences():
 
 
 check_output_preferences()
+
+
+def check_system_sounds():
+    alerts = "media.role:Notification"
+    player = "application.id:AlertProbe"
+
+    def group(m, key):
+        return next((a["streams"] for a in m["applications"] if a["key"] == key), [])
+
+    def save(config):
+        subprocess.run([audio["CLI"], "import"], input=json.dumps(config), text=True, check=True)
+
+    def command(method, value):
+        run("gdbus", "call", "--session", "--dest", "audio.fluid.Tributary.Daemon",
+            "--object-path", "/audio/fluid/Tributary", "--method",
+            "audio.fluid.Tributary1." + method, alerts, value)
+
+    run("wpctl", "set-default", desk)
+    wait(lambda m: m["selected_output"] == "desk", "Test output missing")
+    before = json.loads(call("export"))
+    with ExitStack() as stack:
+        stack.callback(save, before)
+        device = call("create", "App recording")
+        source = call("source", device, "app", "name", "AlertProbe")
+        call("control", device, source, "capture-mute", "false")
+        config = json.loads(call("export"))
+        config["system_sounds"] = dict(grouped=True, exclude_from_app_sources=True,
+                                       starting_percent=50, mute_new=True)
+        config.setdefault("application_outputs", {})[alerts] = "spare"
+        save(config)
+        for role, signal in [("Music", left), ("Notification", right)]:
+            pcm = stack.enter_context(tempfile.TemporaryFile())
+            pcm.write(signal * 45)
+            pcm.seek(0)
+            stack.enter_context(audio["running"](["pw-cat", "--playback", *audio["PCM"],
+                "--media-role", role, "--properties", "{ application.id=AlertProbe application.name=AlertProbe }",
+                "-"], stdin=pcm))
+        def ready(m):
+            music, event = group(m, player), group(m, alerts)
+            return (len(music) == len(event) == 1 and music[0]["outputs"] == ["desk"]
+                    and music[0].get("virtual_links") == [f"{device}/{source}"]
+                    and not event[0].get("virtual_links") and event[0]["outputs"] == ["spare"]
+                    and not music[0]["muted"] and event[0]["muted"]
+                    and abs(event[0]["gain"] - .125) < .001)
+        wait(ready, "Alerts mixed into app playback or its recording")
+        measure("desk", .25, 0.)
+        measure("spare", 0., 0.)
+        command("SetAppMute", "false")
+        command("SetAppVolume", "0.5")
+        measure("spare", 0., .125)
+        measure("desk", .25, 0.)
+        config["system_sounds"]["exclude_from_app_sources"] = False
+        save(config)
+        wait(lambda m: group(m, alerts)[0].get("virtual_links") == [f"{device}/{source}"],
+             "Alert did not rejoin the recording mix")
+        assert not group(status(), alerts)[0]["muted"]
+        config["system_sounds"]["grouped"] = False
+        save(config)
+        wait(lambda m: not group(m, alerts) and len(group(m, player)) == 2,
+             "Turning grouping off did not return the stream to its original app")
+    print("Separate notification grouping, output, gain, mute and recording exclusion passed", flush=True)
+
+
+check_system_sounds()
