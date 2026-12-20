@@ -48,6 +48,10 @@ pub struct EndpointPreferences {
     pub icon: EndpointIcon,
     /// Omit from new destinations and cycling. Existing routes remain active.
     pub hidden: bool,
+    /// Opt into automatic default switching. 1 is highest. Inputs and
+    /// outputs are ranked separately. None leaves switching to the desktop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
 }
 
 impl Config {
@@ -333,6 +337,10 @@ impl Config {
         );
         for (node, prefs) in &self.endpoint_preferences {
             validate_label(node, "Audio endpoint")?;
+            ensure!(
+                prefs.priority.is_none_or(|p| (1..=9).contains(&p)),
+                "Priority must be 1–9 or unset"
+            );
             ensure!(
                 prefs.alias == prefs.alias.trim()
                     && prefs.alias.chars().count() <= 80
@@ -706,6 +714,7 @@ mod desktop_tests {
                 alias: "Desk".into(),
                 icon: EndpointIcon::Headphones,
                 hidden: true,
+                priority: None,
             },
         );
         cfg.validate().unwrap();

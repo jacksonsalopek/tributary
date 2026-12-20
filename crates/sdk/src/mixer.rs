@@ -36,12 +36,24 @@ pub struct MixerState {
     pub outputs: Vec<PlaybackOutput>,
     /// The active desktop output, including policy fallback after an unplug.
     pub selected_output: Option<String>,
+    /// Present only for a confirmed selection requested by Tributary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_reason: Option<SelectionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_reason: Option<SelectionReason>,
     /// WirePlumber's current default capture source. Physical choices are in Status::endpoints.
     #[serde(default)]
     pub selected_input: Option<String>,
     #[serde(default)]
     pub can_select_input: bool,
     pub applications: Vec<PlaybackApp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionReason {
+    Connected,
+    Fallback,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

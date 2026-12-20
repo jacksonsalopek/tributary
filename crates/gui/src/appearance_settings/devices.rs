@@ -72,6 +72,9 @@ impl Settings {
                                     .child(subdued(info).truncate().text_xs()),
                             )
                             .when(prefs.hidden, |r| r.child(subdued("Hidden").text_xs()))
+                            .when_some(prefs.priority.filter(|_| !prefs.hidden), |r, n| {
+                                r.child(subdued(format!("#{n}")).text_xs())
+                            })
                             .child(controls::icon_button(
                                 id,
                                 if editing.is_some() {
@@ -129,6 +132,48 @@ impl Settings {
 }
 
 impl Edit {
+    fn priority(&self, cx: &Context<View>) -> Div {
+        let value = self.draft.priority.unwrap_or_default();
+        let step = |more: bool| {
+            let (id, icon, tip, next) = if more {
+                (
+                    "priority-next",
+                    icons::CHEVRON_RIGHT,
+                    "Next priority",
+                    (value + 1) % 10,
+                )
+            } else {
+                (
+                    "priority-prev",
+                    icons::CHEVRON_LEFT,
+                    "Previous priority",
+                    (value + 9) % 10,
+                )
+            };
+            controls::icon_button(id, icon, tip, true, cx, move |v, _, _| {
+                if let Some(d) = v.device_draft() {
+                    d.priority = (next != 0).then_some(next);
+                }
+            })
+        };
+        let help = if self.draft.hidden {
+            "Paused while hidden."
+        } else {
+            "1 is the highest priority."
+        };
+        setting_row("Auto-switch", Some(help)).child(
+            row()
+                .gap_0()
+                .child(step(false))
+                .child(div().w(px(56.)).text_center().child(if value == 0 {
+                    "Never".into()
+                } else {
+                    format!("#{value}")
+                }))
+                .child(step(true)),
+        )
+    }
+
     fn editor(&self, default: &'static str, cx: &Context<View>) -> Div {
         use EndpointIcon::*;
         let icons = [
@@ -174,6 +219,7 @@ impl Edit {
             .pt_1()
             .child(self.alias.clone())
             .child(row().gap_1().children(choices))
+            .child(self.priority(cx))
             .child(
                 row()
                     .child(subdued("Hide in pickers").text_sm())

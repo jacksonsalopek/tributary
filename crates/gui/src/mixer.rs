@@ -371,6 +371,11 @@ pub(crate) trait PlaybackControls: Menus {
             .filter(|(key, _)| Some(*key) == selected || !state.hidden(key))
             .map(|(key, name)| (key, state.endpoint_name(key, name)))
             .collect();
+        let reason = if input {
+            mixer.input_reason
+        } else {
+            mixer.output_reason
+        };
         let name = choices
             .iter()
             .find(|(key, _)| Some(*key) == selected)
@@ -400,16 +405,30 @@ pub(crate) trait PlaybackControls: Menus {
                     .gap_0()
                     .w(px(290.))
                     .child(menu::title(title))
+                    .when_some(reason, |panel, reason| {
+                        panel.child(menu::title(match reason {
+                            tributary_sdk::mixer::SelectionReason::Connected => {
+                                "Selected on connect by priority"
+                            }
+                            tributary_sdk::mixer::SelectionReason::Fallback => {
+                                "Selected after disconnect by priority"
+                            }
+                        }))
+                    })
                     .children(choices.into_iter().enumerate().map(|(index, (key, name))| {
                         let active = selected == Some(key);
+                        let description = format!("{name} · {key}");
+                        let item = row()
+                            .child(glyph(selected_icon(key)))
+                            .child(div().min_w_0().truncate().child(name.to_owned()));
                         let key = key.clone();
-                        menu::choice(("device", index), name.to_owned(), active, cx, move |v| {
+                        menu::choice(("device", index), item, active, cx, move |v| {
                             v.mixer_command(Command::Select {
                                 key: key.clone(),
                                 input,
                             });
                         })
-                        .tooltip(controls::hint(name.to_owned()))
+                        .tooltip(controls::hint(description))
                     }))
             },
         )

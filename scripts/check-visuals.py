@@ -19,6 +19,9 @@ def main():
     scale = int(os.getenv("GPUI_X11_SCALE_FACTOR", "1"))
     if scale not in (1, 2) or "WAYLAND_DISPLAY" in os.environ:
         raise SystemExit("Use scripts/test-isolated.sh --visuals with X11 scale 1 or 2")
+    width, height = map(int, run("xdotool", "getdisplaygeometry").split())
+    if width < 2600 or height < 1600:
+        raise AssertionError(f"Xvfb screen too small for reliable clicks: {width} × {height}")
     directory.mkdir(parents=True)
     differences = []
 
@@ -27,7 +30,8 @@ def main():
             "windowraise", win, "windowfocus", win)
         if click:
             x, y, button = click
-            run("xdotool", "mousemove", "--window", win, x*scale, y*scale, "click", button)
+            time.sleep(.15)
+            run("xdotool", "mousemove", "--window", win, x*scale, y*scale, "sleep", .12, "click", button)
         if hover:
             run("xdotool", "mousemove", "--window", win, *(v*scale for v in hover))
         else:
@@ -78,6 +82,8 @@ def main():
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
         capture("settings", win, 820, 690, (793, 23, 1))
+        if (directory / "mixer.png").read_bytes() == (directory / "settings.png").read_bytes():
+            raise AssertionError("The settings click did not open a dialog")
         capture("volume-settings", win, 820, 690, (471, 253, 1))
         editor["key"]("Escape")
         time.sleep(.25)
@@ -95,10 +101,10 @@ def main():
         before = json.loads(call("export"))
         device_click(594, 359)
         run("xdotool", "type", "Desk")
-        device_click(261, 396)
-        device_click(330, 439)
+        device_click(261, 370)
+        device_click(330, 465)
         capture("device-edit", win, 820, 690)
-        device_click(577, 439)
+        device_click(577, 465)
         until("Alias and visibility did not persist", lambda: devices().get(output) == {
             "alias": "Desk", "icon": "headphones", "hidden": True})
         after = json.loads(call("export"))
@@ -107,9 +113,10 @@ def main():
         assert status()["mixer"]["selected_output"] == output
         device_click(594, 359)
         # The alias is now displayed alongside the original node name.
-        device_click(330, 451)
-        device_click(577, 451)
-        until("Hidden device could not be restored", lambda: not devices()[output]["hidden"])
+        device_click(330, 477)
+        device_click(593, 430)
+        device_click(577, 477)
+        until("Hidden device could not be restored", lambda: not devices()[output]["hidden"] and devices()[output].get("priority") == 1)
         editor["key"]("Escape")
         capture("alias", win, 820, 690)
         editor["configuration"](before)

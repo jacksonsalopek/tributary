@@ -418,6 +418,16 @@ impl MixerNode {
                                 changed = true;
                             }
                         }
+                        for key in ["target.object", "node.target"] {
+                            if props.get(key) != node.get(key).map(String::as_str) {
+                                if let Some(value) = props.get(key) {
+                                    node.insert(key.into(), value.into());
+                                } else {
+                                    node.remove(key);
+                                }
+                                changed = true;
+                            }
+                        }
                         if changed {
                             graph.index.take();
                             info_dirty.set(true);
@@ -577,6 +587,14 @@ impl Graph {
         let mut applications: Vec<_> = apps.into_values().collect();
         applications.sort_by(|a, b| a.name.cmp(&b.name));
         MixerState {
+            output_reason: metadata
+                .output_priority
+                .borrow()
+                .reason(metadata.state.borrow().default_output.as_deref()),
+            input_reason: metadata
+                .input_priority
+                .borrow()
+                .reason(metadata.state.borrow().default_input.as_deref()),
             selected_output: metadata.state.borrow().default_output.clone(),
             selected_input: metadata.state.borrow().default_input.clone(),
             can_select_input: metadata.writable,
@@ -672,7 +690,7 @@ impl Graph {
         Ok(())
     }
 
-    fn select_default(&self, metadata: &Metadata, key: &str, input: bool) -> Result<()> {
+    pub(super) fn select_default(&self, metadata: &Metadata, key: &str, input: bool) -> Result<()> {
         ensure!(
             metadata.writable,
             "The audio session does not allow changing its default device"
@@ -694,6 +712,9 @@ impl Graph {
                 self.mixer_output(id),
                 "This device is not a playback output"
             );
+            if metadata.state.borrow().default_output.as_deref() != Some(key) {
+                metadata.preserve_explicit_targets(self);
+            }
             "default.configured.audio.sink"
         };
         let value = serde_json::json!({"name": key}).to_string();

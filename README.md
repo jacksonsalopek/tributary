@@ -13,6 +13,8 @@ Choose **Why can’t I hear anything?** in an app or stream menu to compare the 
 
 In **Settings → Devices**, edit a connected input or output to give it an alias, pick an icon or hide it. Open the same tab to reveal it again. Hiding skips the device in new assignments and cycling. Current selections, existing routes and EQ remain attached to the same PipeWire node. The original name and channel positions remain available in device details.
 
+**Auto-switch** in device details ranks inputs and outputs separately. Choose 1 for the highest priority through 9 for the lowest. A newly connected device can take over from a lower-ranked or unranked default. If the active device disappears, Tributary prefers the highest-ranked available alternative. Manual selections hold through unrelated changes. **Never** (the default) and hidden devices are excluded from Tributary’s automatic choices. WirePlumber still applies the desktop’s own fallback policy.
+
 On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `next-output`, or `next-input`.
 
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
@@ -207,6 +209,7 @@ cargo build --locked --workspace
 scripts/test-isolated.sh
 cargo build --locked --release -p tributaryd
 TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --density
+scripts/test-isolated.sh --devices
 scripts/test-isolated.sh --eq-rates
 scripts/test-isolated.sh --loudness
 scripts/test-isolated.sh --stream-eq-audit

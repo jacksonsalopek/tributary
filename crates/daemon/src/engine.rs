@@ -1,5 +1,6 @@
 mod equalizer;
 pub(crate) mod mixer;
+mod priority;
 use crate::{gain::GainFilter, meter::Meter, peak_delivery::MeterFrames};
 use anyhow::{Result, anyhow};
 use pipewire as pw;
@@ -32,14 +33,18 @@ const RESTORE_TARGET: &str = "tributary.capture-mute.restore-target";
 #[derive(Default)]
 struct MetadataState {
     default_output: Option<String>,
+    configured_input: Option<String>,
+    configured_output: Option<String>,
     default_input: Option<String>,
     targets: HashMap<u32, (String, String)>,
-    legacy_targets: HashSet<u32>,
+    legacy_targets: HashMap<u32, String>,
     claims: HashMap<u32, mixer::routing::Claim>,
     restore: HashMap<u32, (String, String)>,
 }
 
 struct Metadata {
+    input_priority: RefCell<priority::Tracker>,
+    output_priority: RefCell<priority::Tracker>,
     writable: bool,
     _listener: pw::metadata::MetadataListener,
     proxy: pw::metadata::Metadata,
@@ -63,20 +68,26 @@ impl Metadata {
                         }
                     }
                     Some("target.node") => {
-                        if value.is_some() {
-                            state.legacy_targets.insert(id);
+                        if let Some(value) = value {
+                            state.legacy_targets.insert(id, value.into());
                         } else {
                             state.legacy_targets.remove(&id);
                         }
                     }
-                    Some("default.audio.sink" | "default.audio.source") if id == 0 => {
+                    Some(
+                        "default.audio.sink"
+                        | "default.audio.source"
+                        | "default.configured.audio.sink"
+                        | "default.configured.audio.source",
+                    ) if id == 0 => {
                         let name = value
                             .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
                             .and_then(|v| v.get("name")?.as_str().map(str::to_owned));
-                        if key == Some("default.audio.sink") {
-                            state.default_output = name;
-                        } else {
-                            state.default_input = name;
+                        match key {
+                            Some("default.audio.sink") => state.default_output = name,
+                            Some("default.audio.source") => state.default_input = name,
+                            Some("default.configured.audio.sink") => state.configured_output = name,
+                            _ => state.configured_input = name,
                         }
                     }
                     Some("target.object") | Some(RESTORE_TARGET) => {
@@ -95,6 +106,8 @@ impl Metadata {
                         if id == 0 {
                             state.default_output = None;
                             state.default_input = None;
+                            state.configured_output = None;
+                            state.configured_input = None;
                         }
                         state.targets.remove(&id);
                         state.restore.remove(&id);
@@ -109,6 +122,8 @@ impl Metadata {
             .register();
         Self {
             writable,
+            input_priority: Default::default(),
+            output_priority: Default::default(),
             _listener: listener,
             proxy,
             state,
@@ -1303,6 +1318,10 @@ fn session(
                 }
             };
             let metadata = metadata.borrow();
+            let endpoints = graph.endpoints();
+            if let Some((_, m)) = metadata.as_ref() {
+                m.update_priorities(&graph, &latest.config, &endpoints);
+            }
             let mixer = metadata
                 .as_ref()
                 .map(|(_, m)| graph.mixer_state(m, &router.borrow().equalizers));
@@ -1327,7 +1346,7 @@ fn session(
                 config_revision: Some(latest.revision),
                 mixer,
                 connected: true,
-                endpoints: graph.endpoints(),
+                endpoints,
                 live_routes: router.live_routes.clone(),
                 error: warning,
                 meter_block_ns: Default::default(),

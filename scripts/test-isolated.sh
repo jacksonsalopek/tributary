@@ -91,8 +91,17 @@ pw-metadata -n settings 0 clock.force-quantum 256 >/dev/null
 if [ "${2:-}" = --visuals ]; then
     : "${3:?Supply a new capture directory and optionally a reference directory}"
     unset WAYLAND_DISPLAY WAYLAND_SOCKET
+    screen='-screen 0 2600x1600x24 -dpi 96'
+    # Newer Xvfb can default to a 1280x1024 pointer area even with a larger framebuffer.
+    if Xvfb -help 2>&1 | grep -q -- '-crtcs'; then
+        screen="$screen -crtcs 1@2600x1600"
+    fi
     TRIBUTARY_CAPTURE_DIR=$3 TRIBUTARY_REFERENCE_DIR=${4:-} \
-        xvfb-run -a -s '-screen 0 2600x1600x24 -dpi 96' python3 scripts/check-visuals.py
+        xvfb-run -a -s "$screen" python3 scripts/check-visuals.py
+    exit
+fi
+if [ "${2:-}" = --devices ]; then
+    TRIBUTARY_PRIVATE_DEVICE_TEST=1 python3 scripts/check-device-priority.py
     exit
 fi
 if [ "${2:-}" = --density ]; then

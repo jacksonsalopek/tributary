@@ -13,6 +13,7 @@ From the repository root build fresh debug binaries with `cargo build --locked -
 | Option | Coverage |
 | --- | --- |
 | No option | DSP, playback, routing, service restarts and configuration recovery |
+| `--devices` | Device priority, unplug fallback, manual selection and cycling |
 | `--density` | Large graphs, command latency and convergence |
 | `--eq-rates` | EQ response and edit timing across sample rates |
 | `--loudness` | Loudness, true peaks and recovery after a capture dropout |

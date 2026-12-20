@@ -29,6 +29,8 @@ enum Change {
         output: String,
         previous: Option<NativeTarget>,
         manual: bool,
+        #[serde(default)]
+        native_pin: bool,
     },
     External {
         policy: String,
@@ -114,6 +116,47 @@ impl Metadata {
             && state.targets.get(&id).is_none_or(|(_, t)| t != SILENT_SINK)
     }
 
+    // WirePlumber may move a stream with a static target if that target
+    // happens to be the former default. Keep the matching, observed link
+    // pinned during our switch. Never supersede another client's metadata.
+    pub(super) fn preserve_explicit_targets(&self, graph: &Graph) {
+        let Some(active) = self.state.borrow().default_output.clone() else {
+            return;
+        };
+        let linked = graph.stream_outputs();
+        for (&id, node) in &graph.streams {
+            if !node.routing.get().is_some_and(|caps| caps.pinned)
+                || !self.can_route(id, node)
+                || !linked
+                    .get(&id)
+                    .is_some_and(|links| links.outputs.contains(&active))
+                || self.claim(id, graph).is_some()
+                || self.state.borrow().targets.contains_key(&id)
+                || self
+                    .state
+                    .borrow()
+                    .legacy_targets
+                    .get(&id)
+                    .is_some_and(|key| key != "-1")
+            {
+                continue;
+            }
+            if graph.targets_output(id, &active) {
+                self.set_claim(
+                    graph,
+                    id,
+                    Some(Change::Routed {
+                        output: active.clone(),
+                        previous: None,
+                        manual: false,
+                        native_pin: true,
+                    }),
+                );
+                self.set_target(id, Some(("Spa:String".into(), active.clone())));
+            }
+        }
+    }
+
     fn take_output(&self, graph: &Graph, id: u32, output: &str, manual: bool) {
         let target = self.state.borrow().targets.get(&id).cloned();
         let previous = match self.claim(id, graph) {
@@ -131,6 +174,7 @@ impl Metadata {
                 output: output.into(),
                 previous,
                 manual,
+                native_pin: false,
             }),
         );
         self.set_target(id, Some(("Spa:String".into(), output.into())));
@@ -204,13 +248,22 @@ impl Metadata {
             let target = self.state.borrow().targets.get(&id).cloned();
             let pinned = stream.routing.get().is_some_and(|c| c.pinned);
             match self.claim(id, graph) {
-                Some(Change::Routed { output, manual, .. }) => {
+                Some(Change::Routed {
+                    output,
+                    manual,
+                    native_pin,
+                    ..
+                }) => {
                     if target.as_ref().is_none_or(|(_, t)| *t != output) {
                         self.set_claim(
                             graph,
                             id,
                             policy.map(|p| Change::External { policy: p.clone() }),
                         );
+                    } else if native_pin {
+                        if !pinned || !graph.targets_output(id, &output) {
+                            self.release_output(graph, id);
+                        }
                     } else if !manual && pinned {
                         self.release_output(graph, id);
                     } else if !manual
@@ -233,7 +286,7 @@ impl Metadata {
                 None => {
                     if let Some(output) = policy
                         && target.is_none()
-                        && !self.state.borrow().legacy_targets.contains(&id)
+                        && !self.state.borrow().legacy_targets.contains_key(&id)
                         && !pinned
                         && graph.node(output).is_some_and(|o| graph.mixer_output(o))
                     {
@@ -246,6 +299,20 @@ impl Metadata {
 }
 
 impl Graph {
+    fn targets_output(&self, id: u32, output: &str) -> bool {
+        let Some(output_id) = self.node(output).filter(|o| self.mixer_output(*o)) else {
+            return false;
+        };
+        let props = &self.nodes[&id];
+        let target = prop(props, "target.object");
+        let legacy = prop(props, "node.target");
+        if !target.is_empty() && target != "-1" {
+            target == output || target == prop(&self.nodes[&output_id], "object.serial")
+        } else {
+            legacy == output || legacy.parse::<u32>().ok() == Some(output_id)
+        }
+    }
+
     pub(super) fn stream_outputs(&self) -> HashMap<u32, Destinations> {
         let mut destinations = HashMap::new();
         let mut sinks = HashMap::new();
