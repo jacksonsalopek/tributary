@@ -85,6 +85,16 @@ pub(super) fn open(workspace: Workspace, cx: &mut App) {
     }
 }
 
+pub(super) fn route_ports(endpoint: &tributary_sdk::Endpoint, cx: &mut App) {
+    open(Workspace::Routing, cx);
+    if let Some(handle) = cx.global::<Windows>().routing {
+        let _ = handle.update(cx, |root, window, cx| {
+            root.editor
+                .update(cx, |view, cx| view.route_ports(endpoint, window, cx));
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Request {
     Editor(Workspace),

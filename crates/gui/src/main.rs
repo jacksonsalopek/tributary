@@ -12,6 +12,7 @@ mod layout;
 mod meter_layer;
 mod meter_motion;
 mod mixer;
+mod port_picker;
 mod portal;
 mod service;
 mod shortcuts;
@@ -57,7 +58,7 @@ fn main() {
     windows::run();
 }
 
-type Edit = Rc<dyn Fn(&mut Config)>;
+type Edit = Rc<dyn Fn(&mut View, &mut Window, &mut Context<View>) -> bool>;
 type TextEdit = Rc<dyn Fn(&mut View, String) -> bool>;
 struct Choice {
     name: String,
@@ -75,7 +76,7 @@ enum Dialog {
     },
     Picker {
         revision: u64,
-        title: &'static str,
+        title: String,
         search: Entity<TextInput>,
         sections: Sections,
     },
@@ -543,7 +544,7 @@ impl View {
 
     fn picker(
         &mut self,
-        title: &'static str,
+        title: impl Into<String>,
         sections: Sections,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -557,71 +558,18 @@ impl View {
         window.focus(&search.focus_handle(cx));
         self.dialog = Some(Dialog::Picker {
             revision,
-            title,
+            title: title.into(),
             search,
             sections,
         });
     }
     fn monitor_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let outputs = self
-            .state
-            .status
-            .endpoints
-            .iter()
-            .filter(|endpoint| {
-                endpoint.kind == EndpointKind::Output && !self.state.hidden(&endpoint.node)
-            })
-            .cloned();
-        let mut choices = Vec::new();
-        for endpoint in outputs {
-            let name = self
-                .state
-                .endpoint_name(&endpoint.node, &endpoint.name)
-                .to_owned();
-            let device = id.to_owned();
-            choices.push(Choice {
-                name,
-                app: None,
-                edit: Rc::new(move |config: &mut Config| {
-                    if let Some(device) = config.device_mut(&device) {
-                        device.monitors.push(Monitor::new(
-                            &endpoint.name,
-                            &endpoint.node,
-                            device.channels.len(),
-                            endpoint.channels,
-                        ));
-                    }
-                }),
-            });
-        }
+        let choices = self.hardware_choices(id, EndpointKind::Output);
         self.picker("Add Monitor", vec![("Output Devices", choices)], window, cx);
     }
 
     fn source_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let hardware = self
-            .state
-            .status
-            .endpoints
-            .iter()
-            .filter(|endpoint| {
-                endpoint.kind == EndpointKind::Input && !self.state.hidden(&endpoint.node)
-            })
-            .map(|endpoint| {
-                let mut choice = source_choice(
-                    id,
-                    endpoint.name.clone(),
-                    SourceKind::Hardware {
-                        node: endpoint.node.clone(),
-                    },
-                    endpoint.channels,
-                );
-                choice.name = self
-                    .state
-                    .endpoint_name(&endpoint.node, &endpoint.name)
-                    .to_owned();
-                choice
-            })
-            .collect();
+        let hardware = self.hardware_choices(id, EndpointKind::Input);
         let apps = app_picker::choices(id, &self.state.status.endpoints);
         let upstream = self
             .state
@@ -673,15 +621,20 @@ fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> Choi
     Choice {
         app: app_icons::Identity::source(&kind, &name),
         name: name.clone(),
-        edit: Rc::new(move |config| {
-            if let Some(device) = config.device_mut(&id) {
-                device.sources.push(Source::new(
-                    name.clone(),
-                    kind.clone(),
-                    count,
-                    device.channels.len(),
-                ));
-            }
+        edit: Rc::new(move |view, _, _| {
+            view.try_commit(
+                |config| {
+                    let mix = config.device_mut(&id).ok_or("The mix is unavailable.")?;
+                    mix.sources.push(Source::new(
+                        name.clone(),
+                        kind.clone(),
+                        count,
+                        mix.channels.len(),
+                    ));
+                    Ok(())
+                },
+                None,
+            )
         }),
     }
 }
@@ -2010,7 +1963,7 @@ impl View {
                     let show_heading = entries.len() != 1 || entries[0].name != *section;
                     let choices = filtered.into_iter().map(|(index, choice)| {
                         let edit = choice.edit.clone();
-                        controls::action(("choice", index), cx, move |view, window, _| {
+                        controls::action(("choice", index), cx, move |view, window, cx| {
                             if view.state.snapshot.as_ref().map(|_| view.state.generation)
                                 != Some(revision)
                             {
@@ -2020,7 +1973,7 @@ impl View {
                                 );
                                 return;
                             }
-                            if view.commit(|config| edit(config), None) {
+                            if edit(view, window, cx) {
                                 view.dialog = None;
                                 window.focus(&view.focus);
                             }
@@ -2054,7 +2007,7 @@ impl View {
                     );
                 }
                 (
-                    *title,
+                    title.as_str(),
                     column()
                         .min_h_0()
                         .gap_3()
@@ -2108,7 +2061,7 @@ impl View {
                             .px_4()
                             .border_b_1()
                             .border_color(rgb(palette().border))
-                            .child(heading(title).text_base())
+                            .child(heading(title.to_owned()).text_base().min_w_0().truncate())
                             .child(icon_button(
                                 "close-dialog",
                                 icons::CLOSE,

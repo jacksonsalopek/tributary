@@ -340,6 +340,32 @@ def main():
         win = until("Missing Routing", lambda: editor["window"]("Routing"))
         capture("routing", win, 1180, 760)
         capture("patchbay", win, 480, 690)
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=test-io node.description="Console" '
+            'media.class=Audio/Sink audio.position=[ FL FR RL RR ] audio.channels=4 device.id=9003 '
+            'adapter.auto-port-config={ mode=dsp monitor=true position=preserve } object.linger=true }')
+        until("Missing four outputs", lambda: any(e["node"] == "test-io" and e["channels"] == 4
+            for e in status()["endpoints"]))
+        capture("interface", win, 1180, 760, (1143, 144, 1))
+        previous = call("export")
+        capture("interface-ports", win, 1180, 760, (554, 427, 1))
+        assert call("export") == previous, "Opening the port picker created an unintended route"
+        run("xdotool", "mousemove", "--window", win, 521*scale, 376*scale, "click", 1)
+        def rear_pair():
+            mix = next(d for d in json.loads(call("export"))["devices"] if d["id"] == device)
+            return any(m["node"] == "test-io" and m["wires"] == [{"from": 0, "to": 2},
+                       {"from": 1, "to": 3}] for m in mix["monitors"])
+        until("Selected output pair missing", rear_pair)
+        capture("interface-linked", win, 1180, 760)
+        mixer_win = editor["window"]()
+        capture("mixer-routing", mixer_win, 820, 690, (233, 23, 1))
+        previous = call("export")
+        run("xdotool", "mousemove", "--window", mixer_win, 320*scale, 157*scale, "click", 1)
+        time.sleep(.25)
+        capture("interface-input", win, 1180, 760)
+        assert (directory / "interface-input.png").read_bytes() != (directory / "interface-linked.png").read_bytes()
+        editor["key"]("Escape")
+        assert call("export") == previous, "Cancelling a channel assignment changed the mix"
     with audio["running"](["target/debug/tributary", "--gallery"]):
         win = until("Missing component gallery", lambda: editor["window"]("Gallery"))
         capture("gallery", win, 540, 480)

@@ -390,6 +390,25 @@ pub(crate) trait PlaybackControls: Menus {
             mixer.output_reason
         };
         let capturing = input && !mixer.capture_links.is_empty();
+        let interface = selected
+            .filter(|key| !state.hidden(key))
+            .filter(|_| {
+                state
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| !s.config.devices.is_empty())
+            })
+            .and_then(|key| {
+                state.status.endpoint(
+                    if input {
+                        tributary_sdk::EndpointKind::Input
+                    } else {
+                        tributary_sdk::EndpointKind::Output
+                    },
+                    key,
+                )
+            })
+            .filter(|ep| ep.channels > 2 || (input && ep.channels == 2));
         let name = choices
             .iter()
             .find(|(key, _)| Some(*key) == selected)
@@ -479,6 +498,25 @@ pub(crate) trait PlaybackControls: Menus {
                                 .tooltip(controls::hint(description))
                             }),
                     )
+                    .when_some(interface, |panel, ep| {
+                        let endpoint = ep.clone();
+                        let title = if input {
+                            "Route input channels…"
+                        } else {
+                            "Send a mix to outputs…"
+                        };
+                        panel.child(
+                            row().p_1().child(
+                                controls::button("route-ports", title, cx, move |v, window, cx| {
+                                    v.close_menu(window);
+                                    let ep = endpoint.clone();
+                                    cx.defer(move |cx| windows::route_ports(&ep, cx));
+                                })
+                                .flex_1()
+                                .text_center(),
+                            ),
+                        )
+                    })
                     .when(capturing, |panel| {
                         panel.child(capture::details(state, mixer))
                     })
