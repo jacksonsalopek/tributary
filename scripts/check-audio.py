@@ -785,21 +785,21 @@ def check_monitor_handoff(device, source, default, alternate, expect_signal):
     call("remove-route", device, monitor)
 
 
-def connect_output_probe(target, probe):
+def connect_output_probe(target, probe, channels=("FL", "FR")):
     def ready(objects):
         owners = {o["id"]: properties(o).get("node.name") for o in objects if o["type"].endswith(":Node")}
         ports = {(owners.get(p.get("node.id")), p.get("port.name"))
                  for o in objects if o["type"].endswith(":Port") and (p := properties(o))}
-        return all((target, "monitor_" + ch) in ports and (probe, "input_" + ch) in ports
-                   for ch in ("FL", "FR"))
+        return all((target, "monitor_" + ch) in ports and (probe, "input_" + side) in ports
+                   for ch, side in zip(channels, ("FL", "FR"), strict=True))
 
     # Negotiate both ends before linking. Each disposable recorder has a unique name.
     await_graph(f"Missing stereo monitor ports on {target} or inputs on {probe}", ready)
-    for channel in ("FL", "FR"):
-        subprocess.run(["pw-link", f"{target}:monitor_{channel}", f"{probe}:input_{channel}"], check=True)
+    for channel, side in zip(channels, ("FL", "FR"), strict=True):
+        subprocess.run(["pw-link", f"{target}:monitor_{channel}", f"{probe}:input_{side}"], check=True)
 
 
-def record_stereo(target, monitor=False, during=None, physical_ports=False):
+def record_stereo(target, monitor=False, during=None, physical_ports=False, channels=("FL", "FR")):
     # The measuring client has an explicitly negotiated stereo format. Give its
     # adapter DSP ports at creation, including when WirePlumber is enumerating
     # hundreds of unrelated ports from the 64-channel device.
@@ -817,7 +817,7 @@ def record_stereo(target, monitor=False, during=None, physical_ports=False):
         with running([*args, "-"], stdout=subprocess.PIPE) as recorder:
             if physical_ports:
                 try:
-                    connect_output_probe(target, probe)
+                    connect_output_probe(target, probe, channels)
                 except subprocess.CalledProcessError as error:
                     # A policy change can replace a port between pw-dump and
                     # pw-link. Reopen the disposable recorder before sampling.
@@ -855,8 +855,8 @@ def record_stereo(target, monitor=False, during=None, physical_ports=False):
                                  f"linked={bool(attached)})")
 
 
-def record_stereo_peak(target, monitor=False, physical_ports=False, during=None):
-    samples = record_stereo(target, monitor, during=during, physical_ports=physical_ports)
+def record_stereo_peak(target, monitor=False, physical_ports=False, during=None, channels=("FL", "FR")):
+    samples = record_stereo(target, monitor, during=during, physical_ports=physical_ports, channels=channels)
     # Skip stream startup and the gain ramp. Compare a quarter-second of settled audio.
     frames = list(struct.iter_unpack("<ff", samples[36000 * 8:48000 * 8]))
     return tuple(max(abs(frame[channel]) for frame in frames) for channel in (0, 1))

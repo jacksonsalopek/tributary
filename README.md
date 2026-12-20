@@ -81,6 +81,8 @@ tributaryctl export
 
 Use `tributaryctl input-volume KEY 50` for 50% native input volume and `tributaryctl input-mute KEY true` to mute that input. Use the node keys from `mixer.inputs` in `tributaryctl status`. The selected-input shortcut affects only the current physical input. Other microphones and sources feeding virtual mixes may still be audible.
 
+For a multichannel interface, `tributaryctl source MIX hardware INPUT mono 2` sends input 2 to both sides of the mix. `tributaryctl monitor MIX OUTPUT pair 3` sends the mix’s first two channels to outputs 3 and 4. Replace MIX with the virtual device ID and INPUT or OUTPUT with a PipeWire node name. Use `pair FIRST` for consecutive ports or `mono CHANNEL` for one port. A single output receives mix channel 1. These commands save the channel mapping with the route. Check the port order after changing hardware profiles.
+
 Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWire playback and capture node names are `tributary.<device-id>.sink` and `tributary.<device-id>.source`. Use `tributaryctl export` and `tributaryctl import` to edit or restore a configuration through the daemon.
 
 ## Mixing applications

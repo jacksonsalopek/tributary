@@ -165,3 +165,56 @@ call("next-output")
 wait(lambda m: m["selected_output"] == "spare", "Cycle output")
 assert status()["selected_input"] == "mic"
 print("Independent device priorities, fallback, manual override, identical names and cycling passed")
+
+
+def connect_interface():
+    run("pw-cli", "create-node", "adapter", """{ factory.name=support.null-audio-sink
+        node.name=studio-io node.description="Studio" media.class=Audio/Sink
+        audio.position=[ FL FR RL RR ] audio.channels=4 device.id=9060 object.linger=true
+        adapter.auto-port-config={ mode=dsp monitor=true position=preserve } }""")
+    wait(lambda m: any(o["key"] == "studio-io" for o in m["outputs"]), "Interface missing")
+    return audio["await_graph"]("Missing rear output pair", lambda objects: next((
+        o["id"] for o in objects if o["type"].endswith(":Node")
+        and audio["properties"](o).get("node.name") == "studio-io"
+        and any(audio["properties"](p).get("node.id") == o["id"] and
+                audio["properties"](p).get("port.name") == "monitor_RR" for p in objects)), None))
+
+
+def check_pairs():
+    interface = connect_interface()
+    with ExitStack() as stack:
+        for mix_name, port, signal in [("Main", 1, left), ("Cue", 3, right)]:
+            mix = call("create", mix_name)
+            stack.callback(call, "delete", mix)
+            target = f"tributary.{mix}.sink"
+            audio["await_graph"]("Missing mix", lambda objects: any(
+                audio["properties"](n).get("node.name") == target for n in objects))
+            call("monitor", mix, "studio-io", "pair", str(port))
+            pcm = stack.enter_context(tempfile.TemporaryFile())
+            pcm.write(signal*40)
+            pcm.seek(0)
+            stack.enter_context(audio["running"](["pw-cat", "--playback", "--target", target,
+                *audio["PCM"], "--channel-map", "FL,FR", "-"], stdin=pcm))
+
+        before = call("export")
+        for invalid in ("0", "4", "5"):
+            assert subprocess.run([audio["CLI"], "monitor", mix, "studio-io", "pair", invalid],
+                                  capture_output=True, timeout=3).returncode != 0
+        assert call("export") == before
+        for phase in ("initial", "reconnect"):
+            if phase == "reconnect":
+                run("pw-cli", "destroy", interface)
+                wait(lambda m: all(o["key"] != "studio-io" for o in m["outputs"]), "Unplug")
+                connect_interface()
+            for pair, expected in [(("FL", "FR"), (.25, 0)), (("RL", "RR"), (0, .25))]:
+                observed = audio["record_stereo_peak"]("studio-io", physical_ports=True, channels=pair)
+                assert all(abs(a-b) < .003 for a, b in zip(observed, expected)), (phase, pair, observed)
+                print(f"{phase} {pair} peaks {observed}", flush=True)
+        assert call("export") == before
+        source = call("source", mix, "hardware", "mic", "mono", "2")
+        cfg = json.loads(call("export"))
+        wires = next(s["wires"] for d in cfg["devices"] for s in d["sources"] if s["id"] == source)
+        assert wires == [{"from": 1, "to": 0}, {"from": 1, "to": 1}]
+
+
+check_pairs()

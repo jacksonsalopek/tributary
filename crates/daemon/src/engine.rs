@@ -364,6 +364,37 @@ impl Graph {
                     .take(64)
                     .map(|port| prop(&self.ports[port], "audio.channel").to_owned())
                     .collect();
+                let mut channel_names = Vec::new();
+                if kind != EndpointKind::Application {
+                    channel_names = ports
+                        .iter()
+                        .take(64)
+                        .map(|port| {
+                            let p = &self.ports[port];
+                            let alias = prop(p, "port.alias")
+                                .rsplit(':')
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            let port_name = prop(p, "port.name");
+                            let label = if alias.is_empty() { port_name } else { alias };
+                            let position = prop(p, "audio.channel");
+                            // Generic driver labels add no information to the index and position.
+                            if label == position
+                                || ["capture_", "playback_", "monitor_"]
+                                    .iter()
+                                    .any(|prefix| label.strip_prefix(prefix) == Some(position))
+                            {
+                                String::new()
+                            } else {
+                                label.to_owned()
+                            }
+                        })
+                        .collect();
+                    if channel_names.iter().all(String::is_empty) {
+                        channel_names.clear();
+                    }
+                }
                 let hint = |key| {
                     let value = self.app_property(props, key);
                     (kind == EndpointKind::Application && !value.is_empty())
@@ -377,6 +408,7 @@ impl Graph {
                     kind,
                     channels,
                     channel_positions,
+                    channel_names,
                     property,
                     value,
                 })

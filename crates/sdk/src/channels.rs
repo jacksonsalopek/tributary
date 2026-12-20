@@ -1,6 +1,7 @@
 //! Channel labels shared by audio editors and device inspectors.
 
-use crate::Endpoint;
+use crate::{Endpoint, EndpointKind, model::Wire};
+use anyhow::{Result, ensure};
 
 /// Keep legacy stereo names and newly created devices consistent on display.
 pub fn display_channel_name(name: &str) -> &str {
@@ -31,6 +32,12 @@ pub fn endpoint_labels(endpoint: Option<&Endpoint>, wired: usize) -> Vec<String>
     let width = if count == 0 { 2 } else { count };
     (0..width.max(wired).min(64))
         .map(|index| {
+            if let Some(name) = endpoint
+                .and_then(|ep| ep.channel_names.get(index))
+                .filter(|name| !name.is_empty())
+            {
+                return name.clone();
+            }
             let position = endpoint
                 .and_then(|item| item.channel_positions.get(index))
                 .map(String::as_str);
@@ -38,11 +45,70 @@ pub fn endpoint_labels(endpoint: Option<&Endpoint>, wired: usize) -> Vec<String>
                 Some("FL") => "L".into(),
                 Some("FR") => "R".into(),
                 Some("MONO") => "Mono".into(),
+                Some(p)
+                    if !p.is_empty()
+                        && !p.starts_with("AUX")
+                        && !matches!(p, "UNK" | "UNKNOWN" | "NA") =>
+                {
+                    p.to_owned()
+                }
                 None | Some("") if count == 1 && index == 0 => "Mono".into(),
                 _ => format!("Channel {}", index + 1),
             }
         })
         .collect()
+}
+
+/// One physical port or the first of two consecutive ports. Indices are zero based.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortSelection {
+    Mono(usize),
+    Pair(usize),
+}
+
+impl PortSelection {
+    /// Route live hardware to or from the first channels of a virtual mix.
+    /// A mono input feeds both sides. A single output receives mix channel 1.
+    pub fn wires(self, endpoint: &Endpoint, mix_channels: usize) -> Result<Vec<Wire>> {
+        let first = match self {
+            Self::Mono(i) | Self::Pair(i) => i,
+        };
+        let stereo = matches!(self, Self::Pair(_));
+        ensure!(
+            matches!(endpoint.kind, EndpointKind::Input | EndpointKind::Output),
+            "Select an input or output device"
+        );
+        ensure!(
+            first < endpoint.channels.min(64) && (!stereo || first + 1 < endpoint.channels.min(64)),
+            "The selected ports are unavailable"
+        );
+        ensure!(
+            (1..=64).contains(&mix_channels) && (!stereo || mix_channels >= 2),
+            "Choose a mix with enough channels"
+        );
+        let input = endpoint.kind == EndpointKind::Input;
+        let width = if stereo || (input && mix_channels > 1) {
+            2
+        } else {
+            1
+        };
+        Ok((0..width)
+            .map(|mix| {
+                let port = first as u8 + if stereo { mix } else { 0 };
+                if input {
+                    Wire {
+                        from: port,
+                        to: mix,
+                    }
+                } else {
+                    Wire {
+                        from: mix,
+                        to: port,
+                    }
+                }
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -59,6 +125,7 @@ mod channel_tests {
             kind: EndpointKind::Output,
             channels: 2,
             channel_positions: vec![],
+            channel_names: vec![],
             application_id: None,
             icon_name: None,
             property: None,
@@ -74,6 +141,7 @@ mod channel_tests {
             property: Some(property),
             value: Some("Player".into()),
             channel_positions: vec![],
+            channel_names: vec![],
         };
         let status = Status {
             endpoints: vec![
@@ -117,6 +185,40 @@ mod channel_tests {
                 .application_endpoint(AppProperty::Flatpak, "Player")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn port_selections_are_directional_and_require_a_complete_pair() {
+        use PortSelection::*;
+        let mut endpoint: Endpoint = serde_json::from_value(serde_json::json!({
+            "node":"io", "name":"Interface", "kind":"input", "channels":64,
+            "channel_names":["Vocal","Room"]
+        }))
+        .unwrap();
+        assert_eq!(&endpoint_labels(Some(&endpoint), 0)[..2], ["Vocal", "Room"]);
+        assert_eq!(
+            Mono(4).wires(&endpoint, 2).unwrap(),
+            [Wire { from: 4, to: 0 }, Wire { from: 4, to: 1 }]
+        );
+        assert_eq!(
+            Pair(62).wires(&endpoint, 2).unwrap(),
+            [Wire { from: 62, to: 0 }, Wire { from: 63, to: 1 }]
+        );
+        assert!(Pair(63).wires(&endpoint, 2).is_err());
+        assert!(Pair(0).wires(&endpoint, 1).is_err());
+        assert!(Mono(usize::MAX).wires(&endpoint, 2).is_err());
+        endpoint.kind = EndpointKind::Output;
+        assert_eq!(
+            Pair(2).wires(&endpoint, 4).unwrap(),
+            [Wire { from: 0, to: 2 }, Wire { from: 1, to: 3 }]
+        );
+        assert_eq!(
+            Mono(3).wires(&endpoint, 4).unwrap(),
+            [Wire { from: 0, to: 3 }]
+        );
+        let round_trip: Endpoint =
+            serde_json::from_value(serde_json::to_value(&endpoint).unwrap()).unwrap();
+        assert_eq!(round_trip, endpoint);
     }
 
     #[test]

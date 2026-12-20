@@ -26,10 +26,10 @@ const HELP: &str = "tributaryctl <command>
   rename DEVICE NAME | enable DEVICE | disable DEVICE | toggle DEVICE | delete DEVICE
   channels DEVICE LABEL LABEL [LABEL LABEL…]
   source DEVICE pass
-  source DEVICE hardware NODE
+  source DEVICE hardware NODE [mono CHANNEL | pair FIRST]
   source DEVICE device DEVICE
   source DEVICE app name|binary|flatpak VALUE
-  monitor DEVICE NODE
+  monitor DEVICE NODE [mono CHANNEL | pair FIRST]
   remove-route DEVICE ROUTE
   control DEVICE ROUTE enable|disable|mute|unmute|toggle-mute|gain|capture-mute VALUE
   wire DEVICE ROUTE add|remove FROM TO
@@ -39,6 +39,33 @@ Device and route IDs are in export. A route is a source or monitor.
 The hardware source selects an input device. A monitor selects an output device.
 Cable and spectrum channel numbers start at 1. Spectrum keys are device IDs or DEVICE/ROUTE.
 Import reads a versioned JSON configuration from standard input.";
+
+fn selected_ports(
+    args: &[&str],
+    endpoint: Option<&tributary_sdk::Endpoint>,
+    mix_channels: usize,
+) -> Result<Option<Vec<Wire>>> {
+    use tributary_sdk::channels::PortSelection;
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let [kind, number] = args else {
+        bail!("Expected mono CHANNEL or pair FIRST");
+    };
+    let index = number
+        .parse::<usize>()?
+        .checked_sub(1)
+        .context("Port numbers start at 1")?;
+    let selection = match *kind {
+        "mono" => PortSelection::Mono(index),
+        "pair" => PortSelection::Pair(index),
+        _ => bail!("Choose mono or pair"),
+    };
+    Ok(Some(selection.wires(
+        endpoint.context("Connect the device to select its ports")?,
+        mix_channels,
+    )?))
+}
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -317,11 +344,14 @@ fn main() -> Result<()> {
         ["rename", id, name] => device(config, id)?.name = (*name).into(),
         [mode @ ("enable" | "disable"), id] => device(config, id)?.enabled = *mode == "enable",
         ["source", id, rest @ ..] => {
+            let mut wires = None;
             let (name, kind, count) = match rest {
                 ["pass"] => ("Pass-Thru".to_owned(), SourceKind::PassThru, 64),
-                ["hardware", node] => {
+                ["hardware", node, selection @ ..] => {
                     let status = client.status()?;
                     let endpoint = status.endpoint(EndpointKind::Input, node);
+                    wires =
+                        selected_ports(selection, endpoint, device(config, id)?.channels.len())?;
                     let (name, count) = endpoint
                         .map_or_else(|| ((*node).to_owned(), 0), |e| (e.name.clone(), e.channels));
                     (
@@ -366,23 +396,29 @@ fn main() -> Result<()> {
                 _ => bail!("{HELP}"),
             };
             let device = device(config, id)?;
-            let route = Source::new(name, kind, count, device.channels.len());
+            let mut route = Source::new(name, kind, count, device.channels.len());
+            if let Some(wires) = wires {
+                route.wires = wires;
+            }
             let route_id = route.id.clone();
             device.sources.push(route);
             client.replace(snapshot.revision, config)?;
             println!("{route_id}");
             return Ok(());
         }
-        ["monitor", id, node] => {
+        ["monitor", id, node, selection @ ..] => {
             let device = device(config, id)?;
             let status = client.status()?;
             let endpoint = status.endpoint(EndpointKind::Output, node);
-            let monitor = Monitor::new(
+            let mut monitor = Monitor::new(
                 endpoint.map_or(*node, |output| output.name.as_str()),
                 *node,
                 device.channels.len(),
                 endpoint.map_or(0, |output| output.channels),
             );
+            if let Some(wires) = selected_ports(selection, endpoint, device.channels.len())? {
+                monitor.wires = wires;
+            }
             let route_id = monitor.id.clone();
             device.monitors.push(monitor);
             client.replace(snapshot.revision, config)?;
