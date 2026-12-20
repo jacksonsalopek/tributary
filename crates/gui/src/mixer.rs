@@ -1,6 +1,8 @@
 use crate::theme::metrics::CONTROL;
 use crate::ui::{Edge, bar};
-mod balance;
+use crate::volume::Volume;
+pub(crate) mod balance;
+use balance::BalanceControl;
 pub(super) use balance::BalanceDrag;
 mod console;
 mod split;
@@ -205,7 +207,6 @@ impl View {
                     mixer,
                     &self.state.status.endpoints,
                     compact,
-                    hints,
                     cx,
                 ));
             }
@@ -222,7 +223,6 @@ impl View {
                     mixer,
                     &self.state.status.endpoints,
                     compact,
-                    hints,
                     cx,
                 ));
             }
@@ -240,7 +240,7 @@ impl View {
                             Playback::Output(output.key.clone()),
                             &output.name,
                             muted,
-                            hints,
+                            MuteIcon::Speaker,
                             cx,
                         ));
                     }
@@ -351,17 +351,23 @@ impl View {
     }
 }
 
+pub(crate) enum MuteIcon {
+    Speaker,
+    Channel,
+}
+
 pub(crate) trait PlaybackControls: Menus {
     fn mixer_command(&mut self, command: Command) -> bool;
+    fn control_hints(&self) -> bool;
     fn mute_button(
         &self,
         target: Playback,
         name: &str,
         muted: bool,
-        hints: bool,
+        presentation: MuteIcon,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let master = matches!(target, Playback::Output(_));
+        let speaker = matches!(presentation, MuteIcon::Speaker);
         controls::action("mute", cx, move |v, _, _| {
             v.mixer_command(Command::Mute(target.clone(), !muted));
         })
@@ -373,14 +379,14 @@ pub(crate) trait PlaybackControls: Menus {
         .rounded_md()
         .hover(|s| s.bg(rgb(palette().hover)))
         .when(muted, |b| b.bg(rgb(palette().danger_surface)))
-        .when(hints, |b| {
+        .when(self.control_hints(), |b| {
             let action = if muted { "Unmute" } else { "Mute" };
             b.tooltip(controls::tooltip(
                 format!("{action} {name}"),
-                (!master).then_some("Right-click or press Shift+F10 for settings"),
+                (!speaker).then_some("Right-click or press Shift+F10 for settings"),
             ))
         })
-        .when(master, |b| {
+        .when(speaker, |b| {
             b.child(
                 glyph(if muted { icons::MUTED } else { icons::SPEAKER })
                     .when(muted, |g| g.text_color(rgb(palette().meter_clip))),
@@ -394,9 +400,9 @@ pub(crate) trait PlaybackControls: Menus {
         mixer: &tributary_sdk::mixer::MixerState,
         endpoints: &[tributary_sdk::Endpoint],
         compact: bool,
-        hints: bool,
         cx: &Context<Self>,
     ) -> Div {
+        let hints = self.control_hints();
         let (id, kind, title, icon, selected, choices) = if input {
             (
                 "input-device",
@@ -472,6 +478,9 @@ pub(crate) trait PlaybackControls: Menus {
 }
 
 impl PlaybackControls for View {
+    fn control_hints(&self) -> bool {
+        self.show_workspace_hints()
+    }
     fn mixer_command(&mut self, command: Command) -> bool {
         if let Err(error) = self.model.command(command) {
             self.notice(error, None);

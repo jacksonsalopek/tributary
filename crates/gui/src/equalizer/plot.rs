@@ -682,44 +682,6 @@ pub(super) fn shape_icon(shape: tributary_sdk::mixer::FilterShape) -> impl gpui:
     .flex_shrink_0()
 }
 
-pub(super) fn dial(
-    bounds: Bounds<Pixels>,
-    fraction: f32,
-    tint: u32,
-    bipolar: bool,
-    window: &mut Window,
-) {
-    let center = bounds.center();
-    let scale = f32::from(bounds.size.width) / 42.;
-    let radial = |fraction: f32, radius: f32| {
-        let radius = radius * scale;
-        let angle = std::f32::consts::PI * (0.75 + fraction * 1.5);
-        center + point(px(radius * angle.cos()), px(radius * angle.sin()))
-    };
-    dot(window, center, 34. * scale, 0x414854);
-    dot(window, center, 31. * scale, 0x242931);
-    let origin = if bipolar { 0.5 } else { 0. };
-    for (start, end, color) in [(0., 1., 0x565c66), (origin, fraction, tint)] {
-        if start == end {
-            continue;
-        }
-        let mut arc = PathBuilder::stroke(px(2.));
-        arc.move_to(radial(start, 19.));
-        for i in 1..=36 {
-            arc.line_to(radial(start + (end - start) * i as f32 / 36., 19.));
-        }
-        if let Ok(path) = arc.build() {
-            window.paint_path(path, rgb(color));
-        }
-    }
-    let mut pointer = PathBuilder::stroke(px(2.));
-    pointer.move_to(radial(fraction, 6.));
-    pointer.line_to(radial(fraction, 14.));
-    if let Ok(path) = pointer.build() {
-        window.paint_path(path, rgb(tint));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

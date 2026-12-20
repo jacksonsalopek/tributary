@@ -51,52 +51,39 @@ impl View {
             42.
         };
         let resettable = matches!(param, Parameter::Gain | Parameter::Q);
-        let dial = div()
-            .id(("dial", param as usize))
-            .size(px(diameter))
-            .flex_shrink_0()
-            .cursor(gpui::CursorStyle::ResizeUpDown)
-            .when(self.show_workspace_hints(), |d| {
-                d.tooltip(controls::tooltip(
-                    format!("Drag to adjust {}", param.label()),
-                    resettable.then_some("Double-click to reset."),
-                ))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                    if resettable && e.click_count == 2 {
-                        if v.eq.drag.as_ref().is_some_and(|d| d.finishing) {
-                            v.preview_eq();
-                        }
-                        if let Some(before) = v.current_eq(&dial_key) {
-                            let mut next = before.clone();
-                            v.eq.selection(&dial_key).reset(param, &mut next);
-                            if before != next {
-                                v.write_eq(&dial_key, &before, next);
-                            }
-                        }
-                    } else {
-                        v.start_eq_drag(&dial_key, index, Gesture::Dial(param), e.position, cx);
+        let dial = crate::dial::Dial::Band {
+            fraction,
+            tint,
+            bipolar: matches!(param, Parameter::Gain),
+        }
+        .element(
+            ("dial", param as usize),
+            diameter,
+            resettable,
+            cx,
+            move |v, position, reset, cx| {
+                if reset {
+                    if v.eq.drag.as_ref().is_some_and(|d| d.finishing) {
+                        v.preview_eq();
                     }
-                    cx.notify();
-                }),
-            )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        plot::dial(
-                            bounds,
-                            fraction,
-                            tint,
-                            matches!(param, Parameter::Gain),
-                            window,
-                        )
-                    },
-                )
-                .size_full(),
-            );
+                    if let Some(before) = v.current_eq(&dial_key) {
+                        let mut next = before.clone();
+                        v.eq.selection(&dial_key).reset(param, &mut next);
+                        if before != next {
+                            v.write_eq(&dial_key, &before, next);
+                        }
+                    }
+                } else {
+                    v.start_eq_drag(&dial_key, index, Gesture::Dial(param), position, cx);
+                }
+            },
+        )
+        .when(self.show_workspace_hints(), |d| {
+            d.tooltip(controls::tooltip(
+                format!("Drag to adjust {}", param.label()),
+                resettable.then_some("Double-click to reset."),
+            ))
+        });
         let entry = controls::action(param.label(), cx, move |v, window, cx| {
             let key = key.clone();
             let expected = expected.clone();

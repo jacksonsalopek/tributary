@@ -1,4 +1,5 @@
 //! Shared, mutually exclusive popovers for the mixer and expanded EQ.
+use super::balance::BalanceControl;
 use crate::theme::metrics::CONTROL;
 use crate::ui;
 use crate::{View, column, controls, glyph, heading, icons, palette, service::Playback, subdued};

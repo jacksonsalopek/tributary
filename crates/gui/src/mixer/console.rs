@@ -203,7 +203,7 @@ impl View {
                     ))
                 });
         };
-        self.mute_button(target.clone(), name, muted, self.show_workspace_hints(), cx)
+        self.mute_button(target.clone(), name, muted, MuteIcon::Channel, cx)
             .relative()
             .w(px(36.))
             .child(icon)
@@ -237,8 +237,8 @@ impl View {
         let count = app.streams.len();
         let target = Playback::Application(app.key.clone());
         let icon = self.channel_icon(&app.name, icon.mixer_icon(true), &target, app.muted(), cx);
-        let strip =
-            strip(self.app_slider(app, cx), icon).when(expanded, |s| s.bg(rgb(palette().card)));
+        let strip = strip(self.app_slider(app, Axis::Vertical, cx), icon)
+            .when(expanded, |s| s.bg(rgb(palette().card)));
         self.channel_menu(&app.name, target, strip, cx, || {
             let key = app.key.clone();
             let mut balances = app.streams.iter().filter_map(|s| s.balance);

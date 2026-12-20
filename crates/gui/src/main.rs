@@ -2,6 +2,7 @@ mod app_icons;
 mod app_picker;
 mod appearance_settings;
 mod controls;
+mod dial;
 mod equalizer;
 mod input;
 mod layout;
@@ -19,6 +20,7 @@ mod windows;
 mod wiring;
 use theme::palette;
 use ui::{column, heading, row, section, subdued};
+use volume::Volume;
 use windows::Workspace;
 
 use controls::{button, glyph, hint, icon_button, icons, primary, switch};
@@ -26,6 +28,7 @@ use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px, rgb};
 use input::TextInput;
 use layout::Patchbay;
 use meter_layer::{MeterLayer, MeterTracks, WindowRoot};
+use mixer::balance::BalanceControl;
 use mixer::menu::Menus;
 use std::{
     rc::Rc,

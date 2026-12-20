@@ -111,19 +111,19 @@ fn keyboard_gain(key: &str, shift: bool, gain: f32) -> Option<f32> {
 }
 
 #[derive(Clone, PartialEq)]
-enum Target {
+pub(crate) enum Target {
     Route { device: String, route: String },
     Live(Playback),
 }
 
 impl Target {
-    fn gain(&self, view: &View) -> Option<f32> {
+    pub(crate) fn gain(&self, state: &crate::service::State) -> Option<f32> {
         match self {
             Self::Route { device, route } => {
-                route_gain(&view.state.snapshot.as_ref()?.config, device, route)
+                route_gain(&state.snapshot.as_ref()?.config, device, route)
             }
             Self::Live(control) => {
-                let mixer = view.state.status.mixer.as_ref()?;
+                let mixer = state.status.mixer.as_ref()?;
                 let observed = match control {
                     Playback::Application(key) => {
                         mixer.applications.iter().find(|app| app.key == *key)?.gain
@@ -144,7 +144,7 @@ impl Target {
                             .gain?
                     }
                 };
-                Some(view.model.pending_gain(control).unwrap_or(observed))
+                Some(observed)
             }
         }
     }
@@ -195,14 +195,28 @@ fn route_gain(config: &Config, device: &str, route: &str) -> Option<f32> {
         })
 }
 
-impl View {
+impl Volume for View {
+    fn volume_drag(&self) -> Option<&Drag> {
+        self.volume_drag.as_ref()
+    }
+    fn volume_drag_mut(&mut self) -> &mut Option<Drag> {
+        &mut self.volume_drag
+    }
+    fn current_gain(&self, target: &Target) -> Option<f32> {
+        let gain = target.gain(&self.state)?;
+        match target {
+            Target::Live(key) => Some(self.model.pending_gain(key).unwrap_or(gain)),
+            Target::Route { .. } => Some(gain),
+        }
+    }
+
     fn set_gain(&mut self, target: &Target, expected: f32, gain: f32) -> bool {
         if gain == expected {
             return true;
         }
         match target {
             Target::Live(control) => {
-                target.gain(self).is_some()
+                self.current_gain(target).is_some()
                     && self.mixer_command(Command::Gain(control.clone(), gain))
             }
             Target::Route { device, route } => self.try_commit(
@@ -221,32 +235,62 @@ impl View {
             ),
         }
     }
+}
 
+impl View {
+    pub(super) fn volume_slider(&self, device: &Device, route: &Route, cx: &Context<Self>) -> Div {
+        self.gain_slider(
+            Slider {
+                target: Target::Route {
+                    device: device.id.clone(),
+                    route: route.id.clone(),
+                },
+                name: &route.name,
+                saved: route.controls.gain,
+                enabled: route.enabled(device),
+                muted: route.controls.mute,
+            },
+            gpui::Axis::Horizontal,
+            cx,
+        )
+    }
+}
+
+pub(crate) struct Slider<'a> {
+    target: Target,
+    name: &'a str,
+    saved: f32,
+    enabled: bool,
+    muted: bool,
+}
+
+// Hosts bind the gesture to their own model. The track, drag preview,
+// keyboard steps and cancellation are identical for both orientations.
+pub(crate) trait Volume: PlaybackControls {
+    fn volume_drag(&self) -> Option<&Drag>;
+    fn volume_drag_mut(&mut self) -> &mut Option<Drag>;
+    fn current_gain(&self, target: &Target) -> Option<f32>;
+    fn set_gain(&mut self, target: &Target, expected: f32, gain: f32) -> bool;
     fn preview_volume(&mut self) {
-        let Some(mut drag) = self.volume_drag.take() else {
+        let Some(mut drag) = self.volume_drag_mut().take() else {
             return;
         };
         if self.set_gain(&drag.target, drag.applied, drag.value) {
             drag.applied = drag.value;
-            self.volume_drag = Some(drag);
+            *self.volume_drag_mut() = Some(drag);
         }
     }
 
-    pub(super) fn cancel_volume(&mut self) -> bool {
-        let Some(drag) = self.volume_drag.take() else {
+    fn cancel_volume(&mut self) -> bool {
+        let Some(drag) = self.volume_drag_mut().take() else {
             return false;
         };
         self.set_gain(&drag.target, drag.applied, drag.original);
         true
     }
 
-    pub(super) fn move_volume(
-        &mut self,
-        event: &MouseMoveEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(drag) = &mut self.volume_drag {
+    fn move_volume(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.volume_drag_mut() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let previous = drag.value;
                 drag.move_to(drag.track.coordinate(event.position));
@@ -260,13 +304,8 @@ impl View {
         }
     }
 
-    pub(super) fn release_volume(
-        &mut self,
-        event: &MouseUpEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(mut drag) = self.volume_drag.take() {
+    fn release_volume(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut drag) = self.volume_drag_mut().take() {
             drag.move_to(drag.track.coordinate(event.position));
             self.set_gain(&drag.target, drag.applied, drag.value);
             cx.notify();
@@ -274,87 +313,76 @@ impl View {
         }
     }
 
-    pub(super) fn volume_slider(&self, device: &Device, route: &Route, cx: &Context<Self>) -> Div {
-        self.gain_slider(
-            Target::Route {
-                device: device.id.clone(),
-                route: route.id.clone(),
-            },
-            &route.name,
-            route.controls.gain,
-            route.enabled(device),
-            route.controls.mute,
-            cx,
-        )
-    }
-
-    pub(super) fn app_slider(
+    fn app_slider(
         &self,
         app: &tributary_sdk::mixer::PlaybackApp,
+        axis: gpui::Axis,
         cx: &Context<Self>,
     ) -> Div {
         self.gain_slider(
-            Target::Live(Playback::Application(app.key.clone())),
-            &app.name,
-            app.gain,
-            true,
-            app.muted() == Some(true),
+            Slider {
+                target: Target::Live(Playback::Application(app.key.clone())),
+                name: &app.name,
+                saved: app.gain,
+                enabled: true,
+                muted: app.muted() == Some(true),
+            },
+            axis,
             cx,
         )
     }
 
-    pub(super) fn stream_slider(
+    fn stream_slider(
         &self,
         stream: &tributary_sdk::mixer::PlaybackStream,
         cx: &Context<Self>,
     ) -> Div {
         self.gain_slider(
-            Target::Live(Playback::Stream(stream.key.clone())),
-            &stream.name,
-            stream.gain,
-            true,
-            stream.muted == Some(true),
+            Slider {
+                target: Target::Live(Playback::Stream(stream.key.clone())),
+                name: &stream.name,
+                saved: stream.gain,
+                enabled: true,
+                muted: stream.muted == Some(true),
+            },
+            gpui::Axis::Vertical,
             cx,
         )
     }
 
-    pub(super) fn output_slider(
+    fn output_slider(
         &self,
         output: &tributary_sdk::mixer::PlaybackOutput,
         gain: f32,
         cx: &Context<Self>,
     ) -> Div {
         self.gain_slider(
-            Target::Live(Playback::Output(output.key.clone())),
-            &output.name,
-            gain,
-            true,
-            output.muted == Some(true),
+            Slider {
+                target: Target::Live(Playback::Output(output.key.clone())),
+                name: &output.name,
+                saved: gain,
+                enabled: true,
+                muted: output.muted == Some(true),
+            },
+            gpui::Axis::Horizontal,
             cx,
         )
     }
 
-    fn gain_slider(
-        &self,
-        target: Target,
-        name: &str,
-        saved: f32,
-        enabled: bool,
-        muted: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let vertical = matches!(
+    fn gain_slider(&self, slider: Slider<'_>, axis: gpui::Axis, cx: &Context<Self>) -> Div {
+        let Slider {
             target,
-            Target::Live(Playback::Application(_) | Playback::Stream(_))
-        );
+            name,
+            saved,
+            enabled,
+            muted,
+        } = slider;
+        let vertical = axis == gpui::Axis::Vertical;
         let colors = palette().gain_colors(enabled, muted);
-        let active = self
-            .volume_drag
-            .as_ref()
-            .filter(|drag| drag.target == target);
+        let active = self.volume_drag().filter(|drag| drag.target == target);
         let value = active.map_or(saved, |d| d.value);
         let dragging = active.is_some();
-        let can_hover = self.volume_drag.is_none();
+        let can_hover = self.volume_drag().is_none();
         let measured = Rc::new(Cell::new(None));
         let bounds_for_paint = measured.clone();
         let rail = canvas(
@@ -420,7 +448,7 @@ impl View {
                     .border_color(gpui::transparent_black())
                     .focus(move |s| s.border_color(rgb(colors.focus)))
                     .when(!vertical, |d| d.hover(move |s| s.bg(rgb(colors.hover))))
-                    .when(self.show_workspace_hints(), |d| {
+                    .when(self.control_hints(), |d| {
                         d.tooltip(tooltip(
                             format!("{name} volume"),
                             Some(if vertical {
@@ -434,14 +462,14 @@ impl View {
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
                             let Some(track) = measured.get() else { return };
-                            let Some(saved) = target.gain(view) else {
+                            let Some(saved) = view.current_gain(&target) else {
                                 return;
                             };
                             let pressed = track.coordinate(event.position);
                             let Press::Drag { thumb_offset } =
                                 track.press(pressed, saved, event.click_count)
                             else {
-                                view.volume_drag = None;
+                                *view.volume_drag_mut() = None;
                                 view.set_gain(&target, saved, 1.);
                                 cx.notify();
                                 cx.stop_propagation();
@@ -453,7 +481,7 @@ impl View {
                                     if view
                                         .update(cx, |view, cx| {
                                             view.preview_volume();
-                                            if view.volume_drag.is_none() {
+                                            if view.volume_drag().is_none() {
                                                 cx.notify();
                                             }
                                         })
@@ -474,13 +502,13 @@ impl View {
                                 _preview: preview,
                             };
                             drag.move_to(pressed);
-                            view.volume_drag = Some(drag);
+                            *view.volume_drag_mut() = Some(drag);
                             cx.notify();
                         }),
                     )
                     .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
-                        if view.volume_drag.is_none()
-                            && let Some(current) = key_target.gain(view)
+                        if view.volume_drag().is_none()
+                            && let Some(current) = view.current_gain(&key_target)
                             && let Some(next) = keyboard_gain(
                                 &event.keystroke.key,
                                 event.keystroke.modifiers.shift,

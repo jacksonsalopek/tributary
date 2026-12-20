@@ -13,6 +13,7 @@ mod selection;
 mod spectrum;
 mod viewport;
 use super::{View, button, column, controls, heading, icons, palette, row, subdued};
+use crate::dial::DragPointer;
 use crate::mixer::menu::{self, Menu};
 use gpui::{
     Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
@@ -205,31 +206,6 @@ struct Drag {
 enum Gesture {
     Graph(Plot),
     Dial(Parameter),
-}
-
-// Track travel in tenths of a pixel. A modifier change affects only the
-// next delta, including when Ctrl is released before the mouse button.
-struct DragPointer {
-    previous: Point<Pixels>,
-    travel: Point<Pixels>,
-}
-
-impl DragPointer {
-    fn new(pressed: Point<Pixels>) -> Self {
-        Self {
-            previous: pressed,
-            travel: Point::default(),
-        }
-    }
-
-    fn advance(&mut self, position: Point<Pixels>, fine: bool) -> Point<Pixels> {
-        let delta = position - self.previous;
-        self.previous = position;
-        let scale = if fine { 1. } else { 10. };
-        self.travel.x += delta.x * scale;
-        self.travel.y += delta.y * scale;
-        gpui::point(self.travel.x / 10., self.travel.y / 10.)
-    }
 }
 
 impl Drag {
