@@ -17,7 +17,9 @@ pub fn desktop_percent(gain: f32) -> f32 {
 /// Convert a desktop percentage back to linear amplitude. The caller owns
 /// validation and limits. Saved route levels are already linear.
 pub fn desktop_gain(percent: f32) -> f32 {
-    (percent / 100.).powi(3)
+    // Keep the same rounding for constant and runtime inputs, even at 99%.
+    let ratio = percent / 100.;
+    ratio * ratio * ratio
 }
 
 /// Measurements of one complete post-EQ, post-limiter block before native device gain.
