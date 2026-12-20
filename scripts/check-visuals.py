@@ -237,6 +237,29 @@ def main():
             until("Cancelling a drag failed", lambda: all(abs(a["gain"]-1.) < .001 for a in status()["mixer"]["applications"]))
             capture("quick-busy", quick, 460, 438)
         until("Transient players remained", lambda: len(status()["mixer"]["applications"]) == 1)
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=test-mic node.description="Desk mic" '
+            'media.class=Audio/Source audio.position=[ FL FR ] device.id=9002 object.linger=true }')
+
+        def mic():
+            m = status()["mixer"]
+            return next((i for i in m.get("inputs", []) if i["key"] == m["selected_input"]), {})
+
+        until("Missing microphone", lambda: mic().get("muted") is False)
+        capture("quick-input", quick, 460, 324)
+        capture("quick-input-controls", quick, 460, 324, (107, 116, 1))
+        click_quick(181, 182)
+        time.sleep(.3)
+        until("Input gain did not reach 50%", lambda: abs(mic()["gain"] - .125) < .004)
+        editor["key"]("Right")
+        until("Input keyboard adjustment failed", lambda: abs(mic()["gain"] - .51**3) < .004)
+        click_quick(346, 182)
+        until("Input picker mute failed", lambda: mic().get("muted"))
+        assert matches_volume(100) and not status()["mixer"]["outputs"][0]["muted"]
+        editor["key"]("Escape")
+        capture("quick-input-muted", quick, 460, 324)
+        click_quick(420, 116)
+        until("Inline microphone unmute failed", lambda: mic().get("muted") is False)
         editor["key"]("Escape")
         until("Quick Mixer stayed open", lambda: not editor["window"]("Quick Mixer"))
         run("target/debug/tributaryctl", "quick-mixer")
@@ -245,6 +268,8 @@ def main():
         time.sleep(.3)
         run("xdotool", "windowfocus", win)
         until("Quick Mixer did not dismiss on focus loss", lambda: not editor["window"]("Quick Mixer"))
+        capture("mixer-input", win, 820, 690, (233, 23, 1))
+        editor["key"]("Escape")
         device = call("create", "Broadcast Mix")
         monitor = call("monitor", device, output)
         until("Monitor did not connect", lambda: f"{device}/{monitor}" in status()["live_routes"])

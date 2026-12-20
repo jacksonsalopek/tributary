@@ -5,6 +5,7 @@ pub(crate) enum Playback {
     Application(String),
     Stream(String),
     Output(String),
+    Input(String),
 }
 
 impl Playback {
@@ -13,6 +14,7 @@ impl Playback {
             return false;
         };
         match self {
+            Self::Input(_) => false,
             Self::Output(key) => {
                 m.selected_output.as_ref() == Some(key)
                     && m.outputs
@@ -70,6 +72,9 @@ impl Command {
         match self {
             Self::Gain(Application(key), v) => proxy.set_app_volume(key, (*v).into()).await?,
             Self::Gain(Stream(key), v) => proxy.set_stream_volume(key, (*v).into()).await?,
+            Self::Gain(Input(key), v) => proxy.set_input_volume(key, (*v).into()).await?,
+            Self::Mute(Input(key), v) => proxy.set_input_mute(key, *v).await?,
+            Self::Balance(Input(_), _) => anyhow::bail!("Input balance is unavailable"),
             Self::Gain(Output(key), v) => proxy.set_output_volume(key, (*v).into()).await?,
             Self::Mute(Application(key), v) => proxy.set_app_mute(key, *v).await?,
             Self::Mute(Stream(key), v) => proxy.set_stream_mute(key, *v).await?,

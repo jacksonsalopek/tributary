@@ -198,13 +198,34 @@ impl Compact {
                 )
             })
             .when(self.has_input(), |c| {
-                c.child(row().child(heading("Input")).child(self.device_picker(
-                    true,
-                    mixer,
-                    &status.endpoints,
-                    false,
-                    cx,
-                )))
+                let source = mixer
+                    .inputs
+                    .iter()
+                    .find(|i| Some(&i.key) == mixer.selected_input.as_ref());
+                c.child(
+                    row()
+                        .id("quick-input")
+                        .child(heading("Input"))
+                        .child(self.device_picker(true, mixer, &status.endpoints, false, cx))
+                        .child(div().flex_1())
+                        .when_some(
+                            source.and_then(|i| i.muted.map(|mute| (i, mute))),
+                            |r, (input, muted)| {
+                                let name = status
+                                    .endpoints
+                                    .iter()
+                                    .find(|e| e.node == input.key)
+                                    .map_or(input.key.as_str(), |e| &e.name);
+                                r.child(self.mute_button(
+                                    Playback::Input(input.key.clone()),
+                                    self.state.endpoint_name(&input.key, name),
+                                    muted,
+                                    MuteIcon::Microphone,
+                                    cx,
+                                ))
+                            },
+                        ),
+                )
             })
             .child(ui::separator(Axis::Horizontal))
             .child(heading("Applications"))
@@ -274,7 +295,7 @@ impl Menus for Compact {
         &self.focus
     }
     fn cancel_menu_drag(&mut self) -> bool {
-        self.cancel_balance()
+        self.cancel_balance() || self.cancel_volume()
     }
 }
 

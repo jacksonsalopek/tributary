@@ -277,6 +277,7 @@ impl View {
 
 pub(crate) enum MuteIcon {
     Speaker,
+    Microphone,
     Channel,
 }
 
@@ -292,7 +293,15 @@ pub(crate) trait PlaybackControls: Menus {
         presentation: MuteIcon,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let speaker = matches!(presentation, MuteIcon::Speaker);
+        let icon = match presentation {
+            MuteIcon::Speaker => Some(if muted { icons::MUTED } else { icons::SPEAKER }),
+            MuteIcon::Microphone => Some(if muted {
+                icons::INPUT_MUTED
+            } else {
+                icons::INPUT
+            }),
+            MuteIcon::Channel => None,
+        };
         controls::action("mute", cx, move |v, _, _| {
             v.mixer_command(Command::Mute(target.clone(), !muted));
         })
@@ -308,14 +317,12 @@ pub(crate) trait PlaybackControls: Menus {
             let action = if muted { "Unmute" } else { "Mute" };
             b.tooltip(controls::tooltip(
                 format!("{action} {name}"),
-                (!speaker).then_some("Right-click or press Shift+F10 for settings"),
+                icon.is_none()
+                    .then_some("Right-click or press Shift+F10 for settings"),
             ))
         })
-        .when(speaker, |b| {
-            b.child(
-                glyph(if muted { icons::MUTED } else { icons::SPEAKER })
-                    .when(muted, |g| g.text_color(rgb(palette().meter_clip))),
-            )
+        .when_some(icon, |b, icon| {
+            b.child(glyph(icon).when(muted, |g| g.text_color(rgb(palette().meter_clip))))
         })
     }
 
@@ -326,7 +333,10 @@ pub(crate) trait PlaybackControls: Menus {
         endpoints: &[tributary_sdk::Endpoint],
         compact: bool,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Div
+    where
+        Self: Volume,
+    {
         let hints = self.control_hints();
         let (id, kind, title, icon, selected, choices) = if input {
             (
@@ -365,7 +375,16 @@ pub(crate) trait PlaybackControls: Menus {
                     crate::appearance_settings::endpoint_icon(p.icon, icon)
                 })
         };
-        let icon = selected.map_or(icon, |key| selected_icon(key));
+        let source = mixer
+            .inputs
+            .iter()
+            .find(|i| input && selected == Some(&i.key));
+        let muted = source.is_some_and(|i| i.muted == Some(true));
+        let icon = if muted {
+            icons::INPUT_MUTED
+        } else {
+            selected.map_or(icon, |key| selected_icon(key))
+        };
         let choices: Vec<_> = choices
             .into_iter()
             .filter(|(key, _)| Some(*key) == selected || !state.hidden(key))
@@ -386,7 +405,7 @@ pub(crate) trait PlaybackControls: Menus {
             cx,
             |b| {
                 b.gap_2()
-                    .child(glyph(icon))
+                    .child(glyph(icon).when(muted, |g| g.text_color(rgb(palette().meter_clip))))
                     .when(!input || !compact, |b| {
                         b.child(
                             div()
@@ -404,7 +423,32 @@ pub(crate) trait PlaybackControls: Menus {
                 column()
                     .gap_0()
                     .w(px(290.))
-                    .child(menu::title(title))
+                    .child(menu::title(if muted { "Input muted" } else { title }))
+                    .when_some(source, |panel, mic| {
+                        if mic.muted.is_none() && mic.gain.is_none() {
+                            return panel.child(menu::title("Read-only input"));
+                        }
+                        panel.child(
+                            row()
+                                .id("native-input")
+                                .px_1()
+                                .when_some(mic.gain, |r, gain| {
+                                    r.child(self.input_slider(mic, name, gain, cx))
+                                })
+                                .when(mic.gain.is_none(), |r| {
+                                    r.child(subdued("Fixed level").flex_1())
+                                })
+                                .when_some(mic.muted, |r, muted| {
+                                    r.child(self.mute_button(
+                                        Playback::Input(mic.key.clone()),
+                                        name,
+                                        muted,
+                                        MuteIcon::Microphone,
+                                        cx,
+                                    ))
+                                }),
+                        )
+                    })
                     .when_some(reason, |panel, reason| {
                         panel.child(menu::title(match reason {
                             tributary_sdk::mixer::SelectionReason::Connected => {

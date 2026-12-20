@@ -210,6 +210,13 @@ impl Target {
                             .find(|s| &s.key == key)?
                             .gain
                     }
+                    Playback::Input(key) => {
+                        mixer
+                            .inputs
+                            .iter()
+                            .find(|i| &i.key == key && mixer.selected_input.as_ref() == Some(key))?
+                            .gain?
+                    }
                     Playback::Output(key) => {
                         mixer
                             .outputs
@@ -433,6 +440,26 @@ pub(crate) trait Volume: PlaybackControls {
         )
     }
 
+    fn input_slider(
+        &self,
+        input: &tributary_sdk::mixer::CaptureInput,
+        name: &str,
+        gain: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.gain_slider(
+            Slider {
+                target: Target::Live(Playback::Input(input.key.clone())),
+                name,
+                saved: gain,
+                enabled: true,
+                muted: input.muted == Some(true),
+            },
+            gpui::Axis::Horizontal,
+            cx,
+        )
+    }
+
     fn output_slider(
         &self,
         output: &tributary_sdk::mixer::PlaybackOutput,
@@ -465,6 +492,10 @@ pub(crate) trait Volume: PlaybackControls {
         let prefs = self.playback_state().volume_preferences();
         let scale = match &target {
             Target::Route { .. } => Scale::Route,
+            Target::Live(Playback::Input(_)) => Scale::Desktop(VolumePreferences {
+                maximum_percent: 100,
+                ..prefs
+            }),
             Target::Live(_) => Scale::Desktop(prefs),
         };
         let vertical = axis == gpui::Axis::Vertical;

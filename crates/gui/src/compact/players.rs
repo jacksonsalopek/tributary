@@ -90,7 +90,7 @@ impl Compact {
                         Playback::Stream(key) => {
                             streams.get(key).map(|(i, s)| Player::Stream(*i, s))
                         }
-                        Playback::Output(_) => None,
+                        Playback::Output(_) | Playback::Input(_) => None,
                     }
                 } else {
                     None

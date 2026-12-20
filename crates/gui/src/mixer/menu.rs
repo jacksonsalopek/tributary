@@ -1,8 +1,8 @@
 //! Shared, mutually exclusive popovers for the mixer and expanded EQ.
 use super::balance::BalanceControl;
 use crate::theme::metrics::CONTROL;
-use crate::ui;
 use crate::{View, column, controls, glyph, heading, icons, palette, service::Playback, subdued};
+use crate::{ui, volume::Volume};
 use gpui::{
     Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, rgb,
@@ -140,6 +140,11 @@ pub(crate) trait Menus: Sized + 'static {
             return;
         }
         match e.keystroke.key.as_str() {
+            "left" | "right" | "home" | "end"
+                if self.popup().is_some_and(|p| p.menu == Menu::Input) =>
+            {
+                return;
+            }
             "escape" if self.cancel_menu_drag() => {}
             "escape" => self.close_menu(window),
             "tab" | "up" | "down" | "left" | "right" => {
@@ -223,7 +228,7 @@ impl Menus for View {
         &self.focus
     }
     fn cancel_menu_drag(&mut self) -> bool {
-        self.cancel_balance()
+        self.cancel_balance() || self.cancel_volume()
     }
 }
 

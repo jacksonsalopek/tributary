@@ -38,6 +38,7 @@ pub mod icons {
     pub const ANALYZER: &str = "analyzer.svg";
     pub const HELP: &str = "help.svg";
     pub const APP: &str = "app.svg";
+    pub const INPUT_MUTED: &str = "input-muted.svg";
     pub const INPUT: &str = "input.svg";
     pub const OUTPUT: &str = "output.svg";
     pub const OUTPUT_OFF: &str = "output-off.svg";
