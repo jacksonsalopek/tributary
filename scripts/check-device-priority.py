@@ -138,9 +138,39 @@ def measure(name, left, right):
     peaks = audio["record_stereo_peak"](name, physical_ports=True)
     if abs(peaks[0]-left) >= .003 or abs(peaks[1]-right) >= .003:
         print(status()["applications"], flush=True)
+        subprocess.run(["pw-link", "-l"], timeout=3)
         subprocess.run(["pw-metadata", "-n", "default"], timeout=2)
     assert abs(peaks[0]-left) < .003 and abs(peaks[1]-right) < .003, (name, peaks, left, right)
     print(f"{name} pinned and following playback peaks {peaks}", flush=True)
+
+
+def wait_for_stereo_routes(following):
+    # Selection and port negotiation are asynchronous. Check both channel
+    # assignments, including that the old links are gone, before sampling.
+    expected = {(player, channel, target, channel)
+                for player, target in [("Pinned", "desk"), ("Following", following)]
+                for channel in ("FL", "FR")}
+    observed = set()
+
+    def ready(objects):
+        props = audio["properties"]
+        nodes = {o["id"]: props(o).get("node.name") for o in objects if o["type"].endswith(":Node")}
+        ports = {o["id"]: (nodes.get(props(o).get("node.id")), props(o).get("audio.channel"))
+                 for o in objects if o["type"].endswith(":Port")}
+        observed.clear()
+        for link in objects:
+            if not link["type"].endswith(":Link"):
+                continue
+            source = ports.get(props(link).get("link.output.port"))
+            sink = ports.get(props(link).get("link.input.port"))
+            if source and sink and source[0] in ("Pinned", "Following"):
+                observed.add((*source, *sink))
+        return observed == expected
+
+    try:
+        audio["await_graph"]("Stereo routes", ready)
+    except AssertionError as error:
+        raise AssertionError(f"Expected stereo links {expected}, observed {observed}") from error
 
 
 with ExitStack() as stack:
@@ -151,10 +181,12 @@ with ExitStack() as stack:
         pcm.write(signal*60)
         pcm.seek(0)
         stack.enter_context(audio["running"](["pw-cat", "--playback", *target, *audio["PCM"], "--channel-map", "FL,FR",
-            "--properties", f"{{ application.id={name} application.name={name} }}", "-"], stdin=pcm))
+            "--properties", f"{{ application.id={name} application.name={name} node.name={name} }}", "-"], stdin=pcm))
+    wait_for_stereo_routes("desk")
     measure("desk", .25, .25)
     phones = endpoint("phones")
     wait(lambda m: m["selected_output"] == "phones" and m.get("output_reason") == "connected", "Connect headphones")
+    wait_for_stereo_routes("phones")
     measure("desk", .25, 0.)
     measure("phones", 0., .25)
     usb = endpoint("usb-mic", True)
@@ -165,6 +197,7 @@ with ExitStack() as stack:
     run("pw-cli", "destroy", phones)
     wait(lambda m: m["selected_output"] == "desk", "Fallback after unplug")
     assert status()["selected_input"] == "usb-mic"
+    wait_for_stereo_routes("desk")
     measure("desk", .25, .25)
 run("pw-cli", "destroy", usb)
 wait(lambda m: m["selected_input"] == "mic", "Input fallback")
