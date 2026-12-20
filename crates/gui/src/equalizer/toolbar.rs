@@ -562,20 +562,7 @@ impl View {
                 },
                 || self.viewport_controls(output, cx),
             ))
-            .child(self.processing(output, eq, cx))
-            .child(self.menu(
-                "eq-help",
-                Menu::Help,
-                cx,
-                |b| {
-                    b.px_1()
-                        .child(glyph(icons::HELP))
-                        .when(self.show_workspace_hints(), |b| {
-                            b.tooltip(hint("EQ shortcuts"))
-                        })
-                },
-                shortcuts,
-            ));
+            .child(self.processing(output, eq, cx));
         let directional = eq.enabled
             && !bypassed
             && output.stereo_eq
@@ -628,6 +615,19 @@ impl View {
                     })
                 },
                 || self.output_gain(output, eq, cx),
+            ))
+            .child(self.menu(
+                "eq-help",
+                Menu::Help,
+                cx,
+                |b| {
+                    b.px_1()
+                        .child(glyph(icons::HELP))
+                        .when(self.show_workspace_hints(), |b| {
+                            b.tooltip(hint("EQ shortcuts"))
+                        })
+                },
+                shortcuts,
             ));
         row()
             .flex_wrap()
@@ -671,6 +671,7 @@ fn shortcuts() -> Div {
                 row()
                     .justify_between()
                     .text_xs()
+                    .line_height(px(16.))
                     .child(label)
                     .child(subdued(key))
             }),

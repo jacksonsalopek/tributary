@@ -123,7 +123,7 @@ Drag a balance dial right or up toward **100R**, or left or down toward **100L**
 
 Click a numbered point on the graph to open its [band controls](docs/screenshots/mixer-band.png) at the bottom center of the graph. The controls stay in place as you switch bands. Drag a knob or click its value for exact entry. Double-click **Gain** to return to 0 dB or **Q** to restore the filter shape’s starting Q. Each reset applies to the selected bands and can be undone. The filter menu previews each shape. The band number opens a list for choosing overlapping bands. Open **…** for dynamics, duplication and deletion. Click empty graph space or press **Esc** to dismiss the controls.
 
-Double-click the graph to add a band, drag a handle to tune it, and scroll over it to adjust Q. Use **Preset** to load an editable starting curve. The question mark opens the shortcut list. Use the arrow keys to move through a menu, Enter to choose, and Escape to dismiss it.
+Double-click the graph to add a band, drag a handle to tune it, and scroll over it to adjust Q. Use **Preset** to load an editable starting curve. Click **?** to the right of **Output** for [EQ shortcuts](docs/screenshots/mixer-shortcuts.png). Use the arrow keys to move through a menu, Enter to choose, and Escape to dismiss it.
 
 An output supports 24 causal EQ bands. For stereo outputs, use the channel menu next to the filter shape to select Linked, Left, Right, Mid or Side. The response graph shows the direct and cross-channel paths for the selected input. Other layouts process linked bands across all channels. The active output retains its own EQ when the default device changes.
 

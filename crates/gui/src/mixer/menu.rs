@@ -253,7 +253,7 @@ impl Popup {
         cx: &Context<V>,
     ) -> Div {
         self.rendered.set(true);
-        let right = matches!(self.menu, Menu::Gain);
+        let right = matches!(self.menu, Menu::Gain | Menu::Help);
         let context = matches!(self.menu, Menu::Playback(_));
         // Let a click on the trigger toggle on mouse-up. Clicking a different
         // trigger should dismiss this one and open the next in the same click.

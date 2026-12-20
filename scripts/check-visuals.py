@@ -40,7 +40,7 @@ def check_loudness(directory, win, scale):
         with audio["running"](["pw-cat", "--playback", "--target", output, *audio["PCM"], "-"],
                               stdin=signal):
             until("Tone did not start", lambda: len(status_mixer()["applications"]) == 2)
-            click(645, 566)
+            click(615, 566)
             before = until("Missing native meter", meters)
             reading = json.loads(call("loudness", output, "4").splitlines()[-1])
             for key in ("momentary_lufs", "short_term_lufs", "integrated_lufs"):
@@ -49,7 +49,7 @@ def check_loudness(directory, win, scale):
             # Elapsed time and the live spectrum vary. Keep this frame for review only.
             run("import", "-window", win, directory / "live-loudness.png")
             print(f"Concurrent four-second loudness reference {reading}", flush=True)
-            click(758, 413)
+            click(728, 413)
             def replaced():
                 now = meters()
                 return len(now) == 1 and not before & now
@@ -110,6 +110,12 @@ def main():
                 differences.append(name)
         print(f"Captured {name}", flush=True)
 
+    def check_shortcuts(win, width, closed, name):
+        capture(name, win, width, 690, (width - 34, 615, 1))
+        if (directory / f"{closed}.png").read_bytes() == (directory / f"{name}.png").read_bytes():
+            raise AssertionError(f"EQ shortcuts did not open beside Output at {width} px")
+        editor["key"]("Escape")
+
     def status():
         return json.loads(call("status"))
 
@@ -134,7 +140,8 @@ def main():
         capture("eq-processing", win, 820, 690, (250, 615, 1))
         editor["key"]("Escape")
         assert not status()["mixer"].get("capture_links"), "Analyzer reported as an external capture"
-        capture("output-controls", win, 820, 690, (735, 615, 1))
+        check_shortcuts(win, 820, "mixer", "eq-shortcuts")
+        capture("output-controls", win, 820, 690, (705, 615, 1))
         check_loudness(directory, win, scale)
         capture("settings", win, 820, 690, (793, 23, 1))
         if (directory / "mixer.png").read_bytes() == (directory / "settings.png").read_bytes():
@@ -231,6 +238,7 @@ def main():
         capture("inline", win, 480, 690)
         capture("processing-narrow", win, 480, 690, (147, 615, 1))
         editor["key"]("Escape")
+        check_shortcuts(win, 480, "inline", "shortcuts-narrow")
         capture("menu", win, 480, 690, (425, 573, 3))
         editor["key"]("Escape")
         run("target/debug/tributary", "--quick-mixer")
