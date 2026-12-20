@@ -15,7 +15,7 @@ In **Settings → Devices**, edit a connected input or output to give it an alia
 
 **Auto-switch** in device details ranks inputs and outputs separately. Choose 1 for the highest priority through 9 for the lowest. A newly connected device can take over from a lower-ranked or unranked default. If the active device disappears, Tributary prefers the highest-ranked available alternative. Manual selections hold through unrelated changes. **Never** (the default) and hidden devices are excluded from Tributary’s automatic choices. WirePlumber still applies the desktop’s own fallback policy.
 
-On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `next-output`, or `next-input`.
+On tray hosts that forward these gestures, click to open Quick Mixer, scroll vertically to adjust the selected output, and middle-click to toggle mute. Global Shortcuts also offers 5-point and 1-point volume changes, output and selected input mute, and cycling through outputs or inputs. For desktop keybindings, use `tributaryctl volume-up`, `volume-down`, `volume-up-fine`, `volume-down-fine`, `toggle-output-mute`, `toggle-input-mute`, `next-output`, or `next-input`.
 
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
 
@@ -74,6 +74,8 @@ tributaryctl status
 tributaryctl watch-vu 12
 tributaryctl export
 ```
+
+Use `tributaryctl input-volume KEY 50` for 50% native input volume and `tributaryctl input-mute KEY true` to mute that input. Use the node keys from `mixer.inputs` in `tributaryctl status`. The selected-input shortcut affects only the current physical input. Other microphones and sources feeding virtual mixes may still be audible.
 
 Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWire playback and capture node names are `tributary.<device-id>.sink` and `tributary.<device-id>.source`. Use `tributaryctl export` and `tributaryctl import` to edit or restore a configuration through the daemon.
 

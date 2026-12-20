@@ -11,7 +11,8 @@ const HELP: &str = "tributaryctl <command>
 
   list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | quick-mixer | export | import
   volume-up | volume-down | volume-up-fine | volume-down-fine | toggle-output-mute
-  next-output | next-input
+  next-output | next-input | toggle-input-mute
+  input-volume KEY PERCENT | input-mute KEY true|false
   balance app|stream|output KEY POSITION  (-1 left to +1 right, 0 center)
   spectrum KEY CHANNEL | output-spectrum OUTPUT CHANNEL [256|1024|4096 hann|blackman|rectangular]
   loudness OUTPUT SECONDS  (1–3600, JSON per measured second)
@@ -57,6 +58,15 @@ fn main() -> Result<()> {
         && let Some(action) = tributary_sdk::shortcuts::PlaybackAction::from_id(id)
     {
         return action.apply(&client);
+    }
+    if let ["input-volume", key, percent] = args.as_slice() {
+        let percent = percent
+            .parse()
+            .context("Expected a desktop volume percentage")?;
+        return client.set_input_volume(key, tributary_sdk::mixer::desktop_gain(percent));
+    }
+    if let ["input-mute", key, muted] = args.as_slice() {
+        return client.set_input_mute(key, muted.parse().context("Expected true or false")?);
     }
     if let ["balance", kind, key, position] = args.as_slice() {
         let position = position

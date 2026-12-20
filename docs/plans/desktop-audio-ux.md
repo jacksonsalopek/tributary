@@ -105,7 +105,8 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 - [ ] Extend device preferences with an associated microphone, preferred volume, maximum volume, EQ and limiter. Expose a preferred sample rate only where supported. Distinguish ports on the same USB device and handle two devices with identical names.
 - [ ] Offer pause-on-unplug for compatible players and an optional policy to keep private playback off speakers. Show the active fallback and why it was selected. Verify actual behavior during hot unplug before promising that audio stays private.
 - [x] Add shortcuts for output volume, fine adjustment, mute, cycling inputs and outputs, and Quick Mixer.
-- [ ] Add microphone mute and focused-app mute. Offer focused-app actions only when the desktop can identify the target reliably.
+- [x] Provide a shortcut for muting the selected physical input.
+- [ ] Offer focused-app mute only when the desktop can identify the target reliably.
 - [ ] Provide an optional on-screen display with device name, volume and mute state. Allow desktop keybindings and overlays to remain in control. Offer opt-in software volume for fixed-level digital outputs when the playback path supports it.
 
 **Acceptance** — unplug and reconnect USB headphones during playback, attach HDMI, suspend and resume, and change the default from another client. Check actual audio at each destination, including a pinned app. One keypress should produce one volume step and one overlay. Test with and without a tray host.

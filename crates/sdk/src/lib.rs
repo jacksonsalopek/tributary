@@ -111,6 +111,8 @@ pub trait Router {
     fn audio_status_changed(&self) -> zbus::Result<()>;
     fn select_output(&self, key: &str) -> zbus::Result<()>;
     fn select_input(&self, key: &str) -> zbus::Result<()>;
+    fn set_input_volume(&self, key: &str, gain: f64) -> zbus::Result<()>;
+    fn set_input_mute(&self, key: &str, muted: bool) -> zbus::Result<()>;
     fn set_output_volume(&self, key: &str, gain: f64) -> zbus::Result<()>;
     fn set_output_balance(&self, key: &str, position: f64) -> zbus::Result<()>;
     fn set_output_mute(&self, key: &str, muted: bool) -> zbus::Result<()>;
@@ -329,6 +331,16 @@ impl Client {
     /// Position ranges from -1 (left) to +1 (right).
     pub fn set_output_balance(&self, key: &str, position: f32) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.set_output_balance(key, position.into())?)
+    }
+
+    /// Adjust a single physical input, preserving channel ratios. Linear amplitude 0–4.
+    pub fn set_input_volume(&self, key: &str, gain: f32) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_input_volume(key, gain.into())?)
+    }
+
+    /// Mute or unmute one native input. Other inputs and virtual mixes stay independent.
+    pub fn set_input_mute(&self, key: &str, muted: bool) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_input_mute(key, muted)?)
     }
 
     pub fn set_output_volume(&self, key: &str, gain: f32) -> Result<()> {

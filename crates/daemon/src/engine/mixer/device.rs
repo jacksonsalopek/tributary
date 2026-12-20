@@ -28,7 +28,7 @@ struct DeviceRoutes {
     flags: Option<ParamInfoFlags>,
     requested: bool,
     pending: Option<AsyncSeq>,
-    by_profile: BTreeMap<i32, Route>,
+    by_profile: BTreeMap<(i32, Option<u32>), Route>,
 }
 
 pub(super) struct Route {
@@ -97,10 +97,14 @@ impl DeviceRoutes {
         ) else {
             return false;
         };
+        let direction = obj
+            .find_prop(Id(sys::SPA_PARAM_ROUTE_direction))
+            .and_then(|p| p.value().get_id().ok())
+            .map(|id| id.0);
         let writable = self.writable();
         let route = self
             .by_profile
-            .entry(profile_device)
+            .entry((profile_device, direction))
             .or_insert_with(|| Route {
                 index,
                 profile_device,
@@ -205,27 +209,41 @@ impl MixerDevice {
     }
 }
 
-pub(super) enum OutputControl<'a> {
+pub(super) enum EndpointControl<'a> {
     Node(&'a MixerNode),
     Route(&'a MixerDevice, Ref<'a, Route>),
 }
 
 impl Graph {
-    pub(super) fn output_control(&self, id: u32) -> Option<OutputControl<'_>> {
-        let node = self.outputs.get(&id)?;
+    pub(super) fn output_control(&self, id: u32) -> Option<EndpointControl<'_>> {
+        self.endpoint_control(self.outputs.get(&id)?, sys::SPA_DIRECTION_OUTPUT)
+    }
+
+    pub(super) fn input_control(&self, id: u32) -> Option<EndpointControl<'_>> {
+        self.endpoint_control(self.inputs.get(&id)?, sys::SPA_DIRECTION_INPUT)
+    }
+
+    fn endpoint_control<'a>(
+        &'a self,
+        node: &'a MixerNode,
+        direction: u32,
+    ) -> Option<EndpointControl<'a>> {
         if let Some((device_id, profile)) = node.route_device.get() {
             let device = self.devices.get(&device_id)?;
             if let Ok(route) = Ref::filter_map(device.routes.borrow(), |routes| {
-                routes.by_profile.get(&profile)
+                routes
+                    .by_profile
+                    .get(&(profile, Some(direction)))
+                    .or_else(|| routes.by_profile.get(&(profile, None)))
             }) {
-                return route.seen.map(|_| OutputControl::Route(device, route));
+                return route.seen.map(|_| EndpointControl::Route(device, route));
             }
         }
-        Some(OutputControl::Node(node))
+        Some(EndpointControl::Node(node))
     }
 }
 
-impl OutputControl<'_> {
+impl EndpointControl<'_> {
     pub(super) fn status(&self) -> (Option<f32>, Option<bool>, Option<f32>) {
         match self {
             Self::Node(node) => node.controls.borrow().status(),
@@ -305,6 +323,27 @@ mod tests {
     }
 
     #[test]
+    fn capture_and_playback_routes_can_share_a_profile_device() {
+        let mut routes = DeviceRoutes::default();
+        let seq = start_read(&mut routes, 0);
+        for direction in [sys::SPA_DIRECTION_INPUT, sys::SPA_DIRECTION_OUTPUT] {
+            let Value::Object(mut obj) = stereo_route() else {
+                unreachable!()
+            };
+            obj.properties.push(Property::new(
+                sys::SPA_PARAM_ROUTE_direction,
+                Value::Id(Id(direction)),
+            ));
+            observe(&mut routes, &Value::Object(obj));
+        }
+        assert!(routes.finish(seq));
+        assert_eq!(routes.by_profile.len(), 2);
+        for direction in [sys::SPA_DIRECTION_INPUT, sys::SPA_DIRECTION_OUTPUT] {
+            assert_eq!(routes.by_profile[&(2, Some(direction))].seen, Some(seq));
+        }
+    }
+
+    #[test]
     fn serial_toggles_reread_pan_without_losing_master_controls() {
         let mut routes = DeviceRoutes::default();
         let initial = start_read(&mut routes, 0);
@@ -312,12 +351,12 @@ mod tests {
         assert!(routes.finish(initial));
         for (i, pan) in [-1., -0.5, 0., 0.5, 1., 0.].into_iter().enumerate() {
             let seq = start_read(&mut routes, i as i32 + 1);
-            let route = &routes.by_profile[&2];
+            let route = &routes.by_profile[&(2, None)];
             assert!(route.seen.is_some(), "master unavailable during drag");
             let update = route.update(Setting::Balance(pan)).unwrap();
             observe(&mut routes, &update);
             assert!(routes.finish(seq));
-            let route = &routes.by_profile[&2];
+            let route = &routes.by_profile[&(2, None)];
             assert_eq!(route.seen, Some(seq));
             assert_eq!(route.controls.status(), (Some(1.), Some(false), Some(pan)));
         }
@@ -339,9 +378,9 @@ mod tests {
         assert!(routes.finish(first));
         routes.refresh(|| Some(next));
         assert_eq!(routes.pending, Some(next));
-        assert_eq!(routes.by_profile[&2].seen, Some(first));
+        assert_eq!(routes.by_profile[&(2, None)].seen, Some(first));
         assert!(routes.finish(next));
-        assert_eq!(routes.by_profile[&2].seen, None);
+        assert_eq!(routes.by_profile[&(2, None)].seen, None);
         routes.refresh(|| panic!("redundant route read"));
     }
 
@@ -356,15 +395,15 @@ mod tests {
             let seq = start_read(&mut routes, 0);
             observe(&mut routes, &stereo_route());
             assert!(routes.info(allowed, flags));
-            assert_eq!(routes.by_profile[&2].seen, None);
+            assert_eq!(routes.by_profile[&(2, None)].seen, None);
             observe(&mut routes, &stereo_route());
             assert!(routes.finish(seq));
-            assert_eq!(routes.by_profile[&2].seen, None);
+            assert_eq!(routes.by_profile[&(2, None)].seen, None);
             let seq = start_read(&mut routes, 1);
-            assert_eq!(routes.by_profile[&2].seen, None);
+            assert_eq!(routes.by_profile[&(2, None)].seen, None);
             observe(&mut routes, &stereo_route());
             assert!(routes.finish(seq));
-            assert_eq!(routes.by_profile[&2].seen, Some(seq));
+            assert_eq!(routes.by_profile[&(2, None)].seen, Some(seq));
         }
     }
 
@@ -373,7 +412,7 @@ mod tests {
         let mut routes = DeviceRoutes::default();
         start_read(&mut routes, 0);
         observe(&mut routes, &stereo_route());
-        let route = &routes.by_profile[&2];
+        let route = &routes.by_profile[&(2, None)];
         assert_eq!(
             route.controls.status(),
             (Some(1.), Some(false), Some(-0.75))
@@ -382,14 +421,17 @@ mod tests {
         let mut changed = DeviceRoutes::default();
         start_read(&mut changed, 0);
         observe(&mut changed, &route.update(Setting::Volume(0.5)).unwrap());
-        assert_eq!(changed.by_profile[&2].index, 7);
-        assert_eq!(changed.by_profile[&2].controls.volumes, [0.125, 0.5]);
-        assert_eq!(changed.by_profile[&2].controls.muted, None);
+        assert_eq!(changed.by_profile[&(2, None)].index, 7);
+        assert_eq!(
+            changed.by_profile[&(2, None)].controls.volumes,
+            [0.125, 0.5]
+        );
+        assert_eq!(changed.by_profile[&(2, None)].controls.muted, None);
         let mut changed = DeviceRoutes::default();
         start_read(&mut changed, 0);
         observe(&mut changed, &route.update(Setting::Mute(true)).unwrap());
         assert_eq!(
-            changed.by_profile[&2].controls.status(),
+            changed.by_profile[&(2, None)].controls.status(),
             (None, Some(true), None)
         );
     }

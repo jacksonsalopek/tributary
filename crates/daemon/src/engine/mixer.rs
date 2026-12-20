@@ -42,6 +42,7 @@ pub(crate) enum Command {
     Output(String),
     Input(String),
     OutputControl(String, Setting),
+    InputControl(String, Setting),
 }
 enum Message {
     Command(Command, oneshot::Sender<Result<Option<u32>>>),
@@ -168,6 +169,11 @@ impl MixerControl {
                     .find(|s| s.key == key)
                     .context("This playback stream has ended")
                     .and_then(|stream| stream.apply(setting)),
+                Command::InputControl(key, setting) => graph
+                    .node(&key)
+                    .and_then(|id| graph.input_control(id))
+                    .context("Input controls are unavailable")
+                    .and_then(|control| control.apply(setting)),
                 Command::OutputControl(key, setting) => graph
                     .node(&key)
                     .and_then(|id| graph.output_control(id))
@@ -513,6 +519,30 @@ impl Graph {
         metadata: &Metadata,
         filters: &super::equalizer::Equalizers,
     ) -> MixerState {
+        let mut inputs: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|(&id, p)| {
+                let key = prop(p, "node.name");
+                if prop(p, "media.class") != "Audio/Source"
+                    || !p.contains_key("device.id")
+                    || key.is_empty()
+                    || key.starts_with("tributary.")
+                {
+                    return None;
+                }
+                let (gain, muted, _) = self
+                    .input_control(id)
+                    .map(|c| c.status())
+                    .unwrap_or_default();
+                Some(mixer::CaptureInput {
+                    key: key.into(),
+                    gain,
+                    muted,
+                })
+            })
+            .collect();
+        inputs.sort_by(|a, b| a.key.cmp(&b.key));
         let mut outputs: Vec<_> = self
             .nodes
             .iter()
@@ -587,6 +617,7 @@ impl Graph {
         let mut applications: Vec<_> = apps.into_values().collect();
         applications.sort_by(|a, b| a.name.cmp(&b.name));
         MixerState {
+            inputs,
             output_reason: metadata
                 .output_priority
                 .borrow()

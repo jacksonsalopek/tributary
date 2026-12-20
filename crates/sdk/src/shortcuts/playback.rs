@@ -12,17 +12,19 @@ pub enum PlaybackAction {
     FineLouder,
     FineQuieter,
     ToggleMute,
+    ToggleInputMute,
     NextOutput,
     NextInput,
 }
 
 impl PlaybackAction {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Louder,
         Self::Quieter,
         Self::FineLouder,
         Self::FineQuieter,
         Self::ToggleMute,
+        Self::ToggleInputMute,
         Self::NextOutput,
         Self::NextInput,
     ];
@@ -34,6 +36,7 @@ impl PlaybackAction {
             Self::FineLouder => "volume-up-fine",
             Self::FineQuieter => "volume-down-fine",
             Self::ToggleMute => "toggle-output-mute",
+            Self::ToggleInputMute => "toggle-input-mute",
             Self::NextOutput => "next-output",
             Self::NextInput => "next-input",
         }
@@ -46,6 +49,7 @@ impl PlaybackAction {
             Self::FineLouder => "Raise volume by 1%",
             Self::FineQuieter => "Lower volume by 1%",
             Self::ToggleMute => "Mute or unmute output",
+            Self::ToggleInputMute => "Mute or unmute selected input",
             Self::NextOutput => "Cycle outputs",
             Self::NextInput => "Cycle inputs",
         }
@@ -63,6 +67,15 @@ impl PlaybackAction {
         let mixer = status.mixer.context("Desktop controls unavailable")?;
         let selected = mixer.selected_output.as_deref();
         let delta = match self {
+            Self::ToggleInputMute => {
+                let input = mixer
+                    .inputs
+                    .iter()
+                    .find(|i| Some(&i.key) == mixer.selected_input.as_ref())
+                    .context("Choose a physical input first")?;
+                return client
+                    .set_input_mute(&input.key, !input.muted.context("Input mute unavailable")?);
+            }
             Self::NextInput => {
                 ensure!(mixer.can_select_input, "Input selection unavailable");
                 let cfg = client.snapshot()?.config;

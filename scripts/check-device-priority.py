@@ -55,6 +55,31 @@ config["endpoint_preferences"] = {
 }
 subprocess.run([audio["CLI"], "import"], input=json.dumps(config), text=True, check=True)
 time.sleep(.35)
+
+
+def check_inputs():
+    def read(m, key):
+        return next((i for i in m.get("inputs", []) if i["key"] == key), {})
+
+    wait(lambda m: all(read(m, key).get("muted") is False for key in ("usb-mic", "mic")),
+         "Both native inputs should be available")
+    call("input-volume", "mic", "50")
+    wait(lambda m: abs(read(m, "mic")["gain"] - .125) < .001, "Native input gain")
+    assert "0.50" in subprocess.check_output(["wpctl", "get-volume", str(microphone)], text=True)
+    run("wpctl", "set-volume", microphone, "75%")
+    wait(lambda m: abs(read(m, "mic")["gain"] - .75**3) < .001, "External gain change")
+    call("toggle-input-mute")
+    wait(lambda m: read(m, "usb-mic")["muted"] is True, "Selected input mute")
+    assert "MUTED" in subprocess.check_output(["wpctl", "get-volume", str(usb)], text=True)
+    assert not read(status(), "mic")["muted"]
+    assert all(o["muted"] is False for o in status()["outputs"])
+    call("input-mute", "usb-mic", "false")
+    wait(lambda m: read(m, "usb-mic")["muted"] is False, "Unmute by key")
+    for command in [("input-mute", "desk", "true"), ("input-volume", "mic", "220")]:
+        assert subprocess.run([audio["CLI"], *command], capture_output=True, timeout=3).returncode != 0
+    print("Independent input gain, mute, invalid targets and external readback passed", flush=True)
+
+
 def measure(name, left, right):
     peaks = audio["record_stereo_peak"](name, physical_ports=True)
     if abs(peaks[0]-left) >= .003 or abs(peaks[1]-right) >= .003:
@@ -71,7 +96,7 @@ with ExitStack() as stack:
         pcm = stack.enter_context(tempfile.TemporaryFile())
         pcm.write(signal*60)
         pcm.seek(0)
-        stack.enter_context(audio["running"](["pw-cat", "--playback", *target, *audio["PCM"],
+        stack.enter_context(audio["running"](["pw-cat", "--playback", *target, *audio["PCM"], "--channel-map", "FL,FR",
             "--properties", f"{{ application.id={name} application.name={name} }}", "-"], stdin=pcm))
     measure("desk", .25, .25)
     phones = endpoint("phones")
@@ -81,6 +106,7 @@ with ExitStack() as stack:
     usb = endpoint("usb-mic", True)
     wait(lambda m: m["selected_input"] == "usb-mic" and m.get("input_reason") == "connected", "Connect microphone")
     assert status()["selected_output"] == "phones"
+    check_inputs()
     run("pw-cli", "destroy", phones)
     wait(lambda m: m["selected_output"] == "desk", "Fallback after unplug")
     assert status()["selected_input"] == "usb-mic"

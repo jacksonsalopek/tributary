@@ -202,6 +202,7 @@ struct Graph {
     index: OnceCell<GraphIndex>,
     streams: BTreeMap<u32, mixer::MixerNode>,
     outputs: BTreeMap<u32, mixer::MixerNode>,
+    inputs: BTreeMap<u32, mixer::MixerNode>,
     devices: BTreeMap<u32, mixer::MixerDevice>,
     nodes: BTreeMap<u32, Properties>,
     ports: BTreeMap<u32, Properties>,
@@ -1105,10 +1106,11 @@ fn session(
                 return;
             }
             if global.type_ == ObjectType::Node
-                && matches!(
+                && (matches!(
                     props.get("media.class"),
                     Some("Stream/Output/Audio" | "Audio/Sink")
-                )
+                ) || (props.get("media.class") == Some("Audio/Source")
+                    && props.get("device.id").is_some()))
                 && !props
                     .get("node.name")
                     .unwrap_or_default()
@@ -1120,10 +1122,10 @@ fn session(
                 && let Some(registry) = registry_weak.upgrade()
                 && let Ok(node) = registry.bind(global)
             {
-                let controls = if props.get("media.class") == Some("Audio/Sink") {
-                    &mut graph.outputs
-                } else {
-                    &mut graph.streams
+                let controls = match props.get("media.class") {
+                    Some("Audio/Sink") => &mut graph.outputs,
+                    Some("Audio/Source") => &mut graph.inputs,
+                    _ => &mut graph.streams,
                 };
                 controls.insert(
                     global.id,
@@ -1170,6 +1172,7 @@ fn session(
             let mut graph = remove.borrow_mut();
             graph.streams.remove(&id);
             graph.outputs.remove(&id);
+            graph.inputs.remove(&id);
             if graph.devices.remove(&id).is_some() {
                 dirty_remove.set(true);
             }

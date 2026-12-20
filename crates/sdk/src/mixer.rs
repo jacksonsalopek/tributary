@@ -34,6 +34,9 @@ pub struct OutputLevels {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MixerState {
     pub outputs: Vec<PlaybackOutput>,
+    /// Physical inputs, including those with read-only controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<CaptureInput>,
     /// The active desktop output, including policy fallback after an unplug.
     pub selected_output: Option<String>,
     /// Present only for a confirmed selection requested by Tributary.
@@ -54,6 +57,16 @@ pub struct MixerState {
 pub enum SelectionReason {
     Connected,
     Fallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptureInput {
+    /// PipeWire node name. A virtual mix has separate controls in Routing.
+    pub key: String,
+    /// Native linear amplitude. Absent if the gain is unavailable.
+    pub gain: Option<f32>,
+    /// The native mute of this source alone. Absent for read-only sources.
+    pub muted: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -195,6 +208,22 @@ mod tests {
         for gain in [0.00001, 0.314159, 1.01, MAX_PLAYBACK_GAIN] {
             assert!((desktop_gain(desktop_percent(gain)) - gain).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn capture_controls_are_optional_and_keep_unknown_distinct_from_silent() {
+        let mut mixer: MixerState =
+            serde_json::from_str(r#"{"outputs":[],"applications":[]}"#).unwrap();
+        assert!(mixer.inputs.is_empty());
+        mixer.inputs.push(CaptureInput {
+            key: "mic".into(),
+            gain: Some(0.),
+            muted: None,
+        });
+        assert_eq!(
+            serde_json::from_value::<MixerState>(serde_json::to_value(&mixer).unwrap()).unwrap(),
+            mixer
+        );
     }
 
     #[test]

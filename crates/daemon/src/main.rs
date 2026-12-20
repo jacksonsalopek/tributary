@@ -190,6 +190,16 @@ impl Router {
             .map_err(failed)
     }
 
+    async fn set_input_volume(&self, key: &str, gain: f64) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::InputControl(
+                key.into(),
+                volume(gain)?,
+            ))
+            .await
+            .map_err(failed)
+    }
+
     async fn set_output_volume(&self, key: &str, gain: f64) -> fdo::Result<()> {
         self.mixer_control
             .request(engine::mixer::Command::OutputControl(
@@ -205,6 +215,16 @@ impl Router {
             .request(engine::mixer::Command::OutputControl(
                 key.into(),
                 balance(position)?,
+            ))
+            .await
+            .map_err(failed)
+    }
+
+    async fn set_input_mute(&self, key: &str, muted: bool) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::InputControl(
+                key.into(),
+                engine::mixer::Setting::Mute(muted),
             ))
             .await
             .map_err(failed)
