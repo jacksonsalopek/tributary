@@ -1,7 +1,6 @@
 mod app_icons;
 mod app_picker;
 mod appearance_settings;
-#[cfg(debug_assertions)]
 mod compact;
 mod controls;
 mod dial;
@@ -132,7 +131,7 @@ impl View {
         })
         .detach();
         let model = cx.global::<service::Model>().clone();
-        let state = model.attach(cx.weak_entity());
+        let state = model.attach(cx.weak_entity(), Self::receive);
         let mut view = Self {
             pane: Pane::new(workspace_kind, cx),
             model,
@@ -225,6 +224,22 @@ impl View {
             self.popup = None;
             m.eq.target_changed();
             self.balance_drag = None;
+        }
+        if status_changed {
+            if self
+                .volume_drag
+                .as_ref()
+                .is_some_and(|d| !d.available(&state))
+            {
+                self.volume_drag = None;
+            }
+            if self
+                .balance_drag
+                .as_ref()
+                .is_some_and(|d| !d.available(&state))
+            {
+                self.balance_drag = None;
+            }
         }
         self.state = state;
         if changed {

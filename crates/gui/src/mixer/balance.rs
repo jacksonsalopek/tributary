@@ -13,6 +13,10 @@ pub(crate) struct BalanceDrag {
 }
 
 impl BalanceDrag {
+    pub(crate) fn available(&self, state: &crate::service::State) -> bool {
+        self.target.has_balance(state)
+    }
+
     fn advance(&mut self, pointer: gpui::Point<Pixels>, fine: bool) -> bool {
         // The master dial can be right at the bottom edge of the display.
         // Pick an axis once so a horizontal drag can reach either extreme.

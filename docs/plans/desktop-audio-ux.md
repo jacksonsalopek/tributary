@@ -1,6 +1,6 @@
 # Tributary desktop audio roadmap
 
-**Status — phase 0 in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
+**Status — phase 1 in progress.** Checked items record completed work. The [README](../../README.md) documents what works today, and the [system audio and DSP specification](system-audio-dsp.md#delivery-record) records the implementation and test evidence.
 
 The everyday goal is simple. Someone joining a call should be able to choose headphones, check that the right microphone is picking up their voice, and turn down music without leaving the call. If a device disconnects, they should know where the audio went and how to get it back.
 
@@ -80,7 +80,7 @@ Open Mixer                         Open Routing
 
 The sketch shows content order after phase 3. Use the existing device picker, horizontal volume rail, speaker button and channel menu from [Mixer](../screenshots/mixer-inline.png). Start with the input picker. Add the input meter and mute once the daemon exposes them.
 
-- [ ] Compose the popover from the controls exercised in phase 0. Keep positioning, row ordering and dismissal local to Quick Mixer. Reuse the shared audio commands, status and value formatting.
+- [x] Compose the popover from the controls exercised in phase 0. Keep positioning, row ordering and dismissal local to Quick Mixer. Reuse the shared audio commands, status and value formatting.
 - [ ] Put pinned and playing apps first. Keep rows stable under the pointer during a drag. Expand a row for destination, balance and individual streams.
 - [ ] Support keyboard navigation, Escape and dismissal on focus loss. Restore focus to the previous app. Keep the mixer usable when a second window is already open.
 - [ ] Let people assign device aliases and icons, hide unused endpoints and reveal hidden devices again. Keep the original hardware name in device details. Renaming a device must preserve its EQ, routes and shortcuts.

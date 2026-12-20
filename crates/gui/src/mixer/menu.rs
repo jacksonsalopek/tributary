@@ -12,7 +12,6 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone, PartialEq)]
 pub(crate) enum Menu {
     Output,
-    #[cfg(debug_assertions)]
     Balance(String),
     Input,
     Presets,
@@ -40,16 +39,12 @@ impl View {
         if self.dialog.is_some() {
             self.popup = None;
         }
-        if let Some(popup) = &self.popup {
-            popup.rendered.set(false);
-        }
+        self.begin_popovers();
     }
 
     pub(crate) fn end_mixer_layout(&mut self) {
         // A stream or device can disappear without a click.
-        if self.popup.as_ref().is_some_and(|p| !p.rendered.get()) {
-            self.popup = None;
-        }
+        self.end_popovers();
     }
 
     pub(super) fn channel_menu(
@@ -97,6 +92,17 @@ impl View {
 // stay in the caller so a compact picker can use the same keyboard behavior.
 pub(crate) trait Menus: Sized + 'static {
     fn popup(&self) -> Option<&Popup>;
+    fn begin_popovers(&self) {
+        if let Some(popup) = self.popup() {
+            popup.rendered.set(false);
+        }
+    }
+
+    fn end_popovers(&mut self) {
+        if self.popup().is_some_and(|p| !p.rendered.get()) {
+            *self.popup_mut() = None;
+        }
+    }
     fn popup_mut(&mut self) -> &mut Option<Popup>;
     fn menu_focus(&self) -> &FocusHandle;
     fn cancel_menu_drag(&mut self) -> bool;
@@ -172,12 +178,7 @@ pub(crate) trait Menus: Sized + 'static {
         content: impl FnOnce() -> Div,
     ) -> Div {
         let open = self.popup().filter(|p| p.menu == menu);
-        let chevron = match menu {
-            Menu::Help | Menu::BandOptions => false,
-            #[cfg(debug_assertions)]
-            Menu::Balance(_) => false,
-            _ => true,
-        };
+        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions | Menu::Balance(_));
         let action = controls::action(id, cx, move |v, w, cx| {
             if v.popup().is_some_and(|p| p.menu == menu) {
                 v.close_menu(w);

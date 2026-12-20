@@ -218,18 +218,31 @@ impl Store {
     }
 }
 
+// Every surface subscribes to the same store. The callback owns only a weak
+// handle so closing a popover releases its resources immediately.
+type Listener = Box<dyn Fn(&State, Option<&str>, &mut gpui::AsyncApp) -> bool>;
+
 #[derive(Clone)]
 pub(super) struct Model {
     store: Rc<RefCell<Store>>,
-    views: Rc<RefCell<Vec<WeakEntity<View>>>>,
+    views: Rc<RefCell<Vec<Listener>>>,
     updates: Sender<Update>,
 }
 
 impl Global for Model {}
 
 impl Model {
-    pub fn attach(&self, view: WeakEntity<View>) -> State {
-        self.views.borrow_mut().push(view);
+    pub fn attach<V: 'static>(
+        &self,
+        view: WeakEntity<V>,
+        receive: fn(&mut V, State, Option<&str>, &mut gpui::Context<V>),
+    ) -> State {
+        self.views
+            .borrow_mut()
+            .push(Box::new(move |state, error, cx| {
+                view.update(cx, |view, cx| receive(view, state.clone(), error, cx))
+                    .is_ok()
+            }));
         self.store.borrow().state.clone()
     }
 
@@ -262,6 +275,30 @@ impl Model {
     }
 }
 
+impl View {
+    pub(super) fn receive(
+        &mut self,
+        state: State,
+        error: Option<&str>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let changed = self.apply_state(state, cx);
+        let expired = self
+            .notice
+            .as_ref()
+            .is_some_and(|n| Instant::now() >= n.expires);
+        if expired {
+            self.notice = None;
+        }
+        if let Some(error) = error {
+            self.notice(error, None);
+        }
+        if changed || expired || error.is_some() {
+            cx.notify();
+        }
+    }
+}
+
 pub(super) fn start(cx: &mut App) {
     let (updates, receiver) = async_channel::bounded(8);
     let model = Model {
@@ -276,25 +313,10 @@ pub(super) fn start(cx: &mut App) {
         while let Ok(event) = receiver.recv().await {
             let error = model.store.borrow_mut().receive(event);
             let state = model.store.borrow().state.clone();
-            model.views.borrow_mut().retain(|view| {
-                view.update(cx, |view, cx| {
-                    let changed = view.apply_state(state.clone(), cx);
-                    let expired = view
-                        .notice
-                        .as_ref()
-                        .is_some_and(|n| Instant::now() >= n.expires);
-                    if expired {
-                        view.notice = None;
-                    }
-                    if let Some(error) = &error {
-                        view.notice(error, None);
-                    }
-                    if changed || expired || error.is_some() {
-                        cx.notify();
-                    }
-                })
-                .is_ok()
-            });
+            model
+                .views
+                .borrow_mut()
+                .retain(|receive| receive(&state, error.as_deref(), cx));
         }
     })
     .detach();

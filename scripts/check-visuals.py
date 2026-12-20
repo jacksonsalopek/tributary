@@ -86,6 +86,35 @@ def main():
         capture("inline", win, 480, 690)
         capture("menu", win, 480, 690, (425, 573, 3))
         editor["key"]("Escape")
+        run("target/debug/tributary", "--quick-mixer")
+        quick = until("Missing Quick Mixer", lambda: editor["window"]("Quick Mixer"))
+        capture("quick", quick, 460, 248)
+        capture("quick-menu", quick, 460, 248, (418, 156, 1))
+        editor["key"]("Escape")
+        def click_quick(x, y):
+            run("xdotool", "mousemove", "--window", quick, x*scale, y*scale, "click", 1)
+
+        def muted():
+            return status()["mixer"]["applications"][0]["streams"][0]["muted"]
+
+        click_quick(379, 156)
+        until("Quick Mixer did not mute Player", muted)
+        assert not status()["mixer"]["outputs"][0]["muted"]
+        click_quick(379, 156)
+        until("Quick Mixer did not unmute Player", lambda: muted() is False)
+        click_quick(420, 78)
+        until("Quick Mixer did not mute Studio", lambda: status()["mixer"]["outputs"][0]["muted"])
+        assert not muted()
+        click_quick(420, 78)
+        until("Quick Mixer did not unmute Studio", lambda: not status()["mixer"]["outputs"][0]["muted"])
+        editor["key"]("Escape")
+        until("Quick Mixer stayed open", lambda: not editor["window"]("Quick Mixer"))
+        run("target/debug/tributary", "--quick-mixer")
+        quick = until("Quick Mixer did not reopen", lambda: editor["window"]("Quick Mixer"))
+        run("xdotool", "windowfocus", quick)
+        time.sleep(.3)
+        run("xdotool", "windowfocus", win)
+        until("Quick Mixer did not dismiss on focus loss", lambda: not editor["window"]("Quick Mixer"))
         device = call("create", "Broadcast Mix")
         monitor = call("monitor", device, output)
         until("Monitor did not connect", lambda: f"{device}/{monitor}" in status()["live_routes"])

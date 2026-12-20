@@ -1,11 +1,13 @@
 # Tributary
 
-Tributary has two independently launchable windows that share one background audio service.
+Tributary has two workspaces and a Quick Mixer panel that share one background audio service.
 
 - **Mixer** remembers a parametric EQ for each output. Choose the playback and input devices at the top of the window. App faders share the EQ panel. They sit beside the graph when there’s room and below it when more channels are visible. [Mixer window](docs/screenshots/mixer-compact.png)
 - **Routing** creates persistent virtual microphones and playback devices. Use it to connect sources, map channels and listen through monitors. Output EQ applies to playback on the chosen speakers or headphones. A virtual device keeps its original mix for recorders.
 
 Open either window from the tray menu or the Tributary launcher’s desktop actions. From a terminal, use `tributary --mixer` or `tributary --routing`. Running `tributary` opens Routing. A second launch brings the requested window forward. New installations enable the tray. Its visibility is saved in **Settings → General → Show system tray icon**. **Settings → Diagnostics** shows the audio backend and endpoint names.
+
+Use `tributary --quick-mixer` for a compact output picker, input selection when available, master volume, and application levels. Open a channel menu for stereo balance. Tab moves between controls. Escape cancels a gesture or dismisses a menu before it closes the panel. Switching to another window also closes it.
 
 Send an app's audio to **Tributary Audio**, then select **Tributary Audio** as the microphone in a call or recorder. Add an application as a source to capture it without changing that application's output picker. Use **Add Monitor** to send the mix to headphones, speakers or a virtual output. Sunshine sinks appear here whenever they’re available in Mixer.
 

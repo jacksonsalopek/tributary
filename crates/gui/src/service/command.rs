@@ -7,6 +7,31 @@ pub(crate) enum Playback {
     Output(String),
 }
 
+impl Playback {
+    pub(crate) fn has_balance(&self, state: &super::State) -> bool {
+        let Some(m) = &state.status.mixer else {
+            return false;
+        };
+        match self {
+            Self::Output(key) => {
+                m.selected_output.as_ref() == Some(key)
+                    && m.outputs
+                        .iter()
+                        .any(|o| &o.key == key && o.balance.is_some())
+            }
+            Self::Application(key) => m
+                .applications
+                .iter()
+                .any(|a| &a.key == key && a.streams.iter().any(|s| s.balance.is_some())),
+            Self::Stream(key) => m
+                .applications
+                .iter()
+                .flat_map(|a| &a.streams)
+                .any(|s| &s.key == key && s.balance.is_some()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Command {
     Gain(Playback, f32),

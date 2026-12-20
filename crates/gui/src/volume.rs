@@ -169,6 +169,10 @@ impl Drag {
         };
     }
 
+    pub(crate) fn available(&self, state: &crate::service::State) -> bool {
+        self.target.gain(state).is_some()
+    }
+
     pub(super) fn still_current(&self, config: &Config) -> bool {
         match &self.target {
             Target::Route { device, route } => {

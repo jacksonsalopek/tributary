@@ -1,4 +1,4 @@
-use super::{APP_ID, View, WindowRoot};
+use super::{APP_ID, View, WindowRoot, compact::Compact};
 use gio::prelude::*;
 use gpui::{
     App, AppContext, Application, Bounds, Global, WindowBounds, WindowHandle, WindowOptions, px,
@@ -30,6 +30,7 @@ impl Workspace {
 #[derive(Default)]
 struct Windows {
     routing: Option<WindowHandle<WindowRoot>>,
+    quick: Option<WindowHandle<Compact>>,
     mixer: Option<WindowHandle<WindowRoot>>,
 }
 impl Global for Windows {}
@@ -84,26 +85,80 @@ pub(super) fn open(workspace: Workspace, cx: &mut App) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Request {
+    Editor(Workspace),
+    Quick,
+}
+
+impl Request {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Editor(w) => w.action(),
+            Self::Quick => "quick-mixer",
+        }
+    }
+
+    fn open(self, cx: &mut App) {
+        if let Self::Editor(w) = self {
+            return open(w, cx);
+        }
+        if let Some(panel) = cx.global::<Windows>().quick
+            && panel
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        let bounds = Bounds::centered(None, size(px(460.), px(crate::compact::BASE_HEIGHT)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(360.), px(crate::compact::BASE_HEIGHT))),
+            kind: gpui::WindowKind::PopUp,
+            titlebar: None,
+            ..Default::default()
+        };
+        match cx.open_window(options, |window, cx| {
+            window.set_app_id(APP_ID);
+            window.set_window_title("Tributary Quick Mixer");
+            let panel = cx.new(|cx| Compact::live(window, cx));
+            window.focus(&panel.read(cx).focus);
+            panel
+        }) {
+            Ok(panel) => {
+                cx.global_mut::<Windows>().quick = Some(panel);
+                cx.activate(true);
+            }
+            Err(error) => eprintln!("Could not open Quick Mixer: {error}"),
+        }
+    }
+}
+
 pub(super) fn run() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let first = match args.as_slice() {
-        [] | ["--routing"] => Workspace::Routing,
-        ["--mixer"] => Workspace::Mixer,
+        [] | ["--routing"] => Request::Editor(Workspace::Routing),
+        ["--mixer"] => Request::Editor(Workspace::Mixer),
+        ["--quick-mixer"] => Request::Quick,
         #[cfg(debug_assertions)]
         ["--gallery"] => return crate::gallery::run(),
         ["-h" | "--help"] => {
-            println!("tributary [--mixer | --routing]");
+            println!("tributary [--quick-mixer | --mixer | --routing]");
             return;
         }
         _ => {
-            eprintln!("Usage: tributary [--mixer | --routing]");
+            eprintln!("Usage: tributary [--quick-mixer | --mixer | --routing]");
             std::process::exit(2);
         }
     };
     let registration = gio::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
     let requests = Rc::new(RefCell::new(VecDeque::new()));
-    for workspace in [Workspace::Routing, Workspace::Mixer] {
+    for workspace in [
+        Request::Editor(Workspace::Routing),
+        Request::Editor(Workspace::Mixer),
+        Request::Quick,
+    ] {
         let action = gio::SimpleAction::new(workspace.action(), None);
         let requests = requests.clone();
         action.connect_activate(move |_, _| requests.borrow_mut().push_back(workspace));
@@ -111,7 +166,11 @@ pub(super) fn run() {
     }
     registration.connect_activate({
         let requests = requests.clone();
-        move |_| requests.borrow_mut().push_back(Workspace::Routing)
+        move |_| {
+            requests
+                .borrow_mut()
+                .push_back(Request::Editor(Workspace::Routing))
+        }
     });
     if registration.register(gio::Cancellable::NONE).is_ok() && registration.is_remote() {
         registration.activate_action(first.action(), None);
@@ -145,7 +204,7 @@ pub(super) fn run() {
                 }
             })
             .detach();
-            open(first, cx);
+            first.open(cx);
             cx.spawn(async move |cx| {
                 let _registration = registration;
                 let glib = gio::glib::MainContext::default();
@@ -154,7 +213,7 @@ pub(super) fn run() {
                         glib.iteration(false);
                     }
                     for workspace in requests.borrow_mut().drain(..) {
-                        let _ = cx.update(|cx| open(workspace, cx));
+                        let _ = cx.update(|cx| workspace.open(cx));
                     }
                     gpui::Timer::after(Duration::from_millis(40)).await;
                 }

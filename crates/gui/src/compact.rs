@@ -1,15 +1,16 @@
 //! Compact playback controls shared by the gallery and desktop popover.
 use crate::{
-    TextInput, column, controls, glyph, heading, icons,
+    TextInput, Workspace, column, controls, glyph, heading, icons,
     mixer::{
         BalanceDrag, MuteIcon, PlaybackControls,
         balance::{self, BalanceControl},
         menu::{Menu, Menus, Popup},
     },
     palette, row,
-    service::{Command, Playback, State},
+    service::{Command, Model, Playback, State},
     subdued, ui,
     volume::{self, Target, Volume},
+    windows,
 };
 use gpui::{
     Axis, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Window, div,
@@ -17,7 +18,10 @@ use gpui::{
 };
 use tributary_sdk::mixer::PlaybackApp;
 
+pub(crate) const BASE_HEIGHT: f32 = 248.;
+
 pub(crate) struct Compact {
+    extra_rows: usize,
     pub state: State,
     pub focus: FocusHandle,
     popup: Option<Popup>,
@@ -25,12 +29,15 @@ pub(crate) struct Compact {
     balance: Option<BalanceDrag>,
     entry: Option<(Playback, Entity<TextInput>)>,
     error: Option<String>,
+    #[cfg(debug_assertions)]
     pub inline: bool,
+    model: Option<Model>,
 }
 
 impl Compact {
     pub fn new(state: State, cx: &mut Context<Self>) -> Self {
         Self {
+            extra_rows: 0,
             state,
             focus: cx.focus_handle(),
             popup: None,
@@ -38,13 +45,81 @@ impl Compact {
             balance: None,
             entry: None,
             error: None,
+            #[cfg(debug_assertions)]
             inline: true,
+            model: None,
         }
+    }
+
+    pub fn live(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let model = cx.global::<Model>().clone();
+        let state = model.attach(cx.weak_entity(), Self::receive);
+        let mut panel = Self::new(state, cx);
+        panel.model = Some(model);
+        cx.observe_window_activation(window, |v, w, _| {
+            if !w.is_window_active() {
+                v.cancel_volume();
+                v.cancel_balance();
+                w.remove_window();
+            }
+        })
+        .detach();
+        panel
+    }
+
+    fn receive(&mut self, state: State, error: Option<&str>, cx: &mut Context<Self>) {
+        let changed = self.state.status.mixer != state.status.mixer
+            || self.state.status.endpoints != state.status.endpoints
+            || self.state.status.connected != state.status.connected
+            || self.state.status.error != state.status.error
+            || self.state.generation != state.generation
+            || self.state.applying() != state.applying();
+        if self.volume.as_ref().is_some_and(|d| !d.available(&state)) {
+            self.volume = None;
+        }
+        if self.balance.as_ref().is_some_and(|d| !d.available(&state)) {
+            self.balance = None;
+        }
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|(key, _)| !key.has_balance(&state))
+        {
+            self.entry = None;
+        }
+        self.state = state;
+        if error.is_some() {
+            self.error = Some("Audio change failed. Check the device in Mixer.".into());
+        }
+        if changed || error.is_some() {
+            cx.notify();
+        }
+    }
+
+    fn footer(&self, cx: &Context<Self>) -> Div {
+        row()
+            .flex_shrink_0()
+            .children([Workspace::Mixer, Workspace::Routing].into_iter().map(|w| {
+                let label = if w == Workspace::Mixer {
+                    "Open Mixer"
+                } else {
+                    "Open Routing"
+                };
+                controls::button(label, label, cx, move |_, window, cx| {
+                    cx.defer(move |cx| windows::open(w, cx));
+                    window.remove_window();
+                })
+                .flex_1()
+                .text_center()
+            }))
     }
 
     fn app_row(&self, app: &PlaybackApp, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let key = &app.key;
-        let balance = app.streams.iter().find_map(|s| s.balance);
+        let mut values = app.streams.iter().filter_map(|s| s.balance);
+        let balance = values
+            .next()
+            .map(|first| values.all(|x| (x - first).abs() < 0.0001).then_some(first));
         row()
             .id(gpui::SharedString::from(key.clone()))
             .flex_shrink_0()
@@ -78,15 +153,47 @@ impl Compact {
                     || {
                         ui::labeled_row("Balance", ui::LabelRow::Compact)
                             .w(px(210.))
-                            .child(self.balance_control(
-                                key,
-                                Some(value),
-                                Playback::Application,
-                                cx,
-                            ))
+                            .child(self.balance_control(key, value, Playback::Application, cx))
                     },
                 ))
             })
+    }
+
+    fn has_input(&self) -> bool {
+        let status = &self.state.status;
+        status.mixer.as_ref().is_some_and(|m| m.can_select_input)
+            && status
+                .endpoints
+                .iter()
+                .any(|e| e.kind == tributary_sdk::EndpointKind::Input)
+    }
+
+    // Reserve the first player row even when idle. Longer lists scroll in place.
+    fn fit_panel(&mut self, window: &mut Window) {
+        if self.model.is_none()
+            || self.volume.is_some()
+            || self.balance.is_some()
+            || self.popup.is_some()
+        {
+            return;
+        }
+        let apps = self
+            .state
+            .status
+            .mixer
+            .as_ref()
+            .map_or(0, |m| m.applications.len());
+        let rows = apps.saturating_sub(1).min(5)
+            + usize::from(self.has_input())
+            + usize::from(self.entry.is_some())
+            + usize::from(self.error.is_some());
+        if self.extra_rows != rows {
+            self.extra_rows = rows;
+            window.resize(gpui::size(
+                window.viewport_size().width,
+                px(BASE_HEIGHT + rows as f32 * 40.),
+            ));
+        }
     }
 
     fn playback(&self, cx: &Context<Self>) -> Div {
@@ -110,6 +217,9 @@ impl Compact {
                         self.control_hints(),
                     )),
             )
+            .when(selected.is_none(), |c| {
+                c.child(subdued("Connect an output to control playback."))
+            })
             .when_some(selected, |c, out| {
                 c.child(
                     row()
@@ -130,9 +240,27 @@ impl Compact {
                         }),
                 )
             })
+            .when(self.has_input(), |c| {
+                c.child(row().child(heading("Input")).child(self.device_picker(
+                    true,
+                    mixer,
+                    &status.endpoints,
+                    false,
+                    cx,
+                )))
+            })
             .child(ui::separator(Axis::Horizontal))
             .child(heading("Applications"))
-            .children(mixer.applications.iter().map(|app| self.app_row(app, cx)))
+            .when(mixer.applications.is_empty(), |c| {
+                c.child(subdued("No apps playing"))
+            })
+            .child(
+                column()
+                    .min_h_0()
+                    .id("quick-players")
+                    .overflow_y_scroll()
+                    .children(mixer.applications.iter().map(|app| self.app_row(app, cx))),
+            )
             .when_some(self.entry.as_ref(), |c, (_, input)| {
                 c.child(
                     row()
@@ -166,9 +294,12 @@ impl Compact {
         match e.keystroke.key.as_str() {
             "escape" => {
                 if !self.cancel_volume() && !self.cancel_balance() {
-                    self.entry = None;
-                    self.error = None;
-                    window.focus(&self.focus);
+                    if self.entry.take().is_none() && self.model.is_some() {
+                        window.remove_window();
+                    } else {
+                        self.error = None;
+                        window.focus(&self.focus);
+                    }
                 }
             }
             "enter" if self.entry.is_some() => self.submit(window, cx),
@@ -201,7 +332,15 @@ impl PlaybackControls for Compact {
         self.popup.is_none() && self.volume.is_none() && self.balance.is_none()
     }
     fn mixer_command(&mut self, command: Command) -> bool {
-        crate::gallery::apply(&mut self.state, command)
+        #[cfg(debug_assertions)]
+        if self.model.is_none() {
+            return crate::gallery::apply(&mut self.state, command);
+        }
+        let Some(model) = &self.model else {
+            return false;
+        };
+        self.error = model.command(command).err().map(str::to_owned);
+        self.error.is_none()
     }
 }
 
@@ -234,7 +373,11 @@ impl Volume for Compact {
         &mut self.volume
     }
     fn current_gain(&self, target: &Target) -> Option<f32> {
-        target.gain(&self.state)
+        let observed = target.gain(&self.state)?;
+        if let (Some(model), Target::Live(control)) = (&self.model, target) {
+            return Some(model.pending_gain(control).unwrap_or(observed));
+        }
+        Some(observed)
     }
     fn set_gain(&mut self, target: &Target, expected: f32, gain: f32) -> bool {
         let Target::Live(control) = target else {
@@ -247,8 +390,12 @@ impl Volume for Compact {
 }
 
 impl gpui::Render for Compact {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        column()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_panel(window);
+        self.begin_popovers();
+        let body = self.playback(cx);
+        self.end_popovers();
+        let root = column()
             .size_full()
             .p_3()
             .text_sm()
@@ -263,7 +410,16 @@ impl gpui::Render for Compact {
             })
             .on_key_down(cx.listener(Self::key))
             .child(self.balance_events(cx))
-            .child(ui::panel(palette().panel).p_3().child(self.playback(cx)))
-            .child(crate::gallery::examples(self, cx))
+            .child(
+                ui::panel(palette().panel)
+                    .min_h_0()
+                    .p_3()
+                    .child(body.min_h_0()),
+            );
+        #[cfg(debug_assertions)]
+        if self.model.is_none() {
+            return root.child(crate::gallery::examples(self, cx));
+        }
+        root.child(div().flex_1()).child(self.footer(cx))
     }
 }
