@@ -93,7 +93,7 @@ impl ControlChanges {
         }
     }
 
-    fn mark(&self) {
+    pub(super) fn mark(&self) {
         if !self.dirty.replace(true) {
             self.wake.refresh();
         }
@@ -617,6 +617,7 @@ impl Graph {
         let mut applications: Vec<_> = apps.into_values().collect();
         applications.sort_by(|a, b| a.name.cmp(&b.name));
         MixerState {
+            capture_links: self.capture_links(),
             inputs,
             output_reason: metadata
                 .output_priority

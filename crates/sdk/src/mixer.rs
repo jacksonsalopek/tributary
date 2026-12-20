@@ -37,6 +37,9 @@ pub struct MixerState {
     /// Physical inputs, including those with read-only controls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<CaptureInput>,
+    /// Direct sources linked to running capture streams visible to this daemon.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture_links: Vec<CaptureLink>,
     /// The active desktop output, including policy fallback after an unplug.
     pub selected_output: Option<String>,
     /// Present only for a confirmed selection requested by Tributary.
@@ -57,6 +60,27 @@ pub struct MixerState {
 pub enum SelectionReason {
     Connected,
     Fallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptureLink {
+    /// Name advertised by the application. May be unknown or unverified.
+    pub application: Option<String>,
+    /// Source node name, followed by its display label.
+    pub source: String,
+    pub name: String,
+    pub kind: CaptureKind,
+}
+
+/// A link does not establish what a client does with the audio it receives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureKind {
+    Input,
+    Virtual,
+    System,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,7 +238,13 @@ mod tests {
     fn capture_controls_are_optional_and_keep_unknown_distinct_from_silent() {
         let mut mixer: MixerState =
             serde_json::from_str(r#"{"outputs":[],"applications":[]}"#).unwrap();
-        assert!(mixer.inputs.is_empty());
+        assert!(mixer.inputs.is_empty() && mixer.capture_links.is_empty());
+        mixer.capture_links.push(CaptureLink {
+            application: None,
+            source: "mic".into(),
+            name: "Desk".into(),
+            kind: CaptureKind::Input,
+        });
         mixer.inputs.push(CaptureInput {
             key: "mic".into(),
             gain: Some(0.),

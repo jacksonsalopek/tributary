@@ -34,9 +34,10 @@ def wait(test, description):
 
 def endpoint(name, source=False):
     role = "Audio/Source" if source else "Audio/Sink"
-    run("pw-cli", "create-node", "adapter", f'''{{ factory.name=support.null-audio-sink
+    factory = "audiotestsrc" if source else "support.null-audio-sink"
+    run("pw-cli", "create-node", "adapter", f'''{{ factory.name={factory}
         node.name={name} node.description="Studio" media.class={role}
-        audio.position=[ FL FR ] device.id=9051 object.linger=true }}''')
+        audio.channels=2 audio.position=[ FL FR ] device.id=9051 object.linger=true }}''')
     return audio["await_graph"](f"Missing {name}", lambda objects: next((
         o["id"] for o in objects if o["type"] == "PipeWire:Interface:Node" and
         audio["properties"](o).get("node.name") == name), None))
@@ -80,6 +81,41 @@ def check_inputs():
     print("Independent input gain, mute, invalid targets and external readback passed", flush=True)
 
 
+def check_capture():
+    def listen(name, target, extra=""):
+        return audio["running"](["pw-cat", "--record", "--target", target, *audio["PCM"],
+            "--properties", f"{{ application.name={name} node.name={name} {extra} }}", "-"],
+            stdout=subprocess.DEVNULL)
+
+    def links(m):
+        return {(c["application"], c["source"], c["kind"]) for c in m.get("capture_links", [])}
+
+    recording = ("Recorder", "phones", "system")
+    call_link = ("Call", "mic", "input")
+    with listen("Recorder", "phones", "stream.capture.sink=true"):
+        wait(lambda m: links(m) == {recording}, "System capture")
+        with listen("Call", "mic"):
+            wait(lambda m: links(m) == {recording, call_link}, "Simultaneous mic and system capture")
+            call("input-mute", "mic", "true")
+            wait(lambda m: links(m) == {recording, call_link} and
+                 any(i["key"] == "mic" and i["muted"] for i in m["inputs"]), "Muted mic remains linked")
+            call("input-mute", "mic", "false")
+        wait(lambda m: links(m) == {recording}, "Call client did not disappear")
+    wait(lambda m: not links(m), "Recorder did not disappear")
+    mix = call("create", "Test mix")
+    try:
+        source = f"tributary.{mix}.source"
+        audio["await_graph"]("Virtual source missing", lambda objects: any(
+            audio["properties"](n).get("node.name") == source for n in objects))
+        with listen("Voice", source), listen("Recorder", "mic"):
+            wait(lambda m: links(m) == {("Voice", source, "virtual"), ("Recorder", "mic", "input")},
+                 "Virtual and physical capture should exclude internal metering")
+        wait(lambda m: not links(m), "Virtual client did not disappear")
+    finally:
+        call("delete", mix)
+    print("System, virtual and microphone capture, mute and disconnect passed", flush=True)
+
+
 def measure(name, left, right):
     peaks = audio["record_stereo_peak"](name, physical_ports=True)
     if abs(peaks[0]-left) >= .003 or abs(peaks[1]-right) >= .003:
@@ -107,6 +143,7 @@ with ExitStack() as stack:
     wait(lambda m: m["selected_input"] == "usb-mic" and m.get("input_reason") == "connected", "Connect microphone")
     assert status()["selected_output"] == "phones"
     check_inputs()
+    check_capture()
     run("pw-cli", "destroy", phones)
     wait(lambda m: m["selected_output"] == "desk", "Fallback after unplug")
     assert status()["selected_input"] == "usb-mic"

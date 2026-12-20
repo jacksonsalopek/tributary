@@ -1,3 +1,4 @@
+mod capture;
 mod equalizer;
 pub(crate) mod mixer;
 mod priority;
@@ -201,6 +202,7 @@ impl Metadata {
 struct Graph {
     index: OnceCell<GraphIndex>,
     streams: BTreeMap<u32, mixer::MixerNode>,
+    captures: BTreeMap<u32, capture::CaptureNode>,
     outputs: BTreeMap<u32, mixer::MixerNode>,
     inputs: BTreeMap<u32, mixer::MixerNode>,
     devices: BTreeMap<u32, mixer::MixerDevice>,
@@ -1083,6 +1085,23 @@ fn session(
                 return;
             }
             let mut graph = add.borrow_mut();
+            if global.type_ == ObjectType::Node
+                && props.get("media.class") == Some("Stream/Input/Audio")
+                && !props.get("node.name").is_some_and(|name| {
+                    name.starts_with("tributary.meter.")
+                        || name.starts_with("tributary.jack-meter.")
+                })
+                && global
+                    .permissions
+                    .contains(pw::permissions::PermissionFlags::X)
+                && let Some(registry) = registry_weak.upgrade()
+                && let Ok(node) = registry.bind(global)
+            {
+                graph.captures.insert(
+                    global.id,
+                    capture::CaptureNode::new(node, controls_add.clone()),
+                );
+            }
             if global.type_ == ObjectType::Device
                 && props.get("media.class") == Some("Audio/Device")
                 && global
@@ -1171,6 +1190,7 @@ fn session(
             }
             let mut graph = remove.borrow_mut();
             graph.streams.remove(&id);
+            graph.captures.remove(&id);
             graph.outputs.remove(&id);
             graph.inputs.remove(&id);
             if graph.devices.remove(&id).is_some() {
