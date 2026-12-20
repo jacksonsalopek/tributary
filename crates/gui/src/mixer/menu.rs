@@ -1,14 +1,12 @@
 //! Shared, mutually exclusive popovers for the mixer and expanded EQ.
-use crate::{
-    View, column, controls, glyph, heading, icons, palette, row, service::Playback, subdued,
-};
+use crate::theme::metrics::CONTROL;
+use crate::ui;
+use crate::{View, column, controls, glyph, heading, icons, palette, service::Playback, subdued};
 use gpui::{
     Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, rgb,
 };
 use std::{cell::Cell, rc::Rc};
-
-const TRIGGER_HEIGHT: f32 = 30.;
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Menu {
@@ -140,7 +138,7 @@ impl View {
         .min_w_0()
         .gap_1()
         .px_2()
-        .h(px(TRIGGER_HEIGHT))
+        .h(CONTROL)
         .rounded_md()
         .when(open.is_none(), |b| b.hover(|s| s.bg(rgb(palette().hover))));
         let trigger = trigger(action)
@@ -206,17 +204,13 @@ impl Popup {
         // trigger should dismiss this one and open the next in the same click.
         let anchor = Rc::new(Cell::new(None));
         let measured = anchor.clone();
-        let panel = column()
+        let panel = ui::panel(palette().card)
             .id(SharedString::from(format!("mixer-menu-{id}")))
             .track_focus(&self.focus)
             .occlude()
             .max_h(px(342.))
             .overflow_y_scroll()
-            .rounded_lg()
             .shadow_lg()
-            .border_1()
-            .border_color(rgb(palette().border))
-            .bg(rgb(palette().card))
             .text_color(rgb(palette().text))
             .text_sm()
             .p_1()
@@ -245,7 +239,7 @@ impl Popup {
                 } else {
                     gpui::Corner::TopLeft
                 })
-                .offset(point(px(0.), px(TRIGGER_HEIGHT + 8.)))
+                .offset(point(px(0.), CONTROL + px(8.)))
         };
         wrapper
             .when(!context, |wrapper| {
@@ -333,17 +327,9 @@ pub(crate) fn segment(
 }
 
 pub(crate) fn segments() -> Div {
-    row()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded_md()
-        .bg(rgb(palette().background))
+    ui::action_group(ui::Group::Toolbar)
 }
 
 pub(crate) fn divider() -> Div {
-    div()
-        .w(px(1.))
-        .h(px(16.))
-        .flex_shrink_0()
-        .bg(rgb(palette().border))
+    ui::separator(gpui::Axis::Vertical).h(px(16.))
 }

@@ -1102,14 +1102,9 @@ impl View {
             .eq
             .selected(&output.key)
             .min(eq.bands.len().saturating_sub(1));
-        column()
-            .gap_0()
+        crate::ui::panel(palette().panel)
             .flex_shrink_0()
             .overflow_hidden()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(palette().border))
-            .bg(rgb(palette().panel))
             .child(self.eq_toolbar(output, eq, cx))
             .child(compose(
                 div()

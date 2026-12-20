@@ -1,5 +1,7 @@
 use super::split::Limits;
 use super::*;
+use crate::theme::metrics::CONTROL;
+use crate::ui::{LabelRow, labeled_row};
 use crate::{EndpointKind, app_icons::Identity, volume::fader};
 use gpui::Axis;
 use std::collections::{HashMap, HashSet};
@@ -191,7 +193,7 @@ impl View {
             // A stream may expose gain and routing without writable mute.
             return row()
                 .id("channel")
-                .size(px(30.))
+                .size(CONTROL)
                 .justify_center()
                 .child(icon)
                 .when(self.show_workspace_hints(), |b| {
@@ -272,11 +274,12 @@ impl View {
                 })
                 .when_some(balance, |c, b| {
                     c.child(
-                        row()
-                            .justify_between()
-                            .pl_2()
-                            .child(subdued("Balance"))
-                            .child(self.balance_control(&app.key, b, Playback::Application, cx)),
+                        labeled_row("Balance", LabelRow::Compact).child(self.balance_control(
+                            &app.key,
+                            b,
+                            Playback::Application,
+                            cx,
+                        )),
                     )
                 })
                 .when(persistent_app_key(&app.key), |c| {
@@ -327,11 +330,12 @@ impl View {
                 .child(subdued(details).px_2().pb_1().text_xs())
                 .when_some(s.balance, |c, b| {
                     c.child(
-                        row()
-                            .justify_between()
-                            .pl_2()
-                            .child(subdued("Balance"))
-                            .child(self.balance_control(&s.key, Some(b), Playback::Stream, cx)),
+                        labeled_row("Balance", LabelRow::Compact).child(self.balance_control(
+                            &s.key,
+                            Some(b),
+                            Playback::Stream,
+                            cx,
+                        )),
                     )
                 })
                 .when(s.can_route, |c| {
@@ -348,7 +352,7 @@ impl View {
     fn idle_strip(&self, name: &str, icon: Identity, status: &'static str) -> Div {
         let icon = row()
             .id("idle-channel")
-            .size(px(30.))
+            .size(CONTROL)
             .justify_center()
             .child(icon.mixer_icon(false))
             .when(self.show_workspace_hints(), |b| {

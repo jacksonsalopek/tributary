@@ -1,5 +1,6 @@
 use super::*;
 use crate::controls::{glyph, hint, icon_button};
+use crate::theme::metrics::CONTROL;
 use tributary_sdk::spectrum::{FFT_SIZES, WindowFunction};
 
 impl View {
@@ -36,7 +37,7 @@ impl View {
                 history = history.child(
                     div()
                         .id(id)
-                        .size(px(30.))
+                        .size(CONTROL)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -71,7 +72,7 @@ impl View {
         .items_center()
         .gap_2()
         .px_1()
-        .h(px(30.))
+        .h(CONTROL)
         .rounded_md()
         .hover(|s| s.bg(rgb(palette().hover)))
         .when(hints, |b| {

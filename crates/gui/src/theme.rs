@@ -1,4 +1,5 @@
 mod gtk;
+pub(crate) mod metrics;
 mod preferences;
 mod resolve;
 pub use preferences::{ColorMode, Preferences, ThemeSource};

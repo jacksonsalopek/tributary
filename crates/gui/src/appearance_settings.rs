@@ -1,3 +1,4 @@
+use crate::ui::{self, LabelRow, setting_label};
 use crate::{
     Dialog, TextInput, View, column, controls, heading, hint, palette, primary, row, subdued,
     switch,
@@ -38,29 +39,15 @@ fn parse_color(value: &str) -> Option<u32> {
 }
 
 fn divider() -> Div {
-    div().flex_shrink_0().h(px(1.)).bg(rgb(palette().border))
-}
-
-fn setting_label(label: &'static str) -> Div {
-    div().font_weight(FontWeight::MEDIUM).child(label)
+    ui::separator(gpui::Axis::Horizontal)
 }
 
 fn setting_row(label: &'static str, detail: Option<&'static str>) -> Div {
-    row().min_h(px(44.)).gap_3().justify_between().child(
-        column()
-            .flex_1()
-            .gap_1()
-            .child(setting_label(label))
-            .when_some(detail, |col, detail| col.child(subdued(detail).text_xs())),
-    )
+    ui::labeled_row(label, LabelRow::Setting(detail))
 }
 
 fn segments() -> Div {
-    row()
-        .gap_0()
-        .p(px(3.))
-        .rounded_md()
-        .bg(rgb(palette().control))
+    ui::action_group(ui::Group::Settings)
 }
 
 fn segment(

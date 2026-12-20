@@ -1,5 +1,6 @@
 use super::*;
 use crate::controls::{glyph, icon_button};
+use crate::theme::metrics::CONTROL;
 
 const CARD_WIDTH: f32 = 516.;
 const COMPACT_WIDTH: f32 = 458.;
@@ -343,7 +344,7 @@ impl View {
             Menu::BandOptions,
             cx,
             |b| {
-                b.size(px(30.))
+                b.size(CONTROL)
                     .justify_center()
                     .px_0()
                     .when(hints, |b| b.tooltip(controls::hint("Band options")))
@@ -412,7 +413,7 @@ impl View {
                 .is_some_and(|s| s.config.bypass_output_processing);
         let dismiss = key.to_owned();
         let actions = row()
-            .h(px(30.))
+            .h(CONTROL)
             .gap_0()
             .when(listen, |r| {
                 let audition = self.eq.audition.as_ref();

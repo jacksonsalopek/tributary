@@ -1,4 +1,5 @@
 use super::{View, palette};
+use crate::theme::metrics::{CONTROL, CONTROL_RADIUS, GLYPH};
 use gpui::{
     App, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
@@ -98,7 +99,7 @@ impl gpui::Render for Tip {
             .px(padding)
             .py_1()
             .bg(rgb(palette().card))
-            .rounded_md()
+            .rounded(CONTROL_RADIUS)
             .border_1()
             .border_color(rgb(palette().border))
             .text_color(rgb(palette().text))
@@ -153,7 +154,7 @@ pub fn glyph(path: &'static str) -> gpui::Svg {
     gpui::svg()
         .path(path)
         .text_color(rgb(palette().muted))
-        .size(px(16.))
+        .size(GLYPH)
         .flex_shrink_0()
 }
 
@@ -167,9 +168,9 @@ pub fn icon_button(
 ) -> Stateful<Div> {
     action(id, cx, callback)
         .group("icon-button")
-        .size(px(30.))
+        .size(CONTROL)
         .flex_shrink_0()
-        .rounded_md()
+        .rounded(CONTROL_RADIUS)
         .flex()
         .items_center()
         .justify_center()
@@ -240,7 +241,7 @@ pub fn switch_with_palette(
         .group("switch")
         .focus(move |style| style.border_color(rgb(colors.accent)))
         .w(px(36.))
-        .h(px(30.))
+        .h(CONTROL)
         .flex_shrink_0()
         .rounded_full()
         .flex()

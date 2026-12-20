@@ -1,3 +1,5 @@
+use crate::theme::metrics::CONTROL;
+use crate::ui::{Edge, bar};
 mod balance;
 pub(super) use balance::BalanceDrag;
 mod console;
@@ -196,7 +198,7 @@ impl View {
         .flex()
         .items_center()
         .justify_center()
-        .size(px(30.))
+        .size(CONTROL)
         .flex_shrink_0()
         .rounded_md()
         .hover(|s| s.bg(rgb(palette().hover)))
@@ -301,14 +303,7 @@ impl View {
     pub(super) fn mixer(&mut self, width: Pixels, height: Pixels, cx: &mut Context<Self>) -> Div {
         let compact = width < px(620.);
         let hints = self.show_workspace_hints();
-        let mut header = row()
-            .px_3()
-            .py_2()
-            .gap_1()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(palette().border))
-            .child(heading("Mixer").text_lg().flex_shrink_0().mr_1());
+        let mut header = bar(Edge::Bottom).child(heading("Mixer").text_lg().flex_shrink_0().mr_1());
         let mut body = column()
             .id("mixer-scroll")
             .flex_1()
@@ -317,13 +312,7 @@ impl View {
             .py_2()
             .gap_2()
             .overflow_y_scroll();
-        let mut master = row()
-            .px_3()
-            .py_2()
-            .gap_1()
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(rgb(palette().border));
+        let mut master = bar(Edge::Top);
         if let Some((mixer, config)) = self
             .state
             .status
@@ -441,7 +430,7 @@ impl View {
                 .justify_center()
                 .flex_shrink_0()
                 .gap_1()
-                .h(px(30.))
+                .h(CONTROL)
                 .px_1()
                 .rounded_md()
                 .hover(|s| s.bg(rgb(palette().hover)))

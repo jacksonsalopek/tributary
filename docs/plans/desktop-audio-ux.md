@@ -36,10 +36,10 @@ Prepare the existing GPUI controls for reuse before building Quick Mixer. Migrat
 
 Start with the layouts already repeated across the GUI. Extract each pattern together with its existing uses so the first comparison is against a working screen.
 
-- [ ] [Capture the current layouts](ui-consistency.md#comparing-layouts). Move the [row, column and text helpers](../../crates/gui/src/main.rs) into shared modules. Give recurring gaps, insets, corner radii, control heights and text styles names alongside the [theme](../../crates/gui/src/theme.rs). Preserve the existing values and scaling behavior.
-- [ ] Share the [Mixer header and master bar](../../crates/gui/src/mixer.rs) layout. Both repeat the same padding, gap and shrinking rules. Let the caller choose the separator edge and supply the controls.
-- [ ] Extract the repeated app and stream balance rows in the [channel menus](../../crates/gui/src/mixer/console.rs). Reuse their label and trailing control arrangement in [Settings](../../crates/gui/src/appearance_settings.rs), preserving the taller rows and optional description there.
-- [ ] Apply the [layout guidelines](ui-consistency.md#layout-primitives) to repeated panel frames, section headers, separators and action groups. Keep specialized geometry local. Migrate existing screens before composing Quick Mixer.
+- [x] [Capture the current layouts](ui-consistency.md#comparing-layouts). Move the [row, column and text helpers](../../crates/gui/src/ui.rs) into shared modules. Give recurring gaps, insets, corner radii, control heights and text styles names alongside the [theme](../../crates/gui/src/theme/metrics.rs). Preserve the existing values and scaling behavior.
+- [x] Share the [Mixer header and master bar](../../crates/gui/src/mixer.rs) layout. Both repeat the same padding, gap and shrinking rules. Let the caller choose the separator edge and supply the controls.
+- [x] Extract the repeated app and stream balance rows in the [channel menus](../../crates/gui/src/mixer/console.rs). Reuse their label and trailing control arrangement in [Settings](../../crates/gui/src/appearance_settings.rs), preserving the taller rows and optional description there.
+- [x] Apply the [layout guidelines](ui-consistency.md#layout-primitives) to repeated panel frames, section headers, separators and action groups. Keep specialized geometry local. Migrate existing screens before composing Quick Mixer.
 
 **Layout check** — show the compact menu row and the taller settings row side by side in the gallery. Test a long label and a narrow container. The trailing control must stay visible and operable. Compare both screens with their original captures and verify that the shared spacing and alignment rules now have a single definition.
 

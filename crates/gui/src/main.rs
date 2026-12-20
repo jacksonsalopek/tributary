@@ -13,10 +13,12 @@ mod service;
 mod shortcuts;
 mod sidebar;
 mod theme;
+mod ui;
 mod volume;
 mod windows;
 mod wiring;
 use theme::palette;
+use ui::{column, heading, row, section, subdued};
 use windows::Workspace;
 
 use controls::{glyph, hint, icon_button, icons, switch};
@@ -699,34 +701,7 @@ fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> Choi
     }
 }
 
-fn column() -> gpui::Div {
-    div().flex().flex_col().gap_2().min_w_0()
-}
-
-fn row() -> gpui::Div {
-    div().flex().items_center().gap_2().min_w_0()
-}
-
-fn heading(label: impl Into<gpui::SharedString>) -> gpui::Div {
-    div()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(label.into())
-}
-
-fn subdued(label: impl Into<gpui::SharedString>) -> gpui::Div {
-    div().text_color(rgb(palette().muted)).child(label.into())
-}
-
 const INACTIVE_ROUTE_OPACITY: f32 = 0.70;
-
-fn patch_node() -> gpui::Div {
-    column()
-        .gap_0()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette().border))
-        .bg(rgb(palette().card))
-}
 
 fn channel_bank(id: &'static str, count: usize) -> gpui::Stateful<gpui::Div> {
     column()
@@ -1593,12 +1568,12 @@ impl View {
                 let (labels, label_width) = channel_labels(names, pair * 2, window);
                 // Allow for the rename button’s border and padding and keep short names clickable.
                 let label_width = (label_width + px(6.)).max(px(24.));
-                patch_node()
+                ui::panel(palette().card)
                     .when(!device.enabled, |card| card.opacity(INACTIVE_ROUTE_OPACITY))
                     .id(("pair", pair))
                     .flex_shrink_0()
                     .child(
-                        row().h(px(42.)).px_3().justify_between().border_b_1().border_color(rgb(palette().control))
+                        ui::card_header().justify_between()
                             .when(compact, |r| r.px_1().gap_0())
                             .child(heading(format!("{prefix} {}–{}", pair * 2 + 1, pair * 2 + 2)).text_sm()
                                 .when(compact, |d| d.pl_1().text_xs()))
@@ -1663,13 +1638,6 @@ impl View {
         // A pixel basis keeps long names from claiming the output meter's
         // space during the sidebar's intrinsic layout pass.
         let panel = || column().gap(px(10.)).flex_1().flex_basis(px(0.)).min_h_0();
-        let section = |title: &'static str| {
-            row()
-                .justify_between()
-                .h(px(32.))
-                .flex_shrink_0()
-                .child(heading(title).text_color(rgb(palette().muted)))
-        };
         let empty = |label: &'static str| {
             subdued(label)
                 .text_sm()
@@ -1838,7 +1806,7 @@ impl View {
                 }))
         };
         let capture = (device.id.clone(), route.id.clone());
-        patch_node()
+        ui::panel(palette().card)
             .flex_shrink_0()
             .when(!enabled, |card| card.opacity(INACTIVE_ROUTE_OPACITY))
             .id(gpui::SharedString::from(route.id.clone()))
@@ -1913,12 +1881,8 @@ impl View {
         let enabled = route.controls.enabled;
         let monitor = route.monitor.is_some();
         let wire_count = route.wires.len();
-        row()
-            .h(px(42.))
-            .px_3()
+        ui::card_header()
             .when(compact, |r| r.px_1().gap_1())
-            .border_b_1()
-            .border_color(rgb(palette().control))
             .child(
                 row()
                     .id("route-name")
@@ -2205,15 +2169,10 @@ impl View {
             })
             .bg(gpui::rgba(0x000000b5))
             .child(
-                column()
+                ui::panel(palette().panel)
                     .w_full()
                     .max_w(px(width))
                     .max_h(gpui::relative(0.95))
-                    .gap_0()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(palette().border))
-                    .bg(rgb(palette().panel))
                     .shadow_lg()
                     .child(
                         row()
