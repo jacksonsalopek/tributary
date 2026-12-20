@@ -18,10 +18,11 @@ From the repository root build fresh debug binaries with `cargo build --locked -
 | `--density` | Large graphs, command latency and convergence |
 | `--eq-rates` | EQ response and edit timing across sample rates |
 | `--loudness` | Loudness, true peaks and recovery after a capture dropout |
+| `--focus` | Quick Mixer keyboard focus and dismissal in a private Wayland session with Mutter, GTK 4 and PyGObject |
 | `--visuals NEW [REFERENCE]` | [Isolated window captures and pixel comparisons](../docs/plans/ui-consistency.md#comparing-layouts) |
 | `--stream-eq-audit` | Per-stream EQ topology |
 
-Use the [reproduction commands](../docs/audits/performance-and-state.md#reproduction) for release daemon benchmarks and editor tests on a private X11 display. Keep automated pointer and keyboard input on that display.
+Use the [reproduction commands](../docs/audits/performance-and-state.md#reproduction) for release daemon benchmarks and editor tests on a private X11 display. Keep automated input inside the test display. For Wayland, verify the test compositor owns the virtual keyboard service before sending keys.
 
 ## Make failures reproducible
 

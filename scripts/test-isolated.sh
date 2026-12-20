@@ -88,6 +88,14 @@ start_policy
 start_daemon
 wait_for_service
 pw-metadata -n settings 0 clock.force-quantum 256 >/dev/null
+if [ "${2:-}" = --focus ]; then
+    unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE
+    TRIBUTARY_PRIVATE_FOCUS_TEST=1 GSETTINGS_BACKEND=memory GTK_A11Y=none \
+        GDK_BACKEND=wayland LIBGL_ALWAYS_SOFTWARE=1 \
+        timeout 45s mutter --headless --no-x11 --virtual-monitor 1440x900 \
+        --wayland-display tributary-test -- python3 scripts/check-focus.py
+    exit
+fi
 if [ "${2:-}" = --visuals ]; then
     : "${3:?Supply a new capture directory and optionally a reference directory}"
     unset WAYLAND_DISPLAY WAYLAND_SOCKET

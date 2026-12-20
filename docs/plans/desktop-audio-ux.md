@@ -83,7 +83,7 @@ The sketch shows content order after phase 3. Use the existing device picker, ho
 - [x] Compose the popover from the controls exercised in phase 0. Keep positioning, row ordering and dismissal local to Quick Mixer. Reuse the shared audio commands, status and value formatting.
 - [x] Put pinned and playing apps first. Keep rows stable under the pointer during a drag. Expand a row for destination, balance and individual streams.
 - [x] Support keyboard navigation, Escape and dismissal on focus loss. Keep the mixer usable when a second window is already open.
-- [ ] Verify return of focus to the previous application with real desktop compositors. A private X11 display without a window manager cannot establish compositor focus policy.
+- [x] Verify return of focus to the previous application on Wayland. The [private Mutter test](../../scripts/check-focus.py) checks that typing resumes in the original text field after Escape with Mixer both open and closed. Other compositor policies still need desktop smoke tests.
 - [x] Let people assign device aliases and icons, hide unused endpoints and reveal hidden devices again. Keep the original hardware name in device details. Renaming a device must preserve its EQ, routes and shortcuts.
 
 ### Consistent volume
