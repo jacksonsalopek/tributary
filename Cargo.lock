@@ -5939,7 +5939,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cc",
+ "libloading",
  "pkg-config",
+ "serde",
 ]
 
 [[package]]
@@ -5960,7 +5962,6 @@ name = "tributaryctl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libloading",
  "serde",
  "serde_json",
  "tributary-monitor",

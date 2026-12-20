@@ -33,6 +33,6 @@ Run `cargo build -p tributaryctl -p tributaryd`, then `scripts/test-isolated.sh 
 | Capture process stopped for 250 ms and resumed | Segment advanced from 1 to 2 and the command completed after 144,000 contiguous frames in segment 2 |
 | New session at a forced 96 kHz graph rate | First report contained 96,000 frames at 96 kHz |
 
-`cargo test -p tributaryctl -- --include-ignored` includes the runtime-dependent test. It checks LFE exclusion with independent true peak, surround channel weighting, history reset and startup windows at 44.1, 48, 96 and 192 kHz. A separate test verifies reversed stereo wire order and unsupported layout rejection. The GUI and existing daemon meter APIs continue to expose their original measurements.
+`cargo test -p tributary-monitor -- --include-ignored` includes the runtime-dependent test. It checks LFE exclusion with independent true peak, surround channel weighting, history reset and startup windows at 44.1, 48, 96 and 192 kHz. A separate test verifies reversed stereo wire order and unsupported layout rejection. The GUI and existing daemon meter APIs continue to expose their original measurements.
 
 The completed GNOME 51 Flatpak also opened the bundled runtime library and captured 48,000 frames in a one-second stereo silence test. The private PipeWire socket was mounted at the standard in-sandbox runtime path.

@@ -1,4 +1,5 @@
 //! Read-only native PipeWire sink monitor shared by loudness and the live FFT.
+pub mod loudness;
 use anyhow::Result;
 
 #[cfg(pipewire_monitor)]

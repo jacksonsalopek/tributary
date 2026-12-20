@@ -10,4 +10,3 @@ serde_json.workspace = true
 zbus.workspace = true
 tributary-sdk.workspace = true
 tributary-monitor.workspace = true
-libloading = "0.8"
