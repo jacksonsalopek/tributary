@@ -306,6 +306,18 @@ def main():
         until("Input gain did not reach 50%", lambda: abs(mic()["gain"] - .125) < .004)
         editor["key"]("Right")
         until("Input keyboard adjustment failed", lambda: abs(mic()["gain"] - .51**3) < .004)
+        time.sleep(.5)
+        run("xdotool", "mousemove", "--window", quick, 127*scale, 182*scale, "mousedown", 1)
+        try:
+            until("Input drag did not start", lambda: .005 < mic()["gain"] < .013)
+            # Let the confirmed low gain reach the GUI before the next motion.
+            time.sleep(.25)
+            run("xdotool", "mousemove", "--window", quick, 236*scale, 182*scale)
+            until("Input readback interrupted the drag", lambda: .49 < mic()["gain"] < .54)
+            editor["key"]("Escape")
+        finally:
+            run("xdotool", "mouseup", 1)
+        until("Input cancellation failed", lambda: abs(mic()["gain"] - .51**3) < .004)
         click_quick(346, 182)
         until("Input picker mute failed", lambda: mic().get("muted"))
         assert matches_volume(100) and not status()["mixer"]["outputs"][0]["muted"]

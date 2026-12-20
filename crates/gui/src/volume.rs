@@ -9,8 +9,8 @@ use super::{
 };
 use crate::mixer::PlaybackControls;
 use gpui::{
-    Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window, canvas, div,
-    fill, point, prelude::*, px, rgb, size,
+    Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, div, fill,
+    point, prelude::*, px, rgb, size,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 use tributary_sdk::mixer::{MAX_PLAYBACK_GAIN, desktop_gain, desktop_percent};
@@ -191,6 +191,17 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    fn scale(&self, prefs: VolumePreferences) -> Scale {
+        match self {
+            Self::Route { .. } => Scale::Route,
+            Self::Live(Playback::Input(_)) => Scale::Desktop(VolumePreferences {
+                maximum_percent: 100,
+                ..prefs
+            }),
+            Self::Live(_) => Scale::Desktop(prefs),
+        }
+    }
+
     pub(crate) fn gain(&self, state: &crate::service::State) -> Option<f32> {
         match self {
             Self::Route { device, route } => {
@@ -252,10 +263,7 @@ impl Drag {
 
     pub(crate) fn available(&self, state: &crate::service::State) -> bool {
         self.target.gain(state).is_some()
-            && match self.track.scale {
-                Scale::Desktop(prefs) => prefs == state.volume_preferences(),
-                Scale::Route => true,
-            }
+            && self.track.scale == self.target.scale(state.volume_preferences())
     }
 
     pub(super) fn still_current(&self, config: &Config) -> bool {
@@ -378,28 +386,54 @@ pub(crate) trait Volume: PlaybackControls {
         true
     }
 
-    fn move_volume(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(drag) = self.volume_drag_mut() {
-            if event.pressed_button == Some(MouseButton::Left) {
-                let previous = drag.value;
-                drag.move_to(drag.track.coordinate(event.position));
-                if drag.value == previous {
-                    return;
+    // Deferred menus occlude the host div. Follow an active drag anywhere
+    // in the window and catch even a release before the next paint.
+    fn volume_events(&self, cx: &Context<Self>) -> impl IntoElement + use<Self> {
+        let view = cx.weak_entity();
+        let active = self.volume_drag().is_some();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                if active {
+                    let moving = view.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if !phase.capture() {
+                            return;
+                        }
+                        let _ = moving.update(cx, |v, cx| {
+                            let Some(drag) = v.volume_drag_mut() else {
+                                return;
+                            };
+                            if e.pressed_button == Some(MouseButton::Left) {
+                                let previous = drag.value;
+                                drag.move_to(drag.track.coordinate(e.position));
+                                if drag.value == previous {
+                                    return;
+                                }
+                            } else {
+                                v.cancel_volume();
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        });
+                    });
                 }
-            } else {
-                self.cancel_volume();
-            }
-            cx.notify();
-        }
-    }
-
-    fn release_volume(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut drag) = self.volume_drag_mut().take() {
-            drag.move_to(drag.track.coordinate(event.position));
-            self.set_gain(&drag.target, drag.applied, drag.value);
-            cx.notify();
-            cx.stop_propagation();
-        }
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && e.button == MouseButton::Left {
+                        let _ = view.update(cx, |v, cx| {
+                            if let Some(mut drag) = v.volume_drag_mut().take() {
+                                drag.move_to(drag.track.coordinate(e.position));
+                                v.set_gain(&drag.target, drag.applied, drag.value);
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     fn app_slider(
@@ -490,14 +524,7 @@ pub(crate) trait Volume: PlaybackControls {
             muted,
         } = slider;
         let prefs = self.playback_state().volume_preferences();
-        let scale = match &target {
-            Target::Route { .. } => Scale::Route,
-            Target::Live(Playback::Input(_)) => Scale::Desktop(VolumePreferences {
-                maximum_percent: 100,
-                ..prefs
-            }),
-            Target::Live(_) => Scale::Desktop(prefs),
-        };
+        let scale = target.scale(prefs);
         let vertical = axis == gpui::Axis::Vertical;
         let colors = palette().gain_colors(enabled, muted);
         let active = self.volume_drag().filter(|drag| drag.target == target);

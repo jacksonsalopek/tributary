@@ -916,9 +916,7 @@ impl gpui::Render for View {
             .on_mouse_move(cx.listener(Self::move_sidebar))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_sidebar)))
-            .on_mouse_move(cx.listener(Self::move_volume))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_volume))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_volume))
+            .child(self.volume_events(cx))
             .when(self.popup.is_some(), |root| root
                 .capture_key_down(cx.listener(Self::menu_key))
                 .on_scroll_wheel(cx.listener(|v, _, window, cx| {

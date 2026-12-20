@@ -13,8 +13,8 @@ use crate::{
     windows,
 };
 use gpui::{
-    Axis, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Window, div,
-    prelude::*, px, rgb,
+    Axis, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div, prelude::*, px,
+    rgb,
 };
 mod players;
 
@@ -371,9 +371,7 @@ impl gpui::Render for Compact {
             .track_focus(&self.focus)
             .text_color(rgb(palette().text))
             .bg(rgb(palette().background))
-            .on_mouse_move(cx.listener(Self::move_volume))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_volume))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_volume))
+            .child(self.volume_events(cx))
             .when(self.popup.is_some(), |d| {
                 d.capture_key_down(cx.listener(Self::menu_key))
             })
