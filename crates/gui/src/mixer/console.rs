@@ -233,7 +233,7 @@ impl View {
         mixer: &MixerState,
         cx: &Context<Self>,
     ) -> Div {
-        let expanded = self.expanded_playback_app.as_ref() == Some(&app.key);
+        let expanded = self.pane.mix().expanded_playback_app.as_ref() == Some(&app.key);
         let count = app.streams.len();
         let target = Playback::Application(app.key.clone());
         let icon = self.channel_icon(&app.name, icon.mixer_icon(true), &target, app.muted(), cx);
@@ -260,14 +260,15 @@ impl View {
                         false,
                         cx,
                         move |v| {
-                            v.expanded_playback_app = (!expanded).then(|| key.clone());
+                            v.pane.mix_mut().expanded_playback_app =
+                                (!expanded).then(|| key.clone());
                             if !expanded
                                 && let Some(index) =
                                     v.state.status.mixer.as_ref().and_then(|m| {
                                         m.applications.iter().position(|a| a.key == key)
                                     })
                             {
-                                v.console_scroll.scroll_to_item(index + 1);
+                                v.pane.mix().console_scroll.scroll_to_item(index + 1);
                             }
                         },
                     ))
@@ -379,10 +380,10 @@ impl View {
             self.show_workspace_hints(),
             cx,
             move |v, _, _| {
-                let mut pos = v.console_scroll.offset();
+                let mut pos = v.pane.mix().console_scroll.offset();
                 pos.x = (pos.x + if forward { -step } else { step })
-                    .clamp(-v.console_scroll.max_offset().width, px(0.));
-                v.console_scroll.set_offset(pos);
+                    .clamp(-v.pane.mix().console_scroll.max_offset().width, px(0.));
+                v.pane.mix().console_scroll.set_offset(pos);
             },
         )
         .w(px(ARROW))
@@ -406,7 +407,7 @@ impl View {
             represented.insert(app.name.to_lowercase());
             playing.application(app);
             channels.push(Channel::App(app));
-            if self.expanded_playback_app.as_ref() == Some(&app.key) {
+            if self.pane.mix().expanded_playback_app.as_ref() == Some(&app.key) {
                 channels.extend(
                     app.streams
                         .iter()
@@ -428,7 +429,7 @@ impl View {
                 channels.push(Channel::ReadOnly(e));
             }
         }
-        for app in &self.running_apps {
+        for app in &self.pane.mix().running_apps {
             if !playing.contains(app) {
                 channels.push(Channel::Idle(app));
             }
@@ -436,7 +437,7 @@ impl View {
         let count = channels.len();
         let mut layout = Layout::new(width, height, count, config.preferences.inline_faders);
         if has_graph {
-            layout.resize(&self.mixer_split);
+            layout.resize(&self.pane.mix().mixer_split);
         } else {
             layout.limits = None;
             layout.beside = false;
@@ -469,7 +470,7 @@ impl View {
         let range = visible_channels(
             count,
             visible as usize,
-            self.console_scroll.offset().x,
+            self.pane.mix().console_scroll.offset().x,
             step,
         );
         let strips = channels.into_iter().enumerate().map(|(i, channel)| {
@@ -537,7 +538,7 @@ impl View {
                     .when(!side_arrows, |r| r.flex_1())
                     .h_full()
                     .overflow_x_scroll()
-                    .track_scroll(&self.console_scroll)
+                    .track_scroll(&self.pane.mix().console_scroll)
                     .map(|mut r| {
                         r.style().restrict_scroll_to_axis = Some(true);
                         r
@@ -549,7 +550,7 @@ impl View {
                                 // Native horizontal gestures are handled by GPUI.
                                 // A vertical mouse wheel should also page through apps.
                                 if delta.x == px(0.) {
-                                    let scroll = &v.console_scroll;
+                                    let scroll = &v.pane.mix().console_scroll;
                                     let mut pos = scroll.offset();
                                     let amount = if event.delta.precise() {
                                         delta.y

@@ -59,7 +59,7 @@ impl View {
             ..Default::default()
         });
         if self.write_eq(key, eq, next) {
-            self.eq.select_band(key, index);
+            self.pane.eq_mut().select_band(key, index);
         }
     }
 

@@ -65,7 +65,7 @@ pub(super) fn open(workspace: Workspace, cx: &mut App) {
             window.set_window_title(workspace.title());
             let view = cx.new(|cx| View::new(workspace, window, cx));
             window.focus(&view.read(cx).focus);
-            let meters = view.read(cx).meter_layer.clone();
+            let meters = view.read(cx).pane.meters();
             cx.new(|_| WindowRoot {
                 editor: view,
                 meters,

@@ -21,6 +21,8 @@ mod theme;
 mod ui;
 mod volume;
 mod windows;
+mod workspace;
+use workspace::Pane;
 mod wiring;
 use theme::palette;
 use ui::{column, heading, row, section, subdued};
@@ -31,7 +33,7 @@ use controls::{button, glyph, hint, icon_button, icons, primary, switch};
 use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px, rgb};
 use input::TextInput;
 use layout::Patchbay;
-use meter_layer::{MeterLayer, MeterTracks, WindowRoot};
+use meter_layer::WindowRoot;
 use mixer::balance::BalanceControl;
 use mixer::menu::Menus;
 use std::{
@@ -89,36 +91,17 @@ struct Notice {
 }
 
 struct View {
-    workspace_kind: Workspace,
+    pane: Pane,
     model: service::Model,
     state: service::State,
     selected: Option<String>,
-    meter_task: Option<gpui::Task<()>>,
-    levels: VuLevels,
-    meter_tracks: MeterTracks,
-    meter_layer: Entity<MeterLayer>,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     selected_cable: Option<wiring::CableSelection>,
     cable_drag: Option<wiring::CableDrag>,
     volume_drag: Option<volume::Drag>,
     balance_drag: Option<mixer::BalanceDrag>,
-    workspace_scroll: gpui::ScrollHandle,
-    source_column: layout::RouteColumn,
-    monitor_column: layout::RouteColumn,
-    console_scroll: gpui::ScrollHandle,
-    mixer_split: mixer::MixerSplit,
-    running_apps: Vec<mixer::running::App>,
-    _running_task: Option<gpui::Task<()>>,
-    expanded_playback_app: Option<String>,
     popup: Option<mixer::menu::Popup>,
-    eq: equalizer::Editor,
-    eq_curves: Entity<equalizer::CurveLayer>,
-    output_spectrum: Entity<equalizer::SpectrumLayer>,
-    output_vu: Entity<equalizer::OutputVu>,
-    output_levels: Entity<equalizer::LevelPanel>,
-    level_details: Entity<equalizer::LevelDetails>,
-    sidebar: sidebar::Sidebar,
     narrow_editor: bool,
     show_monitors: bool,
     shortcut_setup_pending: bool,
@@ -150,61 +133,18 @@ impl View {
         .detach();
         let model = cx.global::<service::Model>().clone();
         let state = model.attach(cx.weak_entity());
-        let running_task = (workspace_kind == Workspace::Mixer).then(|| {
-            let (sender, receiver) = async_channel::bounded(1);
-            let running = cx.background_spawn(mixer::running::watch(
-                sender,
-                cx.compositor_name() == "Wayland",
-            ));
-            cx.spawn(async move |view, cx| {
-                let _running = running;
-                while let Ok(apps) = receiver.recv().await {
-                    if view
-                        .update(cx, |this, cx| {
-                            this.running_apps = apps;
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-        });
-        let output_levels = cx.new(|_| equalizer::LevelPanel::default());
-        let meter_tracks = MeterTracks::default();
-        let meter_layer = cx.new(|_| MeterLayer(meter_tracks.clone()));
         let mut view = Self {
-            workspace_kind,
+            pane: Pane::new(workspace_kind, cx),
             model,
             state: Default::default(),
             selected: None,
-            meter_task: None,
-            levels: VuLevels::new(),
-            meter_tracks,
-            meter_layer,
             dialog: None,
             notice: None,
             selected_cable: None,
             cable_drag: None,
             volume_drag: None,
             balance_drag: None,
-            workspace_scroll: Default::default(),
-            source_column: Default::default(),
-            monitor_column: Default::default(),
-            console_scroll: gpui::ScrollHandle::new(),
-            mixer_split: mixer::MixerSplit::new(cx),
-            running_apps: Vec::new(),
-            _running_task: running_task,
-            expanded_playback_app: None,
             popup: None,
-            eq: Default::default(),
-            eq_curves: cx.new(|_| Default::default()),
-            output_spectrum: cx.new(|_| Default::default()),
-            output_vu: cx.new(|_| Default::default()),
-            level_details: cx.new(|cx| equalizer::LevelDetails::new(output_levels.clone(), cx)),
-            output_levels,
-            sidebar: sidebar::Sidebar::new(cx),
             narrow_editor: true,
             show_monitors: false,
             shortcut_setup_pending: false,
@@ -225,7 +165,7 @@ impl View {
             && (old.connected != new.connected
                 || old.error != new.error
                 || old.endpoints != new.endpoints
-                || match self.workspace_kind {
+                || match self.pane.kind() {
                     Workspace::Routing => old.live_routes != new.live_routes,
                     Workspace::Mixer => old.mixer != new.mixer,
                 });
@@ -252,12 +192,13 @@ impl View {
                 {
                     settings.general = Some(snapshot.config.preferences.clone());
                 }
-                if let Some(previous) = &self.state.snapshot {
-                    self.eq
-                        .configuration_changed(&previous.config, &snapshot.config);
+                if let (Pane::Mixer(m), Some(previous)) = (&mut self.pane, &self.state.snapshot) {
+                    m.eq.configuration_changed(&previous.config, &snapshot.config);
                 }
             } else {
-                self.eq = Default::default();
+                if let Pane::Mixer(m) = &mut self.pane {
+                    m.eq = Default::default();
+                }
                 self.balance_drag = None;
                 self.volume_drag = None;
                 self.cable_drag = None;
@@ -268,6 +209,7 @@ impl View {
             }
         }
         if status_changed
+            && let Pane::Mixer(m) = &mut self.pane
             && self
                 .state
                 .status
@@ -281,7 +223,7 @@ impl View {
                     .and_then(|m| m.selected_output.as_ref())
         {
             self.popup = None;
-            self.eq.target_changed();
+            m.eq.target_changed();
             self.balance_drag = None;
         }
         self.state = state;
@@ -293,21 +235,23 @@ impl View {
     }
 
     fn follow_meters(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.workspace_kind == Workspace::Routing
-            && self.state.status.connected
+        let Pane::Routing(r) = &mut self.pane else {
+            return;
+        };
+        let enabled = self.state.status.connected
             && self
                 .state
                 .snapshot
                 .as_ref()
                 .is_some_and(|s| s.config.devices.iter().any(|d| d.enabled));
         if !enabled {
-            if self.meter_task.take().is_some() {
+            if r.meter_task.take().is_some() {
                 self.apply_levels(VuLevels::new(), metering::METER_INTERVAL, cx);
             }
-        } else if self.meter_task.is_none() {
+        } else if r.meter_task.is_none() {
             let (sender, receiver) = async_channel::bounded(1);
             let worker = cx.background_spawn(service::levels(sender));
-            self.meter_task = Some(cx.spawn(async move |view, cx| {
+            r.meter_task = Some(cx.spawn(async move |view, cx| {
                 let _worker = worker;
                 while let Ok((levels, interval)) = receiver.recv().await {
                     if view
@@ -322,20 +266,22 @@ impl View {
     }
 
     fn apply_levels(&mut self, levels: VuLevels, interval: Duration, cx: &mut Context<Self>) {
-        if self
-            .meter_tracks
+        let Pane::Routing(r) = &mut self.pane else {
+            return;
+        };
+        if r.meter_tracks
             .update_levels(&levels, interval, &self.state.status)
         {
-            self.meter_layer.update(cx, |_, cx| cx.notify());
+            r.meter_layer.update(cx, |_, cx| cx.notify());
         }
         if self.state.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.config.devices.iter().any(|device| {
-                device_active(&self.levels, &device.id) != device_active(&levels, &device.id)
+                device_active(&r.levels, &device.id) != device_active(&levels, &device.id)
             })
         }) {
             cx.notify();
         }
-        self.levels = levels;
+        r.levels = levels;
     }
 
     fn fix_selection(&mut self) {
@@ -766,7 +712,7 @@ impl View {
         // Paint inactive tracks within their card so they inherit its opacity.
         // The live meter layer paints above the editor and may still have an old sample.
         let amplitude = if enabled {
-            metering::channels(&self.levels, key)
+            metering::channels(&self.pane.patch().levels, key)
                 .get(channel)
                 .copied()
                 .unwrap_or_default()
@@ -774,7 +720,10 @@ impl View {
             0.
         };
         let live = live && enabled;
-        self.meter_tracks.anchor(key, channel, amplitude, live)
+        self.pane
+            .patch()
+            .meter_tracks
+            .anchor(key, channel, amplitude, live)
     }
 }
 
@@ -901,33 +850,20 @@ fn titlebar(
 
 impl gpui::Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.meter_tracks.begin_layout();
         self.follow_spectrum(window, cx);
         let width = window.viewport_size().width;
-        let narrow = sidebar::compact(width);
-        if narrow {
-            self.sidebar.cancel_resize();
-        }
-        let sidebar_open = if narrow {
-            !self.narrow_editor
-        } else {
-            !self.sidebar.collapsed
-        };
-        let sidebar_width = self.sidebar.visible_width(width);
-        let editor_width = if narrow { width } else { width - sidebar_width };
-        let patchbay = Patchbay::for_width(editor_width, self.show_monitors);
         let dialog_open = self.dialog.is_some();
-        self.clear_stale_cables(narrow && sidebar_open, patchbay);
+        let mixer = self.pane.kind() == Workspace::Mixer;
         let client_decorations = matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
         );
         let resize_grip = matches!(window.window_decorations(), gpui::Decorations::Client { tiling } if !tiling.is_tiled())
             && !window.is_maximized();
-        let workspace = if self.workspace_kind == Workspace::Mixer {
+        let workspace = if mixer {
             self.begin_mixer_layout();
             let mixer = if let Some(expanded) = self.expanded_eq(window, cx) {
-                self.mixer_split.cancel();
+                self.pane.mix_mut().mixer_split.cancel();
                 expanded
             } else {
                 self.mixer(width, window.viewport_size().height, cx)
@@ -935,6 +871,20 @@ impl gpui::Render for View {
             self.end_mixer_layout();
             mixer.into_any_element()
         } else {
+            self.pane.patch().meter_tracks.begin_layout();
+            let narrow = sidebar::compact(width);
+            if narrow {
+                self.pane.patch_mut().sidebar.cancel_resize();
+            }
+            let sidebar_open = if narrow {
+                !self.narrow_editor
+            } else {
+                !self.pane.patch().sidebar.collapsed
+            };
+            let sidebar_width = self.pane.patch().sidebar.visible_width(width);
+            let editor_width = if narrow { width } else { width - sidebar_width };
+            let patchbay = Patchbay::for_width(editor_width, self.show_monitors);
+            self.clear_stale_cables(narrow && sidebar_open, patchbay);
             row()
                 .relative()
                 .size_full()
@@ -946,9 +896,10 @@ impl gpui::Render for View {
                 .when(!narrow || self.narrow_editor, |body| {
                     body.child(self.workspace(narrow, patchbay, window, cx))
                 })
-                .when(!narrow && !self.sidebar.collapsed && !dialog_open, |body| {
-                    body.child(self.sidebar_divider(sidebar_width, cx))
-                })
+                .when(
+                    !narrow && !self.pane.patch().sidebar.collapsed && !dialog_open,
+                    |body| body.child(self.sidebar_divider(sidebar_width, cx)),
+                )
                 .when(
                     !sidebar_open && !dialog_open && !patchbay.compact(),
                     |body| {
@@ -971,14 +922,16 @@ impl gpui::Render for View {
             .text_color(rgb(palette().text))
             .text_sm()
             .track_focus(&self.focus)
+            .when(mixer, |root|root
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_mixer_split))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_mixer_split))
-            .on_mouse_move(cx.listener(Self::move_sidebar))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
             .on_mouse_move(cx.listener(Self::move_eq))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_eq))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_eq))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_eq)))
+            .when(!mixer, |root|root
+            .on_mouse_move(cx.listener(Self::move_sidebar))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_sidebar))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_sidebar)))
             .on_mouse_move(cx.listener(Self::move_volume))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_volume))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_volume))
@@ -992,13 +945,13 @@ impl gpui::Render for View {
                 if view.popup.is_some() {
                     return;
                 }
-                if view.mixer_split.resizing() && event.keystroke.key == "escape" {
-                    view.mixer_split.cancel();
+                if view.pane.kind() == Workspace::Mixer && view.pane.mix().mixer_split.resizing() && event.keystroke.key == "escape" {
+                    view.pane.mix_mut().mixer_split.cancel();
                     cx.notify();
                     cx.stop_propagation();
                     return;
                 }
-                if view.workspace_kind == Workspace::Mixer && view.dialog.is_none() && (view.graph_view_key(event, window) || view.eq_shortcut(event, cx)) {
+                if view.pane.kind() == Workspace::Mixer && view.dialog.is_none() && (view.graph_view_key(event, window) || view.eq_shortcut(event, cx)) {
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -1026,7 +979,7 @@ impl gpui::Render for View {
                         }
                         cx.stop_propagation();
                     }
-                    "b" if view.workspace_kind == Workspace::Routing && event.keystroke.modifiers.control && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.platform && view.dialog.is_none() && view.volume_drag.is_none() => {
+                    "b" if view.pane.kind() == Workspace::Routing && event.keystroke.modifiers.control && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.platform && view.dialog.is_none() && view.volume_drag.is_none() => {
                         view.toggle_sidebar(window);
                         cx.notify();
                         cx.stop_propagation();
@@ -1061,11 +1014,11 @@ impl gpui::Render for View {
                     _ => {}
                 }
             }))
-            .when(client_decorations, |root| root.child(titlebar(self.workspace_kind.title(), window, self.show_workspace_hints(), cx)))
+            .when(client_decorations, |root| root.child(titlebar(self.pane.kind().title(), window, self.show_workspace_hints(), cx)))
             .child(div().flex_1().min_h_0().child(workspace))
-            .when(self.workspace_kind == Workspace::Mixer, |root| root.child(self.balance_events(cx)))
-            .when_some(self.mixer_resize_overlay(cx), |root, overlay| root.child(overlay))
-            .when(self.sidebar.resizing(), |root| root.child(div().absolute().inset_0().cursor(gpui::CursorStyle::ResizeLeftRight)))
+            .when(mixer, |root| root.child(self.balance_events(cx))
+            .when_some(self.mixer_resize_overlay(cx), |root, overlay| root.child(overlay)))
+            .when(!mixer && self.pane.patch().sidebar.resizing(), |root| root.child(div().absolute().inset_0().cursor(gpui::CursorStyle::ResizeLeftRight)))
             .when(resize_grip && !dialog_open, |root| {
                 root.child(div().absolute().bottom_0().right_0().size(px(13.))
                     .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
@@ -1115,11 +1068,14 @@ impl View {
     }
 
     fn cancel_drag(&mut self) -> bool {
-        self.mixer_split.cancel()
-            || self.sidebar.cancel_resize()
-            || self.cancel_balance()
+        let resized = match &mut self.pane {
+            Pane::Mixer(m) => m.mixer_split.cancel(),
+            Pane::Routing(r) => r.sidebar.cancel_resize(),
+        };
+        resized
             || self.cancel_volume()
-            || self.cancel_eq_drag()
+            || (self.pane.kind() == Workspace::Mixer
+                && (self.cancel_balance() || self.cancel_eq_drag()))
     }
 
     fn show_workspace_hints(&self) -> bool {
@@ -1129,9 +1085,7 @@ impl View {
             && self.cable_drag.is_none()
             && self.balance_drag.is_none()
             && self.volume_drag.is_none()
-            && !self.eq.dragging()
-            && !self.sidebar.resizing()
-            && !self.mixer_split.resizing()
+            && !self.pane.dragging()
     }
 
     fn connection_status(&self, concise: bool) -> gpui::Stateful<gpui::Div> {
@@ -1154,7 +1108,7 @@ impl View {
                 let selected = Some(&device.id) == self.selected.as_ref();
                 let select_id = device.id.clone();
                 let toggle_id = device.id.clone();
-                let active = device_active(&self.levels, &device.id);
+                let active = device_active(&self.pane.patch().levels, &device.id);
                 row()
                     .id(gpui::SharedString::from(device.id.clone()))
                     .h(px(44.))
@@ -1341,7 +1295,7 @@ impl View {
         let selected = self.selected().zip(self.state.snapshot.as_ref());
         column()
             .id("workspace")
-            .track_scroll(&self.workspace_scroll)
+            .track_scroll(&self.pane.patch().workspace_scroll)
             .min_w_0()
             .flex_1()
             .h_full()
@@ -1357,7 +1311,7 @@ impl View {
             })
             .when(selected.is_none(), |editor| {
                 editor
-                    .when(narrow || self.sidebar.collapsed, |editor| editor.child(row().justify_end().px_3().py_2()
+                    .when(narrow || self.pane.patch().sidebar.collapsed, |editor| editor.child(row().justify_end().px_3().py_2()
                         .when(patchbay.compact(), |r| r.justify_between().child(self.sidebar_toggle(false, narrow, cx)))
                         .child(self.connection_status(false))))
                     .when(self.state.snapshot.is_some(), |editor| editor.child(
@@ -1368,7 +1322,7 @@ impl View {
                     ))
             })
             // Leave room to scroll the final control above the floating sidebar button.
-            .when(self.sidebar.collapsed && !patchbay.compact(), |editor| {
+            .when(self.pane.patch().sidebar.collapsed && !patchbay.compact(), |editor| {
                 editor.child(div().h(px(56.)).flex_shrink_0())
             })
     }
@@ -1393,7 +1347,7 @@ impl View {
                 row()
                     .gap_2()
                     .when(
-                        patchbay.compact() && (narrow || self.sidebar.collapsed),
+                        patchbay.compact() && (narrow || self.pane.patch().sidebar.collapsed),
                         |r| r.child(self.sidebar_toggle(false, narrow, cx)),
                     )
                     .child(
@@ -1586,7 +1540,7 @@ impl View {
                 .bg(rgb(palette().panel))
                 .rounded_lg()
         };
-        let scroll = (!compact).then_some(&self.workspace_scroll);
+        let scroll = (!compact).then_some(&self.pane.patch().workspace_scroll);
         div()
             .relative()
             .w_full()
@@ -1608,7 +1562,7 @@ impl View {
                         .when(device.sources.is_empty(), |panel| {
                             panel.child(empty("No sources"))
                         })
-                        .child(self.source_column.populate(
+                        .child(self.pane.patch().source_column.populate(
                             "source-list",
                             sources,
                             scroll,
@@ -1684,7 +1638,7 @@ impl View {
                         .when(device.monitors.is_empty(), |panel| {
                             panel.child(empty("No monitors"))
                         })
-                        .child(self.monitor_column.populate(
+                        .child(self.pane.patch().monitor_column.populate(
                             "monitor-list",
                             monitors,
                             scroll,

@@ -85,16 +85,16 @@ impl Drawing {
 
 impl View {
     pub(super) fn start_drawing(&mut self, output: &str, rate: u32) {
-        if !self.eq.dragging()
+        if !self.pane.eq().dragging()
             && let Some(eq) = self.current_eq(output)
         {
-            self.eq.drawing = Some(Drawing::new(output.into(), eq, rate));
-            self.eq.wheel = None;
+            self.pane.eq_mut().drawing = Some(Drawing::new(output.into(), eq, rate));
+            self.pane.eq_mut().wheel = None;
         }
     }
 
     pub(super) fn fit_drawing(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = &mut self.eq.drawing else {
+        let Some(d) = &mut self.pane.eq_mut().drawing else {
             return;
         };
         if d.worker.is_some() || !d.changed {
@@ -109,7 +109,7 @@ impl View {
         d.worker = Some(cx.spawn(async move |view, cx| {
             let result = fit.await;
             let _ = view.update(cx, |v, cx| {
-                if let Some(d) = &mut v.eq.drawing {
+                if let Some(d) = &mut v.pane.eq_mut().drawing {
                     d.worker = None;
                     match result {
                         Ok(fit) => d.fit = Some(fit),
@@ -122,15 +122,17 @@ impl View {
     }
 
     pub(super) fn apply_drawing(&mut self) {
-        let Some(d) = &self.eq.drawing else { return };
+        let Some(d) = &self.pane.eq().drawing else {
+            return;
+        };
         let Some(fit) = &d.fit else { return };
         let key = d.output.clone();
         let before = d.expected.clone();
         let mut next = before.clone();
         next.bands.clone_from(&fit.equalizer.bands);
         if self.write_eq(&key, &before, next) {
-            self.eq.drawing = None;
-            self.eq.session(&key).history.selection = Default::default();
+            self.pane.eq_mut().drawing = None;
+            self.pane.eq_mut().session(&key).history.selection = Default::default();
         }
     }
 
@@ -148,7 +150,7 @@ impl View {
             .flex_wrap()
             .child(heading("Draw target").text_base().flex_1())
             .child(button("cancel-target", "Cancel", cx, |v, _, _| {
-                v.eq.drawing = None
+                v.pane.eq_mut().drawing = None
             }));
         if d.worker.is_some() {
             bar = bar.child(subdued("Fitting…"));
@@ -173,7 +175,7 @@ impl View {
             .child(compose(gpui::div().child(self.eq_graph(
                 output,
                 eq,
-                self.eq.selected(&output.key),
+                self.pane.eq().selected(&output.key),
                 cx,
             ))));
         if let Some(fit) = &d.fit {

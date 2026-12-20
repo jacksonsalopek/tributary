@@ -92,13 +92,13 @@ impl Sidebar {
 
 impl View {
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window) {
-        self.sidebar.cancel_resize();
+        self.pane.patch_mut().sidebar.cancel_resize();
         self.cable_drag = None;
         if compact(window.viewport_size().width) {
             self.narrow_editor = !self.narrow_editor;
         } else {
-            self.sidebar.collapsed = !self.sidebar.collapsed;
-            self.sidebar.save();
+            self.pane.patch_mut().sidebar.collapsed = !self.pane.patch().sidebar.collapsed;
+            self.pane.patch_mut().sidebar.save();
         }
         window.focus(&self.focus);
     }
@@ -137,24 +137,24 @@ impl View {
             "sidebar-divider",
             Axis::Horizontal,
             width,
-            self.sidebar.resizing(),
+            self.pane.patch().sidebar.resizing(),
         )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                view.sidebar.drag = Some(Resize {
-                    original: view.sidebar.width,
+                view.pane.patch_mut().sidebar.drag = Some(Resize {
+                    original: view.pane.patch().sidebar.width,
                     offset: event.position.x - width,
                 });
                 cx.notify();
             }),
         )
         .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-            if view.sidebar.resizing() {
+            if view.pane.patch().sidebar.resizing() {
                 return;
             }
             let viewport = window.viewport_size().width;
-            let width = view.sidebar.visible_width(viewport);
+            let width = view.pane.patch().sidebar.visible_width(viewport);
             let next = match event.keystroke.key.as_str() {
                 "left" => width - px(16.),
                 "right" => width + px(16.),
@@ -162,8 +162,8 @@ impl View {
                 "end" => px(MAX_WIDTH),
                 _ => return,
             };
-            view.sidebar.width = fit(next, viewport);
-            view.sidebar.save();
+            view.pane.patch_mut().sidebar.width = fit(next, viewport);
+            view.pane.patch_mut().sidebar.save();
             cx.stop_propagation();
             cx.notify();
         }))
@@ -181,14 +181,16 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.sidebar.resizing() {
+        if !self.pane.patch().sidebar.resizing() {
             return;
         }
         let changed = if event.pressed_button == Some(MouseButton::Left) {
-            self.sidebar
+            self.pane
+                .patch_mut()
+                .sidebar
                 .move_to(event.position.x, window.viewport_size().width)
         } else {
-            self.sidebar.cancel_resize()
+            self.pane.patch_mut().sidebar.cancel_resize()
         };
         if changed {
             cx.notify();
@@ -202,11 +204,13 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar.resizing() {
-            self.sidebar
+        if self.pane.patch().sidebar.resizing() {
+            self.pane
+                .patch_mut()
+                .sidebar
                 .move_to(event.position.x, window.viewport_size().width);
-            self.sidebar.drag = None;
-            self.sidebar.save();
+            self.pane.patch_mut().sidebar.drag = None;
+            self.pane.patch_mut().sidebar.save();
             cx.notify();
             cx.stop_propagation();
         }

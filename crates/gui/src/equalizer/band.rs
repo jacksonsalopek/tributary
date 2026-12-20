@@ -33,7 +33,7 @@ impl View {
         let expected = eq.clone();
         let value = param.value(&eq.bands[index]);
         let display = param.display(&eq.bands[index]);
-        let group = self.eq.selection(&key);
+        let group = self.pane.eq().selection(&key);
         let dial_key = key.clone();
         let fraction = param.fraction(&eq.bands[index]) as f32;
         let tint = if eq.enabled && eq.bands[index].enabled {
@@ -41,8 +41,8 @@ impl View {
         } else {
             0x89909a
         };
-        let compact = self.eq.graph_width < px(COMPACT_WIDTH + 12.);
-        let tall = self.eq.graph_height.is_some_and(|h| h >= px(340.));
+        let compact = self.pane.eq().graph_width < px(COMPACT_WIDTH + 12.);
+        let tall = self.pane.eq().graph_height.is_some_and(|h| h >= px(340.));
         let diameter = if compact {
             30.
         } else if tall {
@@ -63,12 +63,12 @@ impl View {
             cx,
             move |v, position, reset, cx| {
                 if reset {
-                    if v.eq.drag.as_ref().is_some_and(|d| d.finishing) {
+                    if v.pane.eq().drag.as_ref().is_some_and(|d| d.finishing) {
                         v.preview_eq();
                     }
                     if let Some(before) = v.current_eq(&dial_key) {
                         let mut next = before.clone();
-                        v.eq.selection(&dial_key).reset(param, &mut next);
+                        v.pane.eq().selection(&dial_key).reset(param, &mut next);
                         if before != next {
                             v.write_eq(&dial_key, &before, next);
                         }
@@ -153,17 +153,20 @@ impl View {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let key = output.key.as_str();
-        if !self.eq.selection(key).visible || eq.bands.is_empty() {
+        if !self.pane.eq().selection(key).visible || eq.bands.is_empty() {
             return None;
         }
-        if matches!(&self.eq.drag, Some(d) if matches!(d.gesture, Gesture::Graph(_))) {
+        if matches!(&self.pane.eq().drag, Some(d) if matches!(d.gesture, Gesture::Graph(_))) {
             return None;
         }
-        let bounds = editor_bounds(gpui::size(self.eq.graph_width, self.eq.graph_height?));
+        let bounds = editor_bounds(gpui::size(
+            self.pane.eq().graph_width,
+            self.pane.eq().graph_height?,
+        ));
         let compact = bounds.size.width < px(COMPACT_WIDTH);
         let hints = self.show_workspace_hints();
         let band = eq.bands[i];
-        let group = self.eq.selection(key);
+        let group = self.pane.eq().selection(key);
         let multiple = group.members.len() > 1;
 
         let badge = |index: usize| {
@@ -206,7 +209,7 @@ impl View {
                                 .child(subdued(Parameter::Frequency.display(b)).text_xs()),
                             group.members.contains(&n),
                             cx,
-                            move |v| v.eq.select_band(&key, n),
+                            move |v| v.pane.eq_mut().select_band(&key, n),
                         )
                     }))
             },
@@ -404,7 +407,7 @@ impl View {
             .h(CONTROL)
             .gap_0()
             .when(listen, |r| {
-                let audition = self.eq.audition.as_ref();
+                let audition = self.pane.eq().audition.as_ref();
                 r.child(
                     icon_button(
                         "band-audition",
@@ -431,7 +434,7 @@ impl View {
                 "Close band controls (Esc)",
                 hints,
                 cx,
-                move |v, _, _| v.eq.dismiss_band(&dismiss),
+                move |v, _, _| v.pane.eq_mut().dismiss_band(&dismiss),
             ));
         let knobs = row()
             .flex_1()

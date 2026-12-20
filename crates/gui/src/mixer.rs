@@ -232,7 +232,7 @@ impl View {
                 .find(|o| Some(&o.key) == mixer.selected_output.as_ref());
             let (layout, channels) =
                 self.console(mixer, config, width, height, output.is_some(), cx);
-            self.mixer_split.reconcile(layout.limits);
+            self.pane.mix_mut().mixer_split.reconcile(layout.limits);
             if let Some(output) = output {
                 if output.gain.is_some() || output.muted.is_some() || output.balance.is_some() {
                     if let Some(muted) = output.muted {
@@ -262,7 +262,8 @@ impl View {
                     }
                     master = master.child(menu::divider().mx_1());
                 }
-                self.eq
+                self.pane
+                    .eq_mut()
                     .set_graph_size(layout.graph_width, layout.graph_height);
                 let divider = layout.divider(self, cx);
                 body = body.child(self.equalizer_panel(
@@ -275,7 +276,7 @@ impl View {
                 body = body.child(channels);
             }
         } else {
-            self.mixer_split.cancel();
+            self.pane.mix_mut().mixer_split.cancel();
             body = body.child(subdued(if self.state.status.connected {
                 "The audio service has no desktop mixer available."
             } else {

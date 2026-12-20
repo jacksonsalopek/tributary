@@ -321,7 +321,8 @@ impl View {
     }
 
     fn spectrum_channel(&self, key: &str) -> u32 {
-        self.eq
+        self.pane
+            .eq()
             .sessions
             .get(key)
             .map_or(0, |s| s.spectrum_channel)
@@ -329,10 +330,10 @@ impl View {
     }
 
     pub(super) fn follow_spectrum(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.workspace_kind != super::Workspace::Mixer {
+        if self.pane.kind() != super::Workspace::Mixer {
             return;
         }
-        if self.eq.drawing.as_ref().is_some_and(|d| {
+        if self.pane.eq().drawing.as_ref().is_some_and(|d| {
             self.state
                 .status
                 .mixer
@@ -340,10 +341,10 @@ impl View {
                 .and_then(|mixer| mixer.outputs.iter().find(|o| o.key == d.output))
                 .is_none_or(|o| o.eq_sample_rate.unwrap_or(48_000) != d.rate)
         }) {
-            self.eq.drawing = None;
+            self.pane.eq_mut().drawing = None;
         }
         if !window.is_window_active() || self.dialog.is_some() {
-            self.eq.audition = None;
+            self.pane.eq_mut().audition = None;
         }
         let mut traces = spectrum::Traces::default();
         let target = self
@@ -354,7 +355,8 @@ impl View {
                 let key = mixer.selected_output.as_deref()?;
                 let output = mixer.outputs.iter().find(|output| output.key == key)?;
                 let settings = self
-                    .eq
+                    .pane
+                    .eq()
                     .sessions
                     .get(key)
                     .map(|s| s.spectrum_settings)
@@ -376,13 +378,15 @@ impl View {
                 })
             })
             .flatten();
-        self.output_levels.update(cx, |levels, cx| {
+        self.pane.mix().output_levels.update(cx, |levels, cx| {
             levels.follow(target.clone().filter(|t| t.rate.is_some()), cx)
         });
-        self.output_vu.update(cx, |vu, cx| {
-            vu.follow(target.clone(), &self.output_spectrum, cx)
+        self.pane.mix().output_vu.update(cx, |vu, cx| {
+            vu.follow(target.clone(), &self.pane.mix().output_spectrum, cx)
         });
-        self.output_spectrum
+        self.pane
+            .mix()
+            .output_spectrum
             .update(cx, |s, cx| s.follow(target, traces, cx));
     }
 
@@ -394,7 +398,7 @@ impl View {
     }
 
     fn apply_eq(&mut self, key: &str, expected: &Equalizer, next: &Equalizer) -> bool {
-        if self.eq.dragging() || self.current_eq(key).as_ref() != Some(expected) {
+        if self.pane.eq().dragging() || self.current_eq(key).as_ref() != Some(expected) {
             self.notice("The output or its EQ changed. Select the band again.", None);
             return false;
         }
@@ -417,23 +421,24 @@ impl View {
     }
 
     fn write_eq(&mut self, key: &str, expected: &Equalizer, next: Equalizer) -> bool {
-        self.eq.wheel = None;
+        self.pane.eq_mut().wheel = None;
         if !self.apply_eq(key, expected, &next) {
             return false;
         }
-        self.eq.record(key, expected.clone(), &next);
+        self.pane.eq_mut().record(key, expected.clone(), &next);
         true
     }
 
     fn navigate_eq(&mut self, key: &str, direction: Direction) {
-        if self.eq.dragging() {
+        if self.pane.eq().dragging() {
             return;
         }
         let Some(previous) = self.current_eq(key) else {
             return;
         };
         let Some(next) = self
-            .eq
+            .pane
+            .eq()
             .sessions
             .get(key)
             .and_then(|s| s.history.destination(direction))
@@ -442,26 +447,30 @@ impl View {
             return;
         };
         if self.apply_eq(key, &previous, &next) {
-            self.eq.session(key).history.moved(direction, previous);
-            self.eq.wheel = None;
+            self.pane
+                .eq_mut()
+                .session(key)
+                .history
+                .moved(direction, previous);
+            self.pane.eq_mut().wheel = None;
         }
     }
 
     fn compare_eq(&mut self, key: &str, editing_b: bool) {
-        if self.eq.dragging() {
+        if self.pane.eq().dragging() {
             return;
         }
         let Some(previous) = self.current_eq(key) else {
             return;
         };
-        let session = self.eq.session(key);
+        let session = self.pane.eq_mut().session(key);
         if session.editing_b == editing_b {
             return;
         }
         let next = session.alternate(&previous).clone();
         if self.apply_eq(key, &previous, &next) {
-            self.eq.session(key).switched(previous);
-            self.eq.wheel = None;
+            self.pane.eq_mut().session(key).switched(previous);
+            self.pane.eq_mut().wheel = None;
         }
     }
 
@@ -469,7 +478,7 @@ impl View {
         let Some(eq) = self.current_eq(key) else {
             return;
         };
-        let selection = self.eq.selection(key);
+        let selection = self.pane.eq().selection(key);
         if eq.bands.len() + selection.members.len() > MAX_BANDS || eq.bands.is_empty() {
             return;
         }
@@ -487,12 +496,12 @@ impl View {
             next.bands.push(*band);
         }
         if self.write_eq(key, &eq, next) {
-            self.eq.session(key).history.selection = copies;
+            self.pane.eq_mut().session(key).history.selection = copies;
         }
     }
 
     fn remove_bands(&mut self, key: &str, before: &Equalizer) {
-        let selection = self.eq.selection(key);
+        let selection = self.pane.eq().selection(key);
         if before.bands.is_empty() {
             return;
         }
@@ -509,7 +518,7 @@ impl View {
             .saturating_sub(selection.members.range(..selection.primary).count())
             .min(next.bands.len().saturating_sub(1));
         if self.write_eq(key, before, next) {
-            self.eq.session(key).history.selection = Selection::hidden(index);
+            self.pane.eq_mut().session(key).history.selection = Selection::hidden(index);
         }
     }
 
@@ -519,13 +528,13 @@ impl View {
         cx: &mut Context<Self>,
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
-        if self.eq.audition.is_some() && event.keystroke.key == "escape" {
-            self.eq.audition = None;
+        if self.pane.eq().audition.is_some() && event.keystroke.key == "escape" {
+            self.pane.eq_mut().audition = None;
             return true;
         }
-        if let Some(drawing) = &self.eq.drawing {
+        if let Some(drawing) = &self.pane.eq().drawing {
             match event.keystroke.key.as_str() {
-                "escape" => self.eq.drawing = None,
+                "escape" => self.pane.eq_mut().drawing = None,
                 "enter" if modifiers == Default::default() => {
                     if drawing.ready() {
                         self.apply_drawing();
@@ -539,7 +548,7 @@ impl View {
         }
         // The pointer may have been released before the last asynchronous
         // preview reply. Undo still belongs to that single gesture.
-        if let Some(drag) = self.eq.drag.as_mut()
+        if let Some(drag) = self.pane.eq_mut().drag.as_mut()
             && drag.finishing
             && modifiers.control
             && !modifiers.shift
@@ -550,7 +559,7 @@ impl View {
             drag.undo_on_finish = true;
             return true;
         }
-        if modifiers.alt || modifiers.platform || self.eq.dragging() {
+        if modifiers.alt || modifiers.platform || self.pane.eq().dragging() {
             return false;
         }
         let Some(key) = self
@@ -574,21 +583,21 @@ impl View {
                 if eq.bands.is_empty() {
                     return false;
                 }
-                let index = self.eq.selected(&key);
+                let index = self.pane.eq().selected(&key);
                 let next = if event.keystroke.key == "right" {
                     (index + 1).min(eq.bands.len() - 1)
                 } else {
                     index.saturating_sub(1)
                 };
                 if extend {
-                    self.eq.audition = None;
-                    let group = &mut self.eq.session(&key).history.selection;
+                    self.pane.eq_mut().audition = None;
+                    let group = &mut self.pane.eq_mut().session(&key).history.selection;
                     group.visible = true;
                     group.members.insert(next);
                     group.primary = next;
-                    self.eq.wheel = None;
+                    self.pane.eq_mut().wheel = None;
                 } else {
-                    self.eq.select_band(&key, next);
+                    self.pane.eq_mut().select_band(&key, next);
                 }
             }
             ("a", true, false) => {
@@ -596,17 +605,17 @@ impl View {
                     return false;
                 };
                 if !eq.bands.is_empty() {
-                    self.eq.audition = None;
-                    let group = &mut self.eq.session(&key).history.selection;
+                    self.pane.eq_mut().audition = None;
+                    let group = &mut self.pane.eq_mut().session(&key).history.selection;
                     group.visible = true;
                     group.members = (0..eq.bands.len()).collect();
-                    self.eq.wheel = None;
+                    self.pane.eq_mut().wheel = None;
                 }
             }
-            ("escape", false, false) if self.eq.selection(&key).visible => {
-                self.eq.dismiss_band(&key);
+            ("escape", false, false) if self.pane.eq().selection(&key).visible => {
+                self.pane.eq_mut().dismiss_band(&key);
             }
-            ("delete", false, false) if self.eq.selection(&key).visible => {
+            ("delete", false, false) if self.pane.eq().selection(&key).visible => {
                 if let Some(eq) = self.current_eq(&key) {
                     self.remove_bands(&key, &eq);
                 }
@@ -621,9 +630,9 @@ impl View {
             ("z", true, false) => self.navigate_eq(&key, Direction::Undo),
             ("z", true, true) | ("y", true, false) => self.navigate_eq(&key, Direction::Redo),
             ("d", true, false) => self.duplicate_band(&key),
-            ("d", false, true) if self.eq.selection(&key).members.len() == 1 => {
+            ("d", false, true) if self.pane.eq().selection(&key).members.len() == 1 => {
                 if let Some(eq) = self.current_eq(&key) {
-                    self.toggle_dynamics(&key, &eq, self.eq.selected(&key));
+                    self.toggle_dynamics(&key, &eq, self.pane.eq().selected(&key));
                 }
             }
             ("d", false, false) => {
@@ -664,12 +673,12 @@ impl View {
         let mut next = eq.clone();
         next.bands.push(band);
         if self.write_eq(key, &eq, next) {
-            self.eq.select_band(key, eq.bands.len());
+            self.pane.eq_mut().select_band(key, eq.bands.len());
         }
     }
 
     pub(super) fn cancel_eq_drag(&mut self) -> bool {
-        let Some(d) = self.eq.drag.as_mut().filter(|d| !d.finishing) else {
+        let Some(d) = self.pane.eq_mut().drag.as_mut().filter(|d| !d.finishing) else {
             return false;
         };
         d.value = d.original.clone();
@@ -679,7 +688,7 @@ impl View {
     }
 
     fn preview_eq(&mut self) {
-        let Some(d) = self.eq.drag.as_ref() else {
+        let Some(d) = self.pane.eq().drag.as_ref() else {
             return;
         };
         if d.value != d.applied {
@@ -696,20 +705,20 @@ impl View {
                 },
                 None,
             ) {
-                self.eq.drag = None;
+                self.pane.eq_mut().drag = None;
                 return;
             }
-            self.eq.drag.as_mut().unwrap().applied = value;
+            self.pane.eq_mut().drag.as_mut().unwrap().applied = value;
         }
-        if self.eq.drag.as_ref().is_some_and(|d| d.finishing) {
+        if self.pane.eq().drag.as_ref().is_some_and(|d| d.finishing) {
             self.finish_gesture();
         }
     }
 
     fn finish_gesture(&mut self) {
-        if let Some(d) = self.eq.drag.take() {
+        if let Some(d) = self.pane.eq_mut().drag.take() {
             let undo = d.undo_on_finish && d.original != d.applied;
-            self.eq.record(&d.output, d.original, &d.applied);
+            self.pane.eq_mut().record(&d.output, d.original, &d.applied);
             if undo {
                 self.navigate_eq(&d.output, Direction::Undo);
             }
@@ -718,7 +727,8 @@ impl View {
 
     pub(super) fn move_eq(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self
-            .eq
+            .pane
+            .eq_mut()
             .drawing
             .as_mut()
             .is_some_and(|d| d.move_to(e.position, e.pressed_button == Some(MouseButton::Left)))
@@ -726,7 +736,7 @@ impl View {
             cx.notify();
             return;
         }
-        if let Some(d) = self.eq.drag.as_mut().filter(|d| !d.finishing) {
+        if let Some(d) = self.pane.eq_mut().drag.as_mut().filter(|d| !d.finishing) {
             if e.pressed_button == Some(MouseButton::Left) {
                 d.move_to(e.position, e.modifiers);
                 let _ = d.wake.try_send(());
@@ -738,7 +748,8 @@ impl View {
     }
     pub(super) fn release_eq(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self
-            .eq
+            .pane
+            .eq_mut()
             .drawing
             .as_mut()
             .is_some_and(|d| d.move_to(e.position, false))
@@ -747,7 +758,7 @@ impl View {
             cx.stop_propagation();
             return;
         }
-        if let Some(d) = self.eq.drag.as_mut().filter(|d| !d.finishing) {
+        if let Some(d) = self.pane.eq_mut().drag.as_mut().filter(|d| !d.finishing) {
             d.move_to(e.position, e.modifiers);
             d.finishing = true;
             let _ = d.wake.try_send(());
@@ -757,15 +768,15 @@ impl View {
     }
 
     fn eq_press(&mut self, key: &str, plot: Plot, e: &MouseDownEvent, cx: &mut Context<Self>) {
-        if let Some(d) = &mut self.eq.drawing {
+        if let Some(d) = &mut self.pane.eq_mut().drawing {
             d.press(plot, e.position);
             return;
         }
         let Some(eq) = self.current_eq(key) else {
             return;
         };
-        let Some(index) = plot.hit(e.position, &eq, self.eq.selected(key)) else {
-            self.eq.dismiss_band(key);
+        let Some(index) = plot.hit(e.position, &eq, self.pane.eq().selected(key)) else {
+            self.pane.eq_mut().dismiss_band(key);
             if e.click_count == 2 && plot.contains(e.position) {
                 let (hz, gain) = plot.values(e.position);
                 self.add_band(
@@ -780,7 +791,7 @@ impl View {
             return;
         };
         if e.modifiers.shift {
-            self.eq.toggle_band(key, index);
+            self.pane.eq_mut().toggle_band(key, index);
             return;
         }
         self.start_eq_drag(key, index, Gesture::Graph(plot), e.position, cx);
@@ -797,18 +808,18 @@ impl View {
         let Some(eq) = self.current_eq(key) else {
             return;
         };
-        if self.eq.dragging() || index >= eq.bands.len() {
+        if self.pane.eq().dragging() || index >= eq.bands.len() {
             return;
         }
-        self.eq.focus_band(key, index);
-        let selection = self.eq.selection(key);
+        self.pane.eq_mut().focus_band(key, index);
+        let selection = self.pane.eq().selection(key);
         let (wake, changes) = async_channel::bounded(1);
         let preview = cx.spawn(async move |view, cx| {
             while changes.recv().await.is_ok() {
                 if view
                     .update(cx, |v, cx| {
                         v.preview_eq();
-                        if !v.eq.dragging() {
+                        if !v.pane.eq().dragging() {
                             cx.notify();
                         }
                     })
@@ -819,7 +830,7 @@ impl View {
                 gpui::Timer::after(Duration::from_millis(8)).await;
             }
         });
-        self.eq.drag = Some(Drag {
+        self.pane.eq_mut().drag = Some(Drag {
             output: key.to_owned(),
             selection,
             horizontal_lock: None,
@@ -852,18 +863,18 @@ impl View {
             .as_ref()
             .is_some_and(|s| s.config.bypass_output_processing);
         displayed.enabled &= !bypassed;
-        let profile = self.eq.drawing.as_ref().map(|d| d.profile());
-        let group = self.eq.selection(&output.key);
+        let profile = self.pane.eq().drawing.as_ref().map(|d| d.profile());
+        let group = self.pane.eq().selection(&output.key);
         let key = output.key.clone();
         let wheel_key = key.clone();
         let key_edit = key.clone();
         let rate = output.eq_sample_rate.unwrap_or(48000);
         let viewport = self.graph_range(&key, rate);
-        let trim_db = self.eq.trim_db(&displayed, rate, output.stereo_eq);
+        let trim_db = self.pane.eq().trim_db(&displayed, rate, output.stereo_eq);
         let menu_open = self.popup.is_some();
         let interactive = !menu_open && self.dialog.is_none() && profile.is_none();
         let dragging = matches!(
-            self.eq.drag.as_ref().map(|d| &d.gesture),
+            self.pane.eq().drag.as_ref().map(|d| &d.gesture),
             Some(Gesture::Graph(_))
         );
         let readout = interactive && (!group.visible || dragging);
@@ -880,7 +891,13 @@ impl View {
             },
             dynamic: output.dynamic_gain_db.clone(),
             stereo: output.stereo_eq,
-            input: usize::from(self.eq.sessions.get(&key).is_some_and(|s| s.right_input)),
+            input: usize::from(
+                self.pane
+                    .eq()
+                    .sessions
+                    .get(&key)
+                    .is_some_and(|s| s.right_input),
+            ),
         };
         let curves = CurveLayer {
             viewport,
@@ -888,8 +905,8 @@ impl View {
             response,
             eq: displayed.clone(),
         };
-        if *self.eq_curves.read(cx) != curves {
-            self.eq_curves.update(cx, |layer, cx| {
+        if *self.pane.mix().eq_curves.read(cx) != curves {
+            self.pane.mix().eq_curves.update(cx, |layer, cx| {
                 *layer = curves;
                 cx.notify();
             });
@@ -905,15 +922,15 @@ impl View {
                 if modifiers.control
                     || modifiers.alt
                     || modifiers.platform
-                    || view.eq.dragging()
-                    || view.eq.drawing.is_some()
+                    || view.pane.eq().dragging()
+                    || view.pane.eq().drawing.is_some()
                 {
                     return;
                 }
                 let Some(before) = view.current_eq(&key_edit) else {
                     return;
                 };
-                let group = view.eq.selection(&key_edit);
+                let group = view.pane.eq().selection(&key_edit);
                 if !group.visible {
                     return;
                 }
@@ -950,7 +967,7 @@ impl View {
                 cx.stop_propagation();
             }))
             .w_full()
-            .h(self.eq.graph_height.unwrap_or(px(260.)))
+            .h(self.pane.eq().graph_height.unwrap_or(px(260.)))
             .flex_shrink_0()
             .bg(rgb(crate::theme::analyzer().surface))
             .cursor_crosshair()
@@ -964,7 +981,7 @@ impl View {
                 div()
                     .absolute()
                     .inset_0()
-                    .child(self.output_spectrum.clone()),
+                    .child(self.pane.mix().output_spectrum.clone()),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -979,7 +996,7 @@ impl View {
                 if menu_open {
                     return;
                 }
-                if !view.eq.dragging()
+                if !view.pane.eq().dragging()
                     && let Some(plot) = wheel.get()
                     && plot.contains(e.position)
                     && (e.modifiers.control || e.modifiers.shift)
@@ -995,19 +1012,19 @@ impl View {
                         let movement = if delta.x == px(0.) { delta.y } else { delta.x };
                         viewport.pan(-f64::from(f32::from(movement)) / 360., rate)
                     };
-                    view.eq.ranges.insert(wheel_key.clone(), next);
+                    view.pane.eq_mut().ranges.insert(wheel_key.clone(), next);
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
-                if view.eq.drawing.is_none()
+                if view.pane.eq().drawing.is_none()
                     && let Some(plot) = wheel.get()
                     && let Some(eq) = view.current_eq(&wheel_key)
-                    && let Some(i) = plot.hit(e.position, &eq, view.eq.selected(&wheel_key))
+                    && let Some(i) = plot.hit(e.position, &eq, view.pane.eq().selected(&wheel_key))
                 {
                     let motion = f32::from(e.delta.pixel_delta(px(20.)).y);
                     let mut next = eq.clone();
-                    let mut group = view.eq.selection(&wheel_key);
+                    let mut group = view.pane.eq().selection(&wheel_key);
                     if group.members.contains(&i) {
                         group.primary = i;
                     } else {
@@ -1019,16 +1036,20 @@ impl View {
                     if eq != next && view.apply_eq(&wheel_key, &eq, &next) {
                         let now = Instant::now();
                         let continuing =
-                            view.eq.wheel.as_ref().is_some_and(|(key, index, last)| {
-                                key == &wheel_key
-                                    && *index == i
-                                    && now.duration_since(*last) <= Duration::from_millis(350)
-                            });
-                        view.eq.focus_band(&wheel_key, i);
+                            view.pane
+                                .eq()
+                                .wheel
+                                .as_ref()
+                                .is_some_and(|(key, index, last)| {
+                                    key == &wheel_key
+                                        && *index == i
+                                        && now.duration_since(*last) <= Duration::from_millis(350)
+                                });
+                        view.pane.eq_mut().focus_band(&wheel_key, i);
                         if !continuing {
-                            view.eq.record(&wheel_key, eq, &next);
+                            view.pane.eq_mut().record(&wheel_key, eq, &next);
                         }
-                        view.eq.wheel = Some((wheel_key.clone(), i, now));
+                        view.pane.eq_mut().wheel = Some((wheel_key.clone(), i, now));
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -1036,7 +1057,7 @@ impl View {
             }))
             .child(
                 div().absolute().inset_0().child(
-                    gpui::AnyView::from(self.eq_curves.clone())
+                    gpui::AnyView::from(self.pane.mix().eq_curves.clone())
                         .cached(gpui::StyleRefinement::default().size_full()),
                 ),
             )
@@ -1065,17 +1086,25 @@ impl View {
         compose: impl FnOnce(Div) -> Div,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(d) = self.eq.drawing.as_ref().filter(|d| d.output == output.key) {
+        if let Some(d) = self
+            .pane
+            .eq()
+            .drawing
+            .as_ref()
+            .filter(|d| d.output == output.key)
+        {
             return self.drawing_panel(output, &saved, d, compose, cx);
         }
         let eq = self
-            .eq
+            .pane
+            .eq()
             .drag
             .as_ref()
             .filter(|d| d.output == output.key)
             .map_or(&saved, |d| &d.value);
         let i = self
-            .eq
+            .pane
+            .eq()
             .selected(&output.key)
             .min(eq.bands.len().saturating_sub(1));
         crate::ui::panel(palette().panel)

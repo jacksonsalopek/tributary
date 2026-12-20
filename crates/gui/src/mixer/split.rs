@@ -106,44 +106,49 @@ impl View {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let axis = limits.axis;
-        layout::divider("mixer-divider", axis, position, self.mixer_split.resizing())
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                    if e.click_count == 2 {
-                        v.mixer_split.save(axis, None);
-                    } else {
-                        v.mixer_split.drag = Some(Drag {
-                            limits,
-                            offset: e.position.along(axis) + size,
-                            initial: size,
-                            size,
-                        });
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
-                if !v.mixer_split.resizing()
-                    && let Some(next) = limits.key(&e.keystroke.key, size)
-                {
-                    v.mixer_split.save(axis, Some(next));
-                    cx.stop_propagation();
-                    cx.notify();
+        layout::divider(
+            "mixer-divider",
+            axis,
+            position,
+            self.pane.mix().mixer_split.resizing(),
+        )
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                if e.click_count == 2 {
+                    v.pane.mix_mut().mixer_split.save(axis, None);
+                } else {
+                    v.pane.mix_mut().mixer_split.drag = Some(Drag {
+                        limits,
+                        offset: e.position.along(axis) + size,
+                        initial: size,
+                        size,
+                    });
                 }
-            }))
-            .when(self.show_workspace_hints(), |d| {
-                d.tooltip(controls::tooltip(
-                    "Resize EQ and faders",
-                    Some("Drag or use the arrow keys. Double-click to reset."),
-                ))
-            })
+                cx.notify();
+            }),
+        )
+        .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+            if !v.pane.mix().mixer_split.resizing()
+                && let Some(next) = limits.key(&e.keystroke.key, size)
+            {
+                v.pane.mix_mut().mixer_split.save(axis, Some(next));
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .when(self.show_workspace_hints(), |d| {
+            d.tooltip(controls::tooltip(
+                "Resize EQ and faders",
+                Some("Drag or use the arrow keys. Double-click to reset."),
+            ))
+        })
     }
 
     // Capture across both panes, including the floating band editor.
     pub(crate) fn mixer_resize_overlay(&self, cx: &Context<Self>) -> Option<Div> {
-        let drag = self.mixer_split.drag.as_ref()?;
+        let drag = self.pane.mix().mixer_split.drag.as_ref()?;
         Some(
             div()
                 .absolute()
@@ -151,11 +156,11 @@ impl View {
                 .occlude()
                 .cursor(layout::cursor(drag.limits.axis))
                 .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
-                    if let Some(drag) = &mut v.mixer_split.drag {
+                    if let Some(drag) = &mut v.pane.mix_mut().mixer_split.drag {
                         if e.pressed_button == Some(MouseButton::Left) {
                             drag.update(e.position);
                         } else {
-                            v.mixer_split.cancel();
+                            v.pane.mix_mut().mixer_split.cancel();
                         }
                         cx.notify();
                         cx.stop_propagation();
@@ -170,10 +175,13 @@ impl View {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(mut drag) = self.mixer_split.drag.take() {
+        if let Some(mut drag) = self.pane.mix_mut().mixer_split.drag.take() {
             drag.update(e.position);
             if drag.size != drag.initial {
-                self.mixer_split.save(drag.limits.axis, Some(drag.size));
+                self.pane
+                    .mix_mut()
+                    .mixer_split
+                    .save(drag.limits.axis, Some(drag.size));
             }
             cx.stop_propagation();
             cx.notify();

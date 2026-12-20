@@ -13,7 +13,7 @@ impl View {
     ) -> Div {
         let key = &output.key;
         let hints = self.show_workspace_hints();
-        let session = self.eq.sessions.get(key);
+        let session = self.pane.eq().sessions.get(key);
         let mut history = row().gap_0();
         for (id, icon, description, direction) in [
             ("eq-undo", icons::UNDO, "Undo (Ctrl+Z)", Direction::Undo),
@@ -91,7 +91,7 @@ impl View {
         .child(
             heading(if !enabled {
                 "EQ bypassed"
-            } else if self.eq.compact {
+            } else if self.pane.eq().compact {
                 "EQ"
             } else {
                 "Parametric EQ"
@@ -108,7 +108,9 @@ impl View {
             |b| {
                 b.bg(rgb(palette().control))
                     .gap_2()
-                    .when(!self.eq.compact, |b| b.child(subdued("Preset").text_xs()))
+                    .when(!self.pane.eq().compact, |b| {
+                        b.child(subdued("Preset").text_xs())
+                    })
                     .child(
                         div()
                             .min_w(px(56.))
@@ -127,7 +129,8 @@ impl View {
                         let expected = eq.clone();
                         menu::choice(p.name(), p.name(), preset == Some(p), cx, move |v| {
                             if v.write_eq(&key, &expected, p.into()) {
-                                v.eq.session(&key).history.selection = Default::default();
+                                v.pane.eq_mut().session(&key).history.selection =
+                                    Default::default();
                             }
                         })
                     }))
@@ -156,14 +159,14 @@ impl View {
                 cx,
                 move |v, _, _| v.start_drawing(&draw, rate),
             ))
-            .when(!self.eq.expanded, |r| {
+            .when(!self.pane.eq().expanded, |r| {
                 r.child(icon_button(
                     "expand-eq",
                     icons::EXPAND,
                     "Expand EQ (Ctrl+E)",
                     hints,
                     cx,
-                    |v, _, _| v.eq.expanded = true,
+                    |v, _, _| v.pane.eq_mut().expanded = true,
                 ))
             });
         let left = row()
@@ -192,7 +195,8 @@ impl View {
         let key = &output.key;
         let channels = self.output_channels(key);
         let settings = self
-            .eq
+            .pane
+            .eq()
             .sessions
             .get(key)
             .map(|s| s.spectrum_settings)
@@ -224,7 +228,8 @@ impl View {
                         .map(|(label, tint, active, pre)| {
                             let key = key.clone();
                             controls::action(label, cx, move |v, _, _| {
-                                let traces = &mut v.eq.session(&key).spectrum_settings.traces;
+                                let traces =
+                                    &mut v.pane.eq_mut().session(&key).spectrum_settings.traces;
                                 if pre {
                                     traces.pre = !traces.pre;
                                 } else {
@@ -257,7 +262,7 @@ impl View {
                         settings.size == size,
                         cx,
                         move |v| {
-                            v.eq.session(&key).spectrum_settings.size = size;
+                            v.pane.eq_mut().session(&key).spectrum_settings.size = size;
                         },
                     )
                     .flex_1()
@@ -276,7 +281,7 @@ impl View {
                             settings.window == window,
                             cx,
                             move |v| {
-                                v.eq.session(&key).spectrum_settings.window = window;
+                                v.pane.eq_mut().session(&key).spectrum_settings.window = window;
                             },
                         )
                         .flex_1()
@@ -310,7 +315,7 @@ impl View {
                                         n == channel,
                                         cx,
                                         move |v| {
-                                            v.eq.session(&key).spectrum_channel = n;
+                                            v.pane.eq_mut().session(&key).spectrum_channel = n;
                                         },
                                     )
                                     .when(channels <= 4, |b| b.flex_1())
@@ -351,7 +356,7 @@ impl View {
         .child(format!("{:+.1} dB", eq.preamp_db));
         let key = output.key.clone();
         let before = eq.clone();
-        let staging = self.eq.gain_staging(
+        let staging = self.pane.eq().gain_staging(
             eq,
             output.eq_sample_rate.unwrap_or(48_000),
             output.stereo_eq,
@@ -403,7 +408,7 @@ impl View {
             )
             .child(self.output_limiter(&output.key, ceiling, cx))
             .when(output.eq_sample_rate.is_some(), |c| {
-                c.child(self.level_details.clone())
+                c.child(self.pane.mix().level_details.clone())
             })
     }
 
@@ -429,7 +434,7 @@ impl View {
         let gain = if bypassed {
             0.
         } else {
-            self.eq.trim_db(eq, rate, output.stereo_eq)
+            self.pane.eq().trim_db(eq, rate, output.stereo_eq)
         };
         let mut left = row()
             .gap_1()
@@ -462,12 +467,17 @@ impl View {
                 .iter()
                 .any(|b| b.active() && b.channel != EqChannel::Linked)
         {
-            let right = self.eq.sessions.get(key).is_some_and(|s| s.right_input);
+            let right = self
+                .pane
+                .eq()
+                .sessions
+                .get(key)
+                .is_some_and(|s| s.right_input);
             left = left.flex_wrap().child(menu::segments().children(
                 [("L", false), ("R", true)].into_iter().map(|(name, r)| {
                     let key = key.clone();
                     menu::segment(name, name, right == r, cx, move |v| {
-                        v.eq.session(&key).right_input = r
+                        v.pane.eq_mut().session(&key).right_input = r
                     })
                     .when(self.show_workspace_hints(), |b| {
                         b.tooltip(hint(format!("Response from {name}")))
@@ -477,9 +487,9 @@ impl View {
         }
         let right = row()
             .gap_1()
-            .child(self.output_vu.clone())
+            .child(self.pane.mix().output_vu.clone())
             .when(output.eq_sample_rate.is_some(), |r| {
-                r.child(self.output_levels.clone())
+                r.child(self.pane.mix().output_levels.clone())
             })
             .child(self.menu(
                 "eq-output",

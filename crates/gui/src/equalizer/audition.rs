@@ -17,7 +17,10 @@ impl Drop for Listen {
 
 impl View {
     pub(super) fn toggle_audition(&mut self, cx: &mut Context<Self>) {
-        if self.eq.audition.take().is_some() || self.eq.dragging() || self.eq.drawing.is_some() {
+        if self.pane.eq_mut().audition.take().is_some()
+            || self.pane.eq().dragging()
+            || self.pane.eq().drawing.is_some()
+        {
             return;
         }
         let Some(snapshot) = &self.state.snapshot else {
@@ -34,7 +37,7 @@ impl View {
             return;
         };
         let key = output.key.clone();
-        let selection = self.eq.selection(&key);
+        let selection = self.pane.eq().selection(&key);
         let eq = snapshot.config.effective_output_equalizer(&key);
         if output.eq_sample_rate.is_none()
             || !eq.enabled
@@ -43,11 +46,11 @@ impl View {
         {
             return;
         }
-        self.eq.session(&key).history.selection.visible = true;
+        self.pane.eq_mut().session(&key).history.selection.visible = true;
         let index = selection.primary as i32;
         let revision = snapshot.revision;
         let (stop, stopped) = async_channel::bounded(1);
-        self.eq.audition = Some(Listen {
+        self.pane.eq_mut().audition = Some(Listen {
             stop: stop.clone(),
             active: false,
         });
@@ -61,7 +64,7 @@ impl View {
                     if first {
                         first = false;
                         let _ = view.update(cx, |v, cx| {
-                            if let Some(listen) = &mut v.eq.audition
+                            if let Some(listen) = &mut v.pane.eq_mut().audition
                                 && listen.stop.same_channel(&stop)
                             {
                                 listen.active = true;
@@ -84,12 +87,13 @@ impl View {
             }
             .await;
             let _ = view.update(cx, |v, cx| {
-                if v.eq
+                if v.pane
+                    .eq()
                     .audition
                     .as_ref()
                     .is_some_and(|l| l.stop.same_channel(&stop))
                 {
-                    v.eq.audition = None;
+                    v.pane.eq_mut().audition = None;
                     if let Err(error) = result {
                         v.notice(format!("Could not audition this band. {error}"), None);
                     }

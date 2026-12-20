@@ -94,7 +94,8 @@ impl Viewport {
 
 impl View {
     pub(super) fn graph_range(&self, key: &str, rate: u32) -> Viewport {
-        self.eq
+        self.pane
+            .eq()
             .ranges
             .get(key)
             .copied()
@@ -106,24 +107,29 @@ impl View {
         let range = self.graph_range(key, rate);
         let anchor = self
             .current_eq(key)
-            .and_then(|eq| eq.bands.get(self.eq.selected(key)).map(|b| b.frequency))
+            .and_then(|eq| {
+                eq.bands
+                    .get(self.pane.eq().selected(key))
+                    .map(|b| b.frequency)
+            })
             .filter(|hz| (range.low..=range.high).contains(hz))
             .unwrap_or_else(|| range.frequency(0.5));
-        self.eq
+        self.pane
+            .eq_mut()
             .ranges
             .insert(key.into(), range.zoom(anchor, factor, rate));
     }
 
     fn close_expanded(&mut self, window: &Window) {
-        self.eq.expanded = false;
-        if self.eq.entered_fullscreen && window.is_fullscreen() {
+        self.pane.eq_mut().expanded = false;
+        if self.pane.eq().entered_fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
-        self.eq.entered_fullscreen = false;
+        self.pane.eq_mut().entered_fullscreen = false;
     }
 
     pub(crate) fn graph_view_key(&mut self, e: &KeyDownEvent, window: &Window) -> bool {
-        if self.dialog.is_some() || self.eq.dragging() || self.eq.drawing.is_some() {
+        if self.dialog.is_some() || self.pane.eq().dragging() || self.pane.eq().drawing.is_some() {
             return false;
         }
         let Some(mixer) = &self.state.status.mixer else {
@@ -144,23 +150,25 @@ impl View {
         }
         match (e.keystroke.key.as_str(), modifiers.control) {
             ("e", true) => {
-                if self.eq.expanded {
+                if self.pane.eq().expanded {
                     self.close_expanded(window);
                 } else {
-                    self.eq.expanded = true;
+                    self.pane.eq_mut().expanded = true;
                 }
             }
             ("f11", false) => {
-                self.eq.expanded = true;
-                self.eq.entered_fullscreen = !window.is_fullscreen();
+                self.pane.eq_mut().expanded = true;
+                self.pane.eq_mut().entered_fullscreen = !window.is_fullscreen();
                 window.toggle_fullscreen();
             }
             ("=" | "+" | "equal" | "plus", true) => self.scale_graph(&key, rate, 0.67),
             ("-" | "minus", true) => self.scale_graph(&key, rate, 1.5),
             ("0", true) => {
-                self.eq.ranges.remove(&key);
+                self.pane.eq_mut().ranges.remove(&key);
             }
-            ("escape", false) if self.eq.expanded && !self.eq.selection(&key).visible => {
+            ("escape", false)
+                if self.pane.eq().expanded && !self.pane.eq().selection(&key).visible =>
+            {
                 self.close_expanded(window)
             }
             _ => return false,
@@ -169,16 +177,18 @@ impl View {
     }
 
     pub(crate) fn expanded_eq(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        self.eq.compact = window.viewport_size().width < px(730.);
+        self.pane.eq_mut().compact = window.viewport_size().width < px(730.);
         let mixer = self.state.status.mixer.as_ref()?;
         let output = mixer
             .outputs
             .iter()
             .find(|o| Some(&o.key) == mixer.selected_output.as_ref())?;
         let range = self.graph_range(&output.key, output.eq_sample_rate.unwrap_or(48_000));
-        self.output_spectrum
+        self.pane
+            .mix()
+            .output_spectrum
             .update(cx, |s, cx| s.set_viewport(range, cx));
-        if !self.eq.expanded {
+        if !self.pane.eq().expanded {
             return None;
         }
         let eq = self
@@ -187,10 +197,10 @@ impl View {
             .as_ref()?
             .config
             .output_equalizer(&output.key);
-        self.eq.set_graph_size(
+        let compact = self.pane.eq().compact;
+        self.pane.eq_mut().set_graph_size(
             window.viewport_size().width - px(18.),
-            (window.viewport_size().height - px(if self.eq.compact { 188. } else { 148. }))
-                .max(px(260.)),
+            (window.viewport_size().height - px(if compact { 188. } else { 148. })).max(px(260.)),
         );
         let hints = self.show_workspace_hints();
         let header = row()
@@ -216,7 +226,7 @@ impl View {
                 hints,
                 cx,
                 |v, w, _| {
-                    v.eq.entered_fullscreen = !w.is_fullscreen();
+                    v.pane.eq_mut().entered_fullscreen = !w.is_fullscreen();
                     w.toggle_fullscreen();
                 },
             ));
@@ -260,7 +270,7 @@ impl View {
                         );
                         return false;
                     }
-                    v.eq.ranges.insert(key.clone(), next);
+                    v.pane.eq_mut().ranges.insert(key.clone(), next);
                     true
                 },
                 w,
@@ -276,7 +286,12 @@ impl View {
                 range.span_db == span,
                 cx,
                 move |v| {
-                    v.eq.ranges.entry(key.clone()).or_default().span_db = span;
+                    v.pane
+                        .eq_mut()
+                        .ranges
+                        .entry(key.clone())
+                        .or_default()
+                        .span_db = span;
                 },
             )
             .flex_1()
@@ -302,7 +317,12 @@ impl View {
                                         v.notice("Enter a response range from 1 to 60 dB.", None);
                                         return false;
                                     };
-                                    v.eq.ranges.entry(key.clone()).or_default().span_db = span;
+                                    v.pane
+                                        .eq_mut()
+                                        .ranges
+                                        .entry(key.clone())
+                                        .or_default()
+                                        .span_db = span;
                                     true
                                 },
                                 w,
@@ -331,7 +351,7 @@ impl View {
         bar.child(
             zoom.child(
                 button("reset-range", "Reset", cx, move |v, _, _| {
-                    v.eq.ranges.remove(&key);
+                    v.pane.eq_mut().ranges.remove(&key);
                 })
                 .text_center()
                 .flex_1(),

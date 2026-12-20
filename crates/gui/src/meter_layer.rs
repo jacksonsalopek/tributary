@@ -165,7 +165,7 @@ pub(super) fn paint_meter(
 
 pub(super) struct WindowRoot {
     pub(super) editor: Entity<View>,
-    pub(super) meters: Entity<MeterLayer>,
+    pub(super) meters: Option<Entity<MeterLayer>>,
 }
 
 impl Render for WindowRoot {
@@ -176,7 +176,7 @@ impl Render for WindowRoot {
             .child(
                 AnyView::from(self.editor.clone()).cached(StyleRefinement::default().size_full()),
             )
-            .child(self.meters.clone())
+            .children(self.meters.clone())
     }
 }
 
