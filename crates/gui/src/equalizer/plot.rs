@@ -127,7 +127,7 @@ impl Plot {
                 ),
                 handle + point(px(0.), px(y)),
                 px(if band.shape.has_gain() { 180. } else { 125. }),
-                if band.enabled && eq.enabled {
+                if band.enabled && eq.enabled && eq.design.supports(band) {
                     color(i)
                 } else {
                     LABEL
@@ -437,7 +437,12 @@ fn paint(
         .bands
         .iter()
         .enumerate()
-        .filter(|(_, b)| eq.enabled && b.active() && (stereo || b.channel == EqChannel::Linked))
+        .filter(|(_, b)| {
+            eq.enabled
+                && eq.design.supports(b)
+                && b.active()
+                && (stereo || b.channel == EqChannel::Linked)
+        })
         .map(|(i, b)| {
             (
                 i,
@@ -474,7 +479,8 @@ fn paint(
             cx,
         );
     }
-    let matrix = directional.then(|| eq.stereo_response(rate, stereo));
+    let matrix = (directional || (eq.design.linear_len().is_some() && !filters.is_empty()))
+        .then(|| eq.stereo_response(rate, stereo));
     let mut cross_path = PathBuilder::stroke(px(1.5));
     let mut cross_visible = false;
     let mut total_path = PathBuilder::stroke(px(2.4));
@@ -492,7 +498,9 @@ fn paint(
         let x = plot.x(hz);
         let mut total = trim_db;
         for ((_, filter, path), fill) in filters.iter_mut().zip(&mut fills) {
-            let response = filter.response_db(hz.min(f64::from(rate) * 0.49999), rate);
+            let response = eq
+                .design
+                .band_db(filter, hz.min(f64::from(rate) * 0.49999), rate);
             total += response;
             let p = point(x, plot.y(response));
             if step == 0 {
@@ -568,12 +576,17 @@ fn paint(
             continue;
         }
         let pos = plot.handle(b);
-        let c = if eq.enabled && b.enabled && (stereo || b.channel == EqChannel::Linked) {
+        let c = if eq.enabled
+            && b.enabled
+            && eq.design.supports(b)
+            && (stereo || b.channel == EqChannel::Linked)
+        {
             color(i)
         } else {
             LABEL
         };
         if eq.enabled
+            && eq.design.linear_len().is_none()
             && b.dynamics_for_layout(stereo).is_some()
             && let Some(&delta) = dynamic.get(&i)
             && delta.is_finite()

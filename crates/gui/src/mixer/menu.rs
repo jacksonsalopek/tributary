@@ -16,6 +16,7 @@ pub(crate) enum Menu {
     QuickChannel(Playback),
     Input,
     Presets,
+    Processing,
     Analyzer,
     View,
     Gain,
@@ -195,7 +196,10 @@ pub(crate) trait Menus: Sized + 'static {
         content: impl FnOnce() -> Div,
     ) -> Div {
         let open = self.popup().filter(|p| p.menu == menu);
-        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions | Menu::QuickChannel(_));
+        let chevron = !matches!(
+            menu,
+            Menu::Help | Menu::Processing | Menu::BandOptions | Menu::QuickChannel(_)
+        );
         let action = controls::action(id, cx, move |v, w, cx| {
             if v.popup().is_some_and(|p| p.menu == menu) {
                 v.close_menu(w);

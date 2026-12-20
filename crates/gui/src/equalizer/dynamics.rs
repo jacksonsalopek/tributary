@@ -49,7 +49,10 @@ impl View {
             .and_then(|m| m.outputs.iter().find(|o| o.key == key))
             .is_some_and(|o| o.stereo_eq);
         if band.dynamic.is_none()
-            && !(stereo && band.shape == FilterShape::Bell && band.channel == EqChannel::Linked)
+            && !(eq.design.linear_len().is_none()
+                && stereo
+                && band.shape == FilterShape::Bell
+                && band.channel == EqChannel::Linked)
         {
             return;
         }
@@ -78,6 +81,9 @@ impl View {
         let Some(mut settings) = band.dynamic else {
             return bar;
         };
+        if eq.design.linear_len().is_some() {
+            return bar.child(subdued("Dynamics inactive in Linear Phase"));
+        }
         if !supported {
             return bar.child(subdued("Dynamics inactive · select a linked stereo bell"));
         }

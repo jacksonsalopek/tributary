@@ -222,31 +222,42 @@ impl View {
                 b.px_1()
                     .text_xs()
                     .when(!compact, |b| b.child(plot::shape_icon(band.shape)))
-                    .child(band.shape.label())
+                    .child(if eq.design.supports(&band) {
+                        band.shape.label()
+                    } else {
+                        "All pass · off"
+                    })
             },
             || {
                 column()
                     .w(px(170.))
                     .gap_0()
                     .child(menu::title("Filter shape"))
-                    .children(FilterShape::ALL.into_iter().map(|shape| {
-                        let key = key.to_owned();
-                        let before = eq.clone();
-                        let members = group.members.clone();
-                        menu::choice(
-                            shape.label(),
-                            row().child(plot::shape_icon(shape)).child(shape.label()),
-                            shape == band.shape,
-                            cx,
-                            move |v| {
-                                let mut next = before.clone();
-                                for &member in &members {
-                                    next.bands[member].shape = shape;
-                                }
-                                v.write_eq(&key, &before, next);
-                            },
-                        )
-                    }))
+                    .children(
+                        FilterShape::ALL
+                            .into_iter()
+                            .filter(|shape| {
+                                *shape != FilterShape::AllPass || eq.design.linear_len().is_none()
+                            })
+                            .map(|shape| {
+                                let key = key.to_owned();
+                                let before = eq.clone();
+                                let members = group.members.clone();
+                                menu::choice(
+                                    shape.label(),
+                                    row().child(plot::shape_icon(shape)).child(shape.label()),
+                                    shape == band.shape,
+                                    cx,
+                                    move |v| {
+                                        let mut next = before.clone();
+                                        for &member in &members {
+                                            next.bands[member].shape = shape;
+                                        }
+                                        v.write_eq(&key, &before, next);
+                                    },
+                                )
+                            }),
+                    )
             },
         );
         let unavailable = !output.stereo_eq
@@ -326,7 +337,8 @@ impl View {
             },
         );
         let dynamic = !multiple
-            && ((output.stereo_eq
+            && ((eq.design.linear_len().is_none()
+                && output.stereo_eq
                 && band.channel == EqChannel::Linked
                 && band.shape == FilterShape::Bell)
                 || band.dynamic.is_some());

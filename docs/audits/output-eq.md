@@ -2,7 +2,7 @@
 
 ## Filter contract
 
-Each configured playback output can run 24 cascaded biquads. A linked band runs the same coefficients on every negotiated plane and keeps an independent history per channel. The biquad is a transposed direct-form II implementation in f64. PipeWire input and output planes are f32. A new effect starts with zero history. Bypass converges to exactly the input for finite samples. Nonfinite input becomes silence before it can enter the filter history. Finite samples above digital full scale retain their amplitude up to the f32 representation limit. Positive boosts can clip a downstream device.
+Each configured playback output holds up to 24 bands. Classic, Matched and Natural Phase run a cascade of biquads. Linear Phase combines the bands into one FIR per signal path. A linked band runs the same coefficients on every negotiated plane and keeps an independent history per channel. The biquad is a transposed direct-form II implementation in f64. PipeWire input and output planes are f32. A new effect starts with zero history. Bypass converges to exactly the input for finite samples after the selected processing delay. Nonfinite input becomes silence before it can enter the filter history. Finite samples above digital full scale retain their amplitude up to the f32 representation limit. Positive boosts can clip a downstream device.
 
 The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻¹ + a2 z⁻²)`. The SDK computes these coefficients for both the plot and the processor. Frequency ranges from 20 Hz to 20 kHz with an effective maximum of 0.49 times the negotiated sample rate. Q ranges from 0.1 to 18. Gain ranges from −18 to +18 dB on shapes that use gain.
 
@@ -15,15 +15,15 @@ The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻
 | Notch, band pass | A zero or unity magnitude respectively at the center frequency. Q controls bandwidth. |
 | All pass | Unity magnitude with frequency-dependent phase. The transfer is −1 at the center. Q controls the rate of phase rotation. |
 
-All shapes are causal and introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Samples are never held awaiting a parameter update.
+Classic and Matched introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Audio continues through the last complete plan while the control loop prepares an edit.
 
-Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A change crossfades the two cascades over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
+Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A same-delay change crossfades the two processing plans over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
 
 The native regression drives a 50 Hz sine into a Q 18 band-pass at 48 kHz. It changes a preceding gain from 1 to 0.999, removes it, then reinserts it. Resetting the later band on every edit produced a maximum absolute sample deviation of 0.958 from the uninterrupted unit sine. Retaining the band's history reduced that deviation to 0.00056, including the intended gain change. The other channel remained silent. This test covers unchanged downstream sections. A retuned resonator still starts from rest in the new bank and can take longer than 5 ms to settle.
 
 ## Filter design
 
-The output EQ saves `design` with its bands. Fresh outputs use `matched`. Missing fields and previously saved preset names resolve to `classic`. The editor keeps the selected design when applying a preset, drawing a correction or undoing an edit. Loading a whole EQ replaces the design as well. The CLI's `eq-reset` returns to a fresh flat EQ. The SDK's `eq.design.coefficients(band, rate)` drives the plot, stereo matrix, static headroom, fitting and audio. The original `band.coefficients(rate)` remains Classic.
+The output EQ saves `design` with its bands. Fresh outputs use `matched`. Missing fields and previously saved preset names resolve to `classic`. The editor keeps the selected design when applying a preset, drawing a correction or undoing an edit. Loading a whole EQ replaces the design as well. The CLI's `eq-reset` returns to a fresh flat EQ. Use the SDK's `eq.stereo_response(rate, stereo).at(hz)` for the complete static transfer before trim. Individual design coefficients represent the filter at `eq.design.processing_rate(rate)` before any linear-phase reconstruction. The original `band.coefficients(rate)` remains Classic.
 
 **Classic** uses the prewarped bilinear transform from the [Audio EQ Cookbook](https://www.w3.org/TR/audio-eq-cookbook/). It places the center correctly but compresses the upper part of a curve as it approaches half the sample rate. A bell returns to unity at Nyquist even when the analog response is still several dB above it.
 
@@ -32,6 +32,25 @@ The output EQ saves `design` with its bands. Fresh outputs use `matched`. Missin
 - For a bell let `r = f/f₀`, `A = 10^(gain_db/40)`. The analog target is `(1−r² + j r A/Q) / (1−r² + j r/(A Q))`. Write `x = sin²(π f/rate)`, `u = sin²(π f₀/rate)`. Approximate the squared detuning `(r−1/r)²` by `(x−u)² / (x ((1−x) L + x H))`. Match its low-frequency asymptote and its value at 19.5 kHz. Notch and band-pass share this mapping.
 - For cuts and shelves approximate `r²` by `x / T(x)` with linear `T` fixed by the pivot and 17 kHz. Both families cap the upper match at 44% of the sample rate. A divided difference keeps the solution continuous when pivot and match coincide. The high-frequency asymptote may lie beyond Nyquist, so a shelf need not reach its full plateau and a high cut need not reach zero at Nyquist. The fit can deviate between anchors, particularly with high Q near Nyquist.
 - For both designs a boost and the same cut are reciprocal in magnitude and phase. Changing design can change phase, including crossfeed for mid and side bands. Neither design adds intentional saturation or implements linear phase.
+
+### Delayed processing
+
+The two-wave icon beside View uses the existing per-output design field. Values are `natural`, `linear` and `linear_high` in JSON. New outputs still default to Matched. There are no additional runtime libraries.
+
+**Natural Phase** runs the Classic biquads, stereo routing and dynamic detectors at four times the negotiated rate. The effective frequency still stops at 49% of the graph rate. Interpolation and decimation use two polyphase half-band stages. For half-lengths 80 and 16, take the odd taps of `sinc(n/2)` multiplied by a Kaiser window with β 10.5 and normalize their sum to one. The even interpolation branch is a pure delay. The round trip adds 80 + 8 = 88 input frames. The plot and trim use the oversampled passband model. The anti-alias filters also roll off very near Nyquist, particularly relevant on devices running below 44.1 kHz.
+
+**Linear Phase** samples each Matched band's magnitude on an N-point frequency grid, then applies the real channel matrices in saved order. This retains the sign of mid/side crossfeed. A real inverse transform and a centered Hann window produce symmetric coefficients. The last zero is implicit. Linked channels share a kernel. For targeted stereo the four transfers are convolved separately and summed per output. The response plot and trim use Hann interpolation of the same grid with 16 neighbors on each side. The thin individual curves are design targets. The composite curve and reported fit error account for finite filter resolution. Dynamics and phase-only all-pass sections would violate a static linear-phase response, so the editor keeps their settings dormant.
+
+| Mode | N | Symmetry center | Input staging | Total delay at 48 kHz |
+| --- | ---: | ---: | ---: | ---: |
+| Linear Phase | 4,096 | 2,048 frames | 256 frames | 48 ms |
+| Linear Phase · High | 16,384 | 8,192 frames | 256 frames | 176 ms |
+
+Time in milliseconds scales inversely with sample rate. Higher rates also increase frequency spacing for the same N. At 48 kHz, a +12 dB bell at 80 Hz and Q 8 reached +6.93 dB and +10.38 dB in the two modes. A short filter may miss a narrow peak. Long symmetric responses can ring before transients. The SDK tests compare the signed response against direct sums over the actual coefficients, including frequencies between grid points.
+
+**Playback and switching.** The control loop prepares the taps, partition spectra and memory before publishing a bank. The callback uses 512-point overlap-save FFTs with 256-frame hops, independent of callback size. It returns retired plans to the control loop through the bank exchange. Same-delay edits reuse the recent input spectra and start blending at a partition boundary. A change in delay primes the new path while the old one continues, then fades out and in separately over about 5 ms per side. A rate change invalidates old history. Switching delay can briefly interrupt or repeat audio. Flat, EQ bypass and global bypass retain the selected delay with a direct dry buffer. To return to native timing select Classic or Matched.
+
+The playback node reports the nominal DSP delay in frames through [PipeWire ProcessLatency](https://docs.pipewire.org/page_latency.html). This describes the selected plan after it settles. Physical latency also depends on the driver and the application. The private impulse checks verify the reported values at 44.1, 48, 96 and 192 kHz. The native test drives irregular callback lengths, reversed stereo planes, signal isolation, bypass and switching through zero.
 
 ### Digital loopback
 
@@ -55,6 +74,10 @@ For a +6 dB bell at 15 kHz with Q 1, the analog target at 20 kHz is +4.434 dB. A
 At 48 kHz the RMS magnitude error relative to the analog bell fell from 1.280 to 0.045 dB, uniformly weighted from 20 Hz through 20 kHz at 1 Hz intervals. Raw RMS phase error increased from 4.05° to 6.46°. Removing the best fitting linear phase term through the origin for analysis gave 3.77° and 0.72° residual RMS respectively. This separates a fractional delay from phase curvature, as discussed by [Gunness and Chauhan](https://www.khabdha.org/wp-content/uploads/2008/03/optimizing-the-magnitude-response-of-mzt-filters-mzti-2007.pdf#page=8). Playback applies no delay correction.
 
 A separate +6 dB bell at 997 Hz with Q 1 at 48 kHz produced −0.936 dBFS from a −6.936 dBFS sine. Matched measured −152.0 dBc full-band THD+N over one coherent second, with the f32 source itself at −153.0 dBc. This is a digital measurement near the format's precision limit. It says nothing about a particular DAC, loudspeaker or commercial plug-in.
+
+For the same 15 kHz bell at 48 kHz, Natural Phase measured +4.303 dB at 20 kHz and 0.251° RMS phase error against the analog prototype after removing the known 88-frame delay. Both Linear Phase resolutions measured +4.467 dB and under 0.001° RMS phase error against a real, positive transfer after removing their respective delays. These are different phase targets.
+
+The release daemon ran the 24-band rate test on a stereo sink at 48 kHz with 256-frame blocks. The 95th percentile playback time over 188 cycles per mode was 94.3 µs for Natural Phase, 62.0 µs for Linear Phase and 69.3 µs for High. No measured cycle exceeded 5,333 µs and the driver reported no new xruns. These are steady-state digital tests. Larger channel counts, shorter driver blocks and concurrent edits can cost more.
 
 ## Channel targeting
 
@@ -102,11 +125,11 @@ The default invocation runs the native kernel assertions. The benchmark addition
 | 48 kHz stereo | 24 linked dynamic sections with edits | 133.74 | 136.08 | 137.29 | 141.25 | 0/4096 |
 | 192 kHz, eight channels | 24 bands with edits | 119.78 | 122.67 | 123.49 | 241.27 | 0/4096 |
 
-Measured on an AMD Ryzen 9 9950X3D with x86-64 Arch Linux kernel 7.3.5-arch1-1 and GCC 16.2.1 using the command above. The processor state, including storage for 64 channels, occupied 65,664 bytes per output on this ABI. The stereo block deadline was 5,333 µs and the 192 kHz deadline was 1,333 µs. PipeWire xruns, physical loopback latency, long-running behavior and UI-to-audio response require their own measurements.
+Measured on an AMD Ryzen 9 9950X3D with x86-64 Arch Linux kernel 7.3.5-arch1-1 and GCC 16.2.1 using the command above. The base processor state, including storage for 64 channels, occupies 65,704 bytes per output on this ABI. Delayed processing also uses per-channel resampler or convolution history and plan storage. The stereo block deadline was 5,333 µs and the 192 kHz deadline was 1,333 µs. PipeWire xruns, physical loopback latency, long-running behavior and UI-to-audio response require their own measurements.
 
 ## Linear-phase feasibility
 
-The SDK probe projects the magnitude of the Classic f64 bell biquad onto a symmetric, odd-length FIR. It samples 16,384 frequency points and applies a Hann taper to the truncated impulse response. Symmetry gives a fixed group delay of `(taps−1)/2` samples wherever the transfer is nonzero. Run the numerical assertions and reproduce the table from the repository root.
+The original feasibility probe predates the live modes above. It projects the magnitude of the Classic f64 bell biquad onto a symmetric, odd-length FIR. It samples 16,384 frequency points and applies a Hann taper to the truncated impulse response. Symmetry gives a fixed group delay of `(taps−1)/2` samples wherever the transfer is nonzero. Run the numerical assertions and reproduce the table from the repository root.
 
 ```sh
 cargo run --locked -p tributary-sdk --example linear_phase_probe
@@ -123,7 +146,7 @@ A separate live test ran a playback `pw_stream` into a private WirePlumber null 
 
 To test the existing 5 ms transition strategy, the left channel carried a 7,812.5 Hz reference tone. The right channel crossfaded between two flat, linear-phase impulses at delays of 128 and 512 samples. The 384-sample difference gives exactly half an odd number of cycles at that frequency. A monitor recording of 96,256 frames had a median R/L ratio of −0.01 dB and a minimum eight-frame RMS ratio of **−36.13 dB** during the switch. The SDK probe also verifies the analytical midpoint cancellation.
 
-The linear-phase mode remains experimental. A production transition must address the measured cancellation when changing delay, retain the correct native delay through switch and bypass, and qualify FIR magnitude error and runtime cost across the supported rates and layouts. The current daemon and GUI expose the tested causal processor.
+This cancellation is why the live modes use separate fades for a delay change. The shorter experimental kernels above remain available only in the offline probe.
 
 ## Control response on an active filter
 

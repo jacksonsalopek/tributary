@@ -1,7 +1,7 @@
 use super::*;
 use crate::controls::{glyph, hint, icon_button};
 use crate::mixer::menu::Menus;
-use crate::theme::metrics::CONTROL;
+use crate::theme::metrics::{CONTROL, GLYPH};
 use tributary_sdk::mixer::EqDesign;
 use tributary_sdk::spectrum::{FFT_SIZES, WindowFunction};
 
@@ -118,7 +118,7 @@ impl View {
                             .text_center()
                             .child(preset.map_or("Custom", EqPreset::name)),
                     )
-                    .when(hints, |b| b.tooltip(hint("EQ presets and filter design")))
+                    .when(hints, |b| b.tooltip(hint("EQ presets")))
             },
             || {
                 column()
@@ -135,32 +135,6 @@ impl View {
                             }
                         })
                     }))
-                    .child(menu::title("Filter design"))
-                    .children(
-                        [
-                            (
-                                EqDesign::Matched,
-                                "Matched",
-                                "Keep treble curves closer across sample rates",
-                            ),
-                            (
-                                EqDesign::Classic,
-                                "Classic",
-                                "Use the original digital filters",
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(design, label, description)| {
-                            let key = key.clone();
-                            let expected = eq.clone();
-                            menu::choice(label, label, eq.design == design, cx, move |v| {
-                                let mut next = expected.clone();
-                                next.design = design;
-                                v.write_eq(&key, &expected, next);
-                            })
-                            .when(hints, |b| b.tooltip(hint(description)))
-                        }),
-                    )
             },
         );
         let draw = key.clone();
@@ -238,10 +212,15 @@ impl View {
                 b.child(glyph(icons::ANALYZER).when(settings.traces.visible(), |g| {
                     g.text_color(rgb(palette().accent_text))
                 }))
-                .child(if settings.traces.visible() {
-                    "Analyzer"
-                } else {
-                    "Analyzer off"
+                .when(!self.pane.eq().compact, |b| {
+                    b.child(if settings.traces.visible() {
+                        "Analyzer"
+                    } else {
+                        "Analyzer off"
+                    })
+                })
+                .when(self.pane.eq().compact && self.show_workspace_hints(), |b| {
+                    b.tooltip(hint("Analyzer"))
                 })
             },
             || {
@@ -443,6 +422,106 @@ impl View {
             })
     }
 
+    fn processing(&self, output: &PlaybackOutput, eq: &Equalizer, cx: &Context<Self>) -> Div {
+        let rate = output.eq_sample_rate.unwrap_or(48_000);
+        let hints = self.show_workspace_hints();
+        let delay = |design: EqDesign| {
+            let frames = design.latency_frames();
+            if frames == 0 {
+                "0 ms".to_owned()
+            } else {
+                format!("{:.1} ms", frames as f64 * 1000. / f64::from(rate))
+            }
+        };
+        self.menu(
+            "eq-processing",
+            Menu::Processing,
+            cx,
+            |b| {
+                b.px_1().child(glyph(icons::PHASE)).when(hints, |b| {
+                    b.tooltip(hint(format!(
+                        "EQ processing · {} · {}",
+                        eq.design.label(),
+                        delay(eq.design)
+                    )))
+                })
+            },
+            || {
+                let choices = [
+                    (
+                        EqDesign::Matched,
+                        "Matched",
+                        "Match treble curves across sample rates",
+                    ),
+                    (EqDesign::Classic, "Classic", "Use the original filters"),
+                    (
+                        EqDesign::Natural,
+                        "Natural Phase",
+                        "Follow analog phase with 4× oversampling",
+                    ),
+                    (
+                        EqDesign::Linear,
+                        "Linear Phase",
+                        "Apply equal delay across frequencies",
+                    ),
+                    (
+                        EqDesign::LinearHigh,
+                        "Linear Phase · High",
+                        "Use a longer filter for finer bass detail",
+                    ),
+                ];
+                column()
+                    .gap_0()
+                    .w(px(248.))
+                    .child(menu::title("EQ processing"))
+                    .children(choices.into_iter().map(|(design, label, description)| {
+                        let key = output.key.clone();
+                        let expected = eq.clone();
+                        let content = row().justify_between().child(label).child(
+                            row()
+                                .child(subdued(delay(design)).text_xs())
+                                .when(eq.design != design, |r| {
+                                    r.child(div().w(GLYPH).flex_shrink_0())
+                                }),
+                        );
+                        menu::choice(label, content, eq.design == design, cx, move |v| {
+                            let mut next = expected.clone();
+                            next.design = design;
+                            v.write_eq(&key, &expected, next);
+                        })
+                        .when(hints, |b| b.tooltip(hint(description)))
+                    }))
+                    .child(
+                        subdued(format!(
+                            "Added delay at {:.1} kHz{}",
+                            rate as f64 / 1000.,
+                            if output.eq_sample_rate.is_none() {
+                                " · preview"
+                            } else {
+                                ""
+                            }
+                        ))
+                        .text_xs()
+                        .px_2()
+                        .py_1(),
+                    )
+                    .when(
+                        eq.bands
+                            .iter()
+                            .any(|b| b.dynamic.is_some() || b.shape == FilterShape::AllPass),
+                        |c| {
+                            c.child(
+                                subdued("Linear Phase bypasses dynamics and all-pass bands.")
+                                    .text_xs()
+                                    .px_2()
+                                    .py_1(),
+                            )
+                        },
+                    )
+            },
+        )
+    }
+
     pub(super) fn eq_footer(
         &self,
         output: &PlaybackOutput,
@@ -474,9 +553,16 @@ impl View {
                 "eq-view",
                 Menu::View,
                 cx,
-                |b| b.child(format!("View  ±{} dB", range.span_db)),
+                |b| {
+                    b.child(if self.pane.eq().compact {
+                        "View".to_owned()
+                    } else {
+                        format!("View  ±{} dB", range.span_db)
+                    })
+                },
                 || self.viewport_controls(output, cx),
             ))
+            .child(self.processing(output, eq, cx))
             .child(self.menu(
                 "eq-help",
                 Menu::Help,
@@ -490,14 +576,14 @@ impl View {
                 },
                 shortcuts,
             ));
-        if eq.enabled
+        let directional = eq.enabled
             && !bypassed
             && output.stereo_eq
             && eq
                 .bands
                 .iter()
-                .any(|b| b.active() && b.channel != EqChannel::Linked)
-        {
+                .any(|b| eq.design.supports(b) && b.active() && b.channel != EqChannel::Linked);
+        if directional {
             let right = self
                 .pane
                 .eq()
@@ -518,7 +604,9 @@ impl View {
         }
         let right = row()
             .gap_1()
-            .child(self.pane.mix().output_vu.clone())
+            .when(!directional || !self.pane.eq().compact, |r| {
+                r.child(self.pane.mix().output_vu.clone())
+            })
             .when(output.eq_sample_rate.is_some(), |r| {
                 r.child(self.pane.mix().output_levels.clone())
             })
@@ -533,7 +621,11 @@ impl View {
                     .when(self.show_workspace_hints(), |b| {
                         b.tooltip(hint("Output gain, limiter and levels"))
                     })
-                    .child(format!("Output  {gain:+.1} dB"))
+                    .child(if self.pane.eq().compact {
+                        "Output".to_owned()
+                    } else {
+                        format!("Output  {gain:+.1} dB")
+                    })
                 },
                 || self.output_gain(output, eq, cx),
             ));

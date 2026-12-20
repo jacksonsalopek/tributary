@@ -131,7 +131,7 @@ def main():
         stack.enter_context(audio["running"](["target/debug/tributary", "--mixer"]))
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
-        capture("eq-design", win, 820, 690, (665, 78, 1))
+        capture("eq-processing", win, 820, 690, (250, 615, 1))
         editor["key"]("Escape")
         assert not status()["mixer"].get("capture_links"), "Analyzer reported as an external capture"
         capture("output-controls", win, 820, 690, (735, 615, 1))
@@ -223,10 +223,14 @@ def main():
         editor["configuration"](before)
         until("Alias did not clear", lambda: not devices())
         capture("stacked", win, 740, 690)
+        capture("stacked-narrow", win, 480, 690)
         config = json.loads(call("export"))
         config["preferences"]["inline_faders"] = True
         editor["configuration"](config)
+        capture("inline-wide", win, 740, 690)
         capture("inline", win, 480, 690)
+        capture("processing-narrow", win, 480, 690, (147, 615, 1))
+        editor["key"]("Escape")
         capture("menu", win, 480, 690, (425, 573, 3))
         editor["key"]("Escape")
         run("target/debug/tributary", "--quick-mixer")

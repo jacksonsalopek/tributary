@@ -36,6 +36,7 @@ pub mod icons {
     pub const EXPAND: &str = "expand.svg";
     pub const DUPLICATE: &str = "duplicate.svg";
     pub const ANALYZER: &str = "analyzer.svg";
+    pub const PHASE: &str = "phase.svg";
     pub const HELP: &str = "help.svg";
     pub const APP: &str = "app.svg";
     pub const INPUT_MUTED: &str = "input-muted.svg";

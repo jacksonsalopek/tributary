@@ -307,11 +307,13 @@ def main():
 
         level("A, 3 dB bell", .1 * 10**(3/20))
         assert initial["design"] == "classic"
-        run("xdotool", "mousemove", "--window", win, 665, 78, "click", 1,
-            "sleep", .25, "mousemove", "--window", win, 581, 297, "click", 1)
-        until("Design change altered the saved curve", lambda: current() == dict(initial, design="matched"))
-        key("ctrl+z")
-        until("Undo did not restore Classic", lambda: current() == initial)
+        for design, y in [("matched", 423), ("natural", 486), ("linear", 517), ("linear_high", 548)]:
+            run("xdotool", "mousemove", "--window", win, 250, 615, "click", 1,
+                "sleep", .25, "mousemove", "--window", win, 309, y, "click", 1)
+            until(f"{design} changed the bands", lambda: current() == dict(initial, design=design))
+            level(design, .1 * 10**(3/20))
+            key("ctrl+z")
+            until("Undo did not restore Classic", lambda: current() == initial)
         check_balance(win)
         check_inline(win)
         check_shared_windows(win, initial)
