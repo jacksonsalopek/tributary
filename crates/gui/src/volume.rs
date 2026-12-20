@@ -35,7 +35,7 @@ impl Scale {
         }
     }
     fn unity(self) -> f32 {
-        if self.maximum() == 1. {
+        if self.maximum() <= 1. {
             1.
         } else {
             UNITY_POSITION
@@ -82,6 +82,9 @@ impl Scale {
     }
 
     fn position(self, gain: f32) -> f32 {
+        if self.maximum() < 1. {
+            return self.percent(gain.min(self.maximum())) / self.percent(self.maximum());
+        }
         let percent = self.percent(gain.min(self.maximum()));
         if percent <= 100. {
             percent / 100. * self.unity()
@@ -151,6 +154,11 @@ impl Track {
 
     fn gain(self, x: Pixels) -> f32 {
         let fraction = ((x - self.start) / self.length).clamp(0., 1.);
+        if self.scale.maximum() < 1. {
+            return self
+                .scale
+                .gain(fraction * self.scale.percent(self.scale.maximum()));
+        }
         if (x - self.axis(1.)).abs() <= px(2.) {
             return 1.;
         }
@@ -191,8 +199,12 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    fn scale(&self, prefs: VolumePreferences) -> Scale {
+    fn scale(&self, config: Option<&Config>) -> Scale {
+        let prefs = config.map(|cfg| cfg.playback_volume).unwrap_or_default();
         match self {
+            Self::Live(Playback::Output(key)) => {
+                Scale::Desktop(config.map(|cfg| cfg.output_volume(key)).unwrap_or_default())
+            }
             Self::Route { .. } => Scale::Route,
             Self::Live(Playback::Input(_)) => Scale::Desktop(VolumePreferences {
                 maximum_percent: 100,
@@ -263,7 +275,10 @@ impl Drag {
 
     pub(crate) fn available(&self, state: &crate::service::State) -> bool {
         self.target.gain(state).is_some()
-            && self.track.scale == self.target.scale(state.volume_preferences())
+            && self.track.scale
+                == self
+                    .target
+                    .scale(state.snapshot.as_ref().map(|doc| doc.config.as_ref()))
     }
 
     pub(super) fn still_current(&self, config: &Config) -> bool {
@@ -271,7 +286,7 @@ impl Drag {
             Target::Route { device, route } => {
                 route_gain(config, device, route) == Some(self.applied)
             }
-            Target::Live(_) => true,
+            Target::Live(_) => self.track.scale == self.target.scale(Some(config)),
         }
     }
 }
@@ -524,7 +539,12 @@ pub(crate) trait Volume: PlaybackControls {
             muted,
         } = slider;
         let prefs = self.playback_state().volume_preferences();
-        let scale = target.scale(prefs);
+        let scale = target.scale(
+            self.playback_state()
+                .snapshot
+                .as_ref()
+                .map(|doc| doc.config.as_ref()),
+        );
         let vertical = axis == gpui::Axis::Vertical;
         let colors = palette().gain_colors(enabled, muted);
         let active = self.volume_drag().filter(|drag| drag.target == target);
@@ -601,6 +621,8 @@ pub(crate) trait Volume: PlaybackControls {
                             format!("{name} volume"),
                             Some(if vertical {
                                 "Double-click to reset to 100% · Right-click for settings"
+                            } else if scale.maximum() < 1. {
+                                "Double-click to reset to the output limit"
                             } else {
                                 "Double-click to reset to 100%"
                             }),
@@ -618,7 +640,7 @@ pub(crate) trait Volume: PlaybackControls {
                                 track.press(pressed, saved, event.click_count)
                             else {
                                 *view.volume_drag_mut() = None;
-                                view.set_gain(&target, saved, 1.);
+                                view.set_gain(&target, saved, scale.maximum().min(1.));
                                 cx.notify();
                                 cx.stop_propagation();
                                 return;
@@ -706,7 +728,7 @@ mod tests {
 
     #[test]
     fn limited_tracks_reach_the_configured_stop_without_changing_readbacks() {
-        for maximum_percent in [100, 125, 150, 159] {
+        for maximum_percent in [1, 50, 75, 100, 125, 150, 159] {
             let scale = Scale::Desktop(VolumePreferences {
                 maximum_percent,
                 decibels: true,

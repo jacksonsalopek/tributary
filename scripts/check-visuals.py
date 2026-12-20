@@ -157,19 +157,28 @@ def main():
         device_click(261, 370)
         device_click(330, 465)
         capture("device-edit", win, 820, 690)
-        device_click(577, 465)
-        until("Alias and visibility did not persist", lambda: devices().get(output) == {
-            "alias": "Desk", "icon": "headphones", "hidden": True})
+        device_click(482, 465)
+        capture("output-defaults", win, 820, 690)
+        device_click(545, 424)
+        run("xdotool", "type", "75")
+        device_click(545, 478)
+        run("xdotool", "type", "50")
+        device_click(577, 628)
+        saved = {"alias": "Desk", "icon": "headphones", "hidden": True,
+                 "preferred_percent": 75, "maximum_percent": 50}
+        until("Output settings did not persist", lambda: devices().get(output) == saved)
         after = json.loads(call("export"))
         del after["endpoint_preferences"]
-        assert after == before, "Presentation settings changed audio policy"
+        assert after == before, "Device edits changed unrelated audio policy"
         assert status()["mixer"]["selected_output"] == output
+        assert status()["mixer"]["outputs"][0]["gain"] == 1, "Saving changed the live volume"
         device_click(594, 359)
         # The alias is now displayed alongside the original node name.
         device_click(330, 477)
         device_click(593, 430)
         device_click(577, 477)
-        until("Hidden device could not be restored", lambda: not devices()[output]["hidden"] and devices()[output].get("priority") == 1)
+        until("Restoring the device lost settings", lambda:
+              devices().get(output) == dict(saved, hidden=False, priority=1))
         editor["key"]("Escape")
         capture("alias", win, 820, 690)
         editor["configuration"](before)
@@ -229,6 +238,15 @@ def main():
         call("volume-up")
         time.sleep(.2)
         assert matches_volume(100), "Shortcut exceeded the configured limit"
+        editor["configuration"](dict(limited, endpoint_preferences={output: dict(saved, hidden=False)}))
+        time.sleep(.3)
+        assert matches_volume(100), "Saving a lower device limit changed playback"
+        click_quick(135, 78)
+        editor["key"]("End")
+        until("Slider exceeded the device limit", lambda: matches_volume(50))
+        call("volume-up")
+        time.sleep(.2)
+        assert matches_volume(50), "Shortcut exceeded the device limit"
         editor["configuration"](normal)
         run("wpctl", "set-volume", sink, "100%")
         until("External unity change missing", lambda: matches_volume(100))

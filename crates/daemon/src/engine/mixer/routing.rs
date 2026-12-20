@@ -119,7 +119,7 @@ impl Metadata {
     // WirePlumber may move a stream with a static target if that target
     // happens to be the former default. Keep the matching, observed link
     // pinned during our switch. Never supersede another client's metadata.
-    pub(super) fn preserve_explicit_targets(&self, graph: &Graph) {
+    pub(in crate::engine) fn preserve_explicit_targets(&self, graph: &Graph) {
         let Some(active) = self.state.borrow().default_output.clone() else {
             return;
         };

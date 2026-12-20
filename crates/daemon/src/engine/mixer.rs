@@ -722,6 +722,13 @@ impl Graph {
         Ok(())
     }
 
+    pub(super) fn set_starting_volume(&self, key: &str, gain: f32) -> Result<()> {
+        self.node(key)
+            .and_then(|id| self.output_control(id))
+            .context("The output switched, but its starting volume is unavailable")?
+            .apply(Setting::Volume(gain))
+    }
+
     pub(super) fn select_default(&self, metadata: &Metadata, key: &str, input: bool) -> Result<()> {
         ensure!(
             metadata.writable,
@@ -738,15 +745,16 @@ impl Graph {
                     && !key.starts_with("tributary."),
                 "This device is not a physical input"
             );
+            if let Some(request) = &mut metadata.state.borrow_mut().output_request {
+                request.keep_input = true;
+            }
             "default.configured.audio.source"
         } else {
             ensure!(
                 self.mixer_output(id),
                 "This device is not a playback output"
             );
-            if metadata.state.borrow().default_output.as_deref() != Some(key) {
-                metadata.preserve_explicit_targets(self);
-            }
+            metadata.request_output(self, key);
             "default.configured.audio.sink"
         };
         let value = serde_json::json!({"name": key}).to_string();

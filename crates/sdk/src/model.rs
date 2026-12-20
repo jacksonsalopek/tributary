@@ -52,6 +52,15 @@ pub struct EndpointPreferences {
     /// outputs are ranked separately. None leaves switching to the desktop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
+    /// Optional microphone node to select with this output in Tributary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paired_input: Option<String>,
+    /// New listening level on an explicit output switch, in desktop points (0–100).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_percent: Option<u8>,
+    /// Cap on Tributary's desktop output adjustments (1–159).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_percent: Option<u8>,
 }
 
 impl Config {
@@ -61,6 +70,18 @@ impl Config {
             .map(|p| p.alias.as_str())
             .filter(|alias| !alias.is_empty())
             .unwrap_or(hardware)
+    }
+
+    pub fn output_volume(&self, key: &str) -> VolumePreferences {
+        let mut result = self.playback_volume;
+        if let Some(maximum) = self
+            .endpoint_preferences
+            .get(key)
+            .and_then(|p| p.maximum_percent)
+        {
+            result.maximum_percent = result.maximum_percent.min(maximum);
+        }
+        result
     }
 
     pub fn endpoint_hidden(&self, key: &str) -> bool {
@@ -337,6 +358,18 @@ impl Config {
         );
         for (node, prefs) in &self.endpoint_preferences {
             validate_label(node, "Audio endpoint")?;
+            if let Some(input) = &prefs.paired_input {
+                validate_label(input, "Paired input")?;
+                ensure!(input != node, "Choose a separate microphone");
+            }
+            ensure!(
+                prefs.preferred_percent.is_none_or(|p| p <= 100),
+                "Preferred volume must be 0–100%"
+            );
+            ensure!(
+                prefs.maximum_percent.is_none_or(|p| (1..=159).contains(&p)),
+                "Maximum volume must be 1–159%"
+            );
             ensure!(
                 prefs.priority.is_none_or(|p| (1..=9).contains(&p)),
                 "Priority must be 1–9 or unset"
@@ -702,6 +735,51 @@ mod desktop_tests {
     }
 
     #[test]
+    fn device_limits_can_only_lower_the_global_maximum() {
+        let mut cfg = Config::default();
+        cfg.playback_volume.maximum_percent = 125;
+        cfg.endpoint_preferences.insert(
+            "studio".into(),
+            EndpointPreferences {
+                maximum_percent: Some(150),
+                paired_input: Some("mic".into()),
+                preferred_percent: Some(75),
+                ..Default::default()
+            },
+        );
+        cfg.validate().unwrap();
+        assert_eq!(cfg.output_volume("studio").maximum_percent, 125);
+        cfg.endpoint_preferences
+            .get_mut("studio")
+            .unwrap()
+            .maximum_percent = Some(50);
+        assert_eq!(cfg.output_volume("studio").maximum_gain(), 0.125_f32);
+        assert_eq!(cfg.output_volume("other").maximum_percent, 125);
+        let encoded = serde_json::to_value(&cfg).unwrap();
+        let mut cfg: Config = serde_json::from_value(encoded).unwrap();
+        assert_eq!(
+            cfg.endpoint_preferences["studio"].paired_input.as_deref(),
+            Some("mic")
+        );
+        for invalid in [0, 160] {
+            cfg.endpoint_preferences
+                .get_mut("studio")
+                .unwrap()
+                .maximum_percent = Some(invalid);
+            assert!(cfg.validate().is_err());
+        }
+        cfg.endpoint_preferences
+            .get_mut("studio")
+            .unwrap()
+            .maximum_percent = None;
+        cfg.endpoint_preferences
+            .get_mut("studio")
+            .unwrap()
+            .preferred_percent = Some(101);
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
     fn display_preferences_leave_device_identity_and_audio_settings_intact() {
         let mut cfg = Config::default();
         let node = "alsa_output.usb-Studio";
@@ -714,7 +792,7 @@ mod desktop_tests {
                 alias: "Desk".into(),
                 icon: EndpointIcon::Headphones,
                 hidden: true,
-                priority: None,
+                ..Default::default()
             },
         );
         cfg.validate().unwrap();

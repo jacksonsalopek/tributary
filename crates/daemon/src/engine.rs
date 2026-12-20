@@ -33,6 +33,7 @@ const RESTORE_TARGET: &str = "tributary.capture-mute.restore-target";
 
 #[derive(Default)]
 struct MetadataState {
+    output_request: Option<priority::OutputRequest>,
     default_output: Option<String>,
     configured_input: Option<String>,
     configured_output: Option<String>,
@@ -1362,7 +1363,7 @@ fn session(
                 &latest.config,
                 metadata.borrow().as_ref().map(|(_, metadata)| metadata),
             );
-            let warning = match result {
+            let mut warning = match result {
                 Ok(result) => {
                     retry.set(result.pending);
                     result.warning
@@ -1376,6 +1377,9 @@ fn session(
             let endpoints = graph.endpoints();
             if let Some((_, m)) = metadata.as_ref() {
                 m.update_priorities(&graph, &latest.config, &endpoints);
+                if let Err(error) = m.apply_output_preferences(&graph, &latest.config) {
+                    warning.get_or_insert_with(|| error.to_string());
+                }
             }
             let mixer = metadata
                 .as_ref()

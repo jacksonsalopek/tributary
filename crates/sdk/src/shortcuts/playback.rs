@@ -111,7 +111,11 @@ impl PlaybackAction {
             .context("Choose an output first")?;
         if let Some(delta) = delta {
             let current = out.gain.context("Output volume unavailable")?;
-            let max = client.snapshot()?.config.playback_volume.maximum_gain();
+            let max = client
+                .snapshot()?
+                .config
+                .output_volume(&out.key)
+                .maximum_gain();
             // Raising an externally boosted device must not pull it down.
             if current >= max && delta > 0. {
                 return Ok(());

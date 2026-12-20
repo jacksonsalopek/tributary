@@ -218,3 +218,38 @@ def check_pairs():
 
 
 check_pairs()
+
+
+def check_output_preferences():
+    def phones_gain(m):
+        return next(o["gain"] for o in m["outputs"] if o["key"] == "phones")
+
+    endpoint("clip-mic", True)
+    wait(lambda m: len(m["inputs"]) == 2, "Clip mic unavailable")
+    config = json.loads(call("export"))
+    config["endpoint_preferences"]["phones"].update(
+        preferred_percent=75, maximum_percent=50, paired_input="clip-mic")
+    subprocess.run([audio["CLI"], "import"], input=json.dumps(config), text=True, check=True)
+    run("wpctl", "set-default", phones)
+    wait(lambda m: m["selected_output"] == "phones", "External default change")
+    time.sleep(.25)
+    assert phones_gain(status()) == 1. and status()["selected_input"] == "mic"
+    run("wpctl", "set-default", desk)
+    wait(lambda m: m["selected_output"] == "desk", "Return to desk")
+    call("next-output")
+    wait(lambda m: m["selected_output"] == "phones" and m["selected_input"] == "clip-mic"
+         and abs(phones_gain(m) - .125) < .001, "Output preferences did not follow the confirmed switch")
+    call("volume-up")
+    time.sleep(.2)
+    assert abs(phones_gain(status()) - .125) < .001
+    run("wpctl", "set-volume", phones, "25%")
+    run("wpctl", "set-default", microphone)
+    wait(lambda m: m["selected_input"] == "mic" and abs(phones_gain(m) - .25**3) < .001,
+         "External microphone and level override")
+    endpoint("unrelated")
+    time.sleep(.3)
+    assert status()["selected_input"] == "mic" and abs(phones_gain(status()) - .25**3) < .001
+    print("Paired microphone, capped starting level and manual overrides passed", flush=True)
+
+
+check_output_preferences()

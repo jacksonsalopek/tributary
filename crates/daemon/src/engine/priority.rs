@@ -1,7 +1,10 @@
 //! Default selection is event driven. Changing a level, applying an EQ or
 //! reconnecting to a running session must not continually enforce a ranking.
 use super::{Config, Endpoint, EndpointKind, Graph, Metadata};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 use tributary_sdk::mixer::SelectionReason;
 
 #[derive(Default)]
@@ -75,7 +78,79 @@ impl Tracker {
     }
 }
 
+// Only a switch requested by this service may apply a starting volume or
+// microphone. Never infer intent from startup, readback or a desktop override.
+pub(super) struct OutputRequest {
+    key: String,
+    prior_output: Option<String>,
+    prior_input: Option<String>,
+    pub(super) keep_input: bool,
+    started: Instant,
+}
+
 impl Metadata {
+    pub(super) fn request_output(&self, graph: &Graph, key: &str) {
+        if self.state.borrow().default_output.as_deref() == Some(key) {
+            self.state.borrow_mut().output_request = None;
+            return;
+        }
+        self.preserve_explicit_targets(graph);
+        let mut state = self.state.borrow_mut();
+        state.output_request = Some(OutputRequest {
+            key: key.to_owned(),
+            prior_output: state.configured_output.clone(),
+            prior_input: state.configured_input.clone(),
+            keep_input: false,
+            started: Instant::now(),
+        });
+    }
+
+    pub(super) fn apply_output_preferences(
+        &self,
+        graph: &Graph,
+        config: &Config,
+    ) -> anyhow::Result<()> {
+        let mut state = self.state.borrow_mut();
+        let Some(request) = state.output_request.take() else {
+            return Ok(());
+        };
+        let key = request.key.as_str();
+        let Some(prefs) = config.endpoint_preferences.get(key) else {
+            return Ok(());
+        };
+        let configured = state.configured_output.as_deref();
+        if request.started.elapsed() > Duration::from_secs(2)
+            || graph.node(key).is_none()
+            || (configured != request.prior_output.as_deref() && configured != Some(key))
+        {
+            return Ok(());
+        }
+        if state.default_output.as_deref() != Some(key) || configured != Some(key) {
+            state.output_request = Some(request);
+            return Ok(());
+        }
+        let pair = prefs.paired_input.as_deref().filter(|mic| {
+            !request.keep_input
+                && request.prior_input == state.configured_input
+                && state.default_input.as_deref() != Some(*mic)
+                && !config.endpoint_hidden(mic)
+                && graph.node(mic).is_some()
+        });
+        drop(state);
+        let level = prefs.preferred_percent.map(|p| {
+            let cap = config.output_volume(key).maximum_gain();
+            graph.set_starting_volume(
+                key,
+                tributary_sdk::mixer::desktop_gain(f32::from(p)).min(cap),
+            )
+        });
+        if let Some(mic) = pair {
+            graph.select_default(self, mic, true)?;
+        }
+        level.transpose()?;
+        Ok(())
+    }
+
     pub(super) fn update_priorities(&self, graph: &Graph, config: &Config, endpoints: &[Endpoint]) {
         if !self.writable
             || !config

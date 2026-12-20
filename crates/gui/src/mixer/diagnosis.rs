@@ -19,7 +19,14 @@ impl Trace {
         self.problem.get_or_insert((message, None));
     }
 
-    fn level(&mut self, name: &str, target: Playback, gain: Option<f32>, muted: Option<bool>) {
+    fn level(
+        &mut self,
+        name: &str,
+        target: Playback,
+        gain: Option<f32>,
+        muted: Option<bool>,
+        maximum: u8,
+    ) {
         let volume = gain.map_or_else(
             || "Level unavailable".into(),
             |g| format!("{:.0}%", desktop_percent(g)),
@@ -39,12 +46,18 @@ impl Trace {
                 .get_or_insert((message, Some((action, Command::Mute(target, false)))));
         } else if gain == Some(0.) {
             let (message, action) = match target {
+                Playback::Output(_) if maximum < 25 => {
+                    ("Output volume is zero.", "Set to output limit")
+                }
                 Playback::Output(_) => ("Output volume is zero.", "Set output to 25%"),
                 _ => ("Stream volume is zero.", "Set stream to 25%"),
             };
             self.problem.get_or_insert((
                 message,
-                Some((action, Command::Gain(target, desktop_gain(25.)))),
+                Some((
+                    action,
+                    Command::Gain(target, desktop_gain(f32::from(maximum.min(25)))),
+                )),
             ));
         }
     }
@@ -69,7 +82,17 @@ impl Trace {
     fn output(&mut self, state: &State, mixer: &MixerState, key: &str) {
         if let Some(out) = mixer.outputs.iter().find(|o| o.key == key) {
             let name = state.endpoint_name(key, &out.name);
-            self.level(name, Playback::Output(key.into()), out.gain, out.muted);
+            let maximum = state
+                .snapshot
+                .as_ref()
+                .map_or(0, |doc| doc.config.output_volume(key).maximum_percent);
+            self.level(
+                name,
+                Playback::Output(key.into()),
+                out.gain,
+                out.muted,
+                maximum,
+            );
         } else {
             self.lines
                 .push(format!("{} · Offline", state.endpoint_name(key, key)));
@@ -98,6 +121,7 @@ impl Trace {
             Playback::Stream(stream.key.clone()),
             Some(stream.gain),
             stream.muted,
+            cfg.playback_volume.maximum_percent,
         );
         let preference = cfg.application_outputs.get(app);
         let requested = stream.output_override.as_ref().or(preference);
@@ -290,6 +314,26 @@ mod tests {
             panic!()
         };
         assert_eq!(key, "speakers");
+    }
+
+    #[test]
+    fn zero_volume_recovery_respects_a_quiet_output() {
+        let (mut state, mut mixer, mut stream) = fixture();
+        Arc::make_mut(&mut state.snapshot.as_mut().unwrap().config)
+            .endpoint_preferences
+            .entry("speakers".into())
+            .or_default()
+            .maximum_percent = Some(10);
+        stream.muted = Some(false);
+        mixer.outputs[0].muted = Some(false);
+        mixer.outputs[0].gain = Some(0.);
+        let report = Trace::inspect(&state, &mixer, "a", &stream);
+        let Some((_, Some((_, Command::Gain(Playback::Output(key), gain))))) = report.problem
+        else {
+            panic!()
+        };
+        assert_eq!(key, "speakers");
+        assert_eq!(gain, desktop_gain(10.));
     }
 
     #[test]

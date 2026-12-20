@@ -23,6 +23,7 @@ pub(super) struct Edit {
     alias: Entity<TextInput>,
     original: EndpointPreferences,
     draft: EndpointPreferences,
+    output: Option<OutputDefaults>,
 }
 
 impl Settings {
@@ -101,7 +102,10 @@ impl Settings {
                                     let alias = cx
                                         .new(|cx| TextInput::new(&prefs.alias, "Device alias", cx));
                                     w.focus(&alias.focus_handle(cx));
+                                    let output = (kind == EndpointKind::Output)
+                                        .then(|| OutputDefaults::new(&prefs, cx));
                                     s.device = Some(Edit {
+                                        output,
                                         key: key.clone(),
                                         alias,
                                         original: prefs.clone(),
@@ -118,7 +122,7 @@ impl Settings {
                         .when(!endpoint.channel_positions.is_empty(), |c| {
                             c.child(subdued(endpoint.channel_positions.join(" · ")).text_xs())
                         })
-                        .child(edit.editor(default, cx));
+                        .child(edit.editor(default, view, cx));
                 }
                 group = group.child(card);
             }
@@ -174,7 +178,7 @@ impl Edit {
         )
     }
 
-    fn editor(&self, default: &'static str, cx: &Context<View>) -> Div {
+    fn editor(&self, default: &'static str, view: &View, cx: &Context<View>) -> Div {
         use EndpointIcon::*;
         let icons = [
             (Automatic, "Automatic"),
@@ -220,11 +224,42 @@ impl Edit {
             .child(self.alias.clone())
             .child(row().gap_1().children(choices))
             .child(self.priority(cx))
+            .when_some(self.output.as_ref().filter(|o| o.expanded), |c, o| {
+                c.child(o.panel(view, &self.draft, cx))
+            })
             .child(
                 row()
                     .child(subdued("Hide in pickers").text_sm())
                     .child(hide)
                     .child(div().flex_1())
+                    .when_some(self.output.as_ref(), |r, output| {
+                        r.child(
+                            controls::action("device-defaults", cx, |v, _, _| {
+                                if let Some(Dialog::Settings(s)) = &mut v.dialog
+                                    && let Some(o) =
+                                        s.device.as_mut().and_then(|d| d.output.as_mut())
+                                {
+                                    o.expanded = !o.expanded;
+                                }
+                            })
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .h(px(30.))
+                            .rounded_md()
+                            .px_1()
+                            .hover(|s| s.bg(rgb(palette().hover)))
+                            .child(div().text_xs().truncate().child("Defaults"))
+                            .child(glyph(if output.expanded {
+                                icons::CHEVRON_DOWN
+                            } else {
+                                icons::CHEVRON_RIGHT
+                            }))
+                            .tooltip(crate::controls::hint(
+                                "Starting level, maximum and paired microphone",
+                            )),
+                        )
+                    })
                     .child(primary(save)),
             )
     }
@@ -238,6 +273,21 @@ impl View {
         let Some(edit) = &settings.device else { return };
         let mut update = edit.draft.clone();
         update.alias = edit.alias.read(cx).value().trim().to_owned();
+        if let Some(out) = &edit.output {
+            let Ok(preferred) = percent(out.preferred.read(cx).value(), 0..=100) else {
+                self.notice(
+                    "Enter a starting volume from 0 to 100%, or leave it empty.",
+                    None,
+                );
+                return;
+            };
+            let Ok(maximum) = percent(out.maximum.read(cx).value(), 1..=159) else {
+                self.notice("Enter a limit from 1 to 159%, or leave it empty.", None);
+                return;
+            };
+            update.preferred_percent = preferred;
+            update.maximum_percent = maximum;
+        }
         let key = edit.key.clone();
         let original = edit.original.clone();
         if self.try_commit(
@@ -274,5 +324,100 @@ impl View {
             return None;
         };
         Some(&mut s.device.as_mut()?.draft)
+    }
+}
+
+struct OutputDefaults {
+    expanded: bool,
+    preferred: Entity<TextInput>,
+    maximum: Entity<TextInput>,
+}
+
+fn percent(value: &str, range: std::ops::RangeInclusive<u8>) -> Result<Option<u8>, ()> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let number = value
+        .strip_suffix('%')
+        .unwrap_or(value)
+        .trim_end()
+        .parse::<u8>()
+        .map_err(|_| ())?;
+    range.contains(&number).then_some(Some(number)).ok_or(())
+}
+
+impl OutputDefaults {
+    fn new(prefs: &EndpointPreferences, cx: &mut Context<View>) -> Self {
+        let mut field = |value: Option<u8>, hint: &str| {
+            cx.new(|cx| TextInput::new(&value.map(|p| p.to_string()).unwrap_or_default(), hint, cx))
+        };
+        Self {
+            expanded: false,
+            preferred: field(prefs.preferred_percent, "Keep level"),
+            maximum: field(prefs.maximum_percent, "Global"),
+        }
+    }
+
+    fn panel(&self, view: &View, draft: &EndpointPreferences, cx: &Context<View>) -> Div {
+        let inputs: Vec<_> = view
+            .state
+            .status
+            .endpoints
+            .iter()
+            .filter(|ep| ep.kind == EndpointKind::Input && !view.state.hidden(&ep.node))
+            .collect();
+        let selected = draft.paired_input.as_ref();
+        let index = inputs.iter().position(|e| Some(&e.node) == selected);
+        let name = index.map_or_else(
+            || selected.map_or("Keep input", |_| "Unavailable"),
+            |i| view.state.endpoint_name(&inputs[i].node, &inputs[i].name),
+        );
+        let options = inputs.len() + 1;
+        let step = |forward: bool| {
+            let current = index.map_or(0, |i| i + 1);
+            let next = if selected.is_some() && index.is_none() {
+                0
+            } else if forward {
+                (current + 1) % options
+            } else {
+                (current + options - 1) % options
+            };
+            let key = next.checked_sub(1).map(|i| inputs[i].node.clone());
+            let (id, icon, label) = if forward {
+                ("input-next", icons::CHEVRON_RIGHT, "Next microphone")
+            } else {
+                ("input-prev", icons::CHEVRON_LEFT, "Previous microphone")
+            };
+            controls::icon_button(id, icon, label, true, cx, move |v, _, _| {
+                if let Some(d) = v.device_draft() {
+                    d.paired_input = key.clone();
+                }
+            })
+        };
+        column().gap_2()
+            .child(setting_row("Starting volume", Some("On switching here · 0–100%"))
+                .child(div().w(px(106.)).child(self.preferred.clone())))
+            .child(setting_row("Maximum", Some("Also limited by Volume settings"))
+                .child(div().w(px(106.)).child(self.maximum.clone())))
+            .child(setting_row("Paired input", None)
+                .child(row().min_w_0().gap_0().child(step(false))
+                    .child(div().w(px(114.)).truncate().text_sm().text_center().child(name.to_owned()))
+                    .child(step(true))))
+            .child(subdued("Tributary applies these defaults when it switches outputs. Leave a level empty to keep the current setting.").text_xs())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent;
+    #[test]
+    fn empty_fields_retain_the_level_and_zero_requires_an_explicit_value() {
+        assert_eq!(percent("", 0..=100), Ok(None));
+        assert_eq!(percent(" 0% ", 0..=100), Ok(Some(0)));
+        assert_eq!(percent("50 %", 1..=159), Ok(Some(50)));
+        for input in ["0", "160", "abc", "%", "-1", "100%%"] {
+            assert!(percent(input, 1..=159).is_err());
+        }
     }
 }
