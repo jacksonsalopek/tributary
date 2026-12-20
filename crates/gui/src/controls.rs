@@ -1,4 +1,4 @@
-use super::{View, palette};
+use super::{palette, row, subdued};
 use crate::theme::metrics::{CONTROL, CONTROL_RADIUS, GLYPH};
 use gpui::{
     App, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
@@ -132,10 +132,10 @@ pub fn tooltip(
     }
 }
 
-pub fn action(
+pub fn action<V: 'static>(
     id: impl Into<ElementId>,
-    cx: &Context<View>,
-    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+    cx: &Context<V>,
+    callback: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -158,13 +158,13 @@ pub fn glyph(path: &'static str) -> gpui::Svg {
         .flex_shrink_0()
 }
 
-pub fn icon_button(
+pub fn icon_button<V: 'static>(
     id: impl Into<ElementId>,
     icon: &'static str,
     description: impl Into<SharedString>,
     show_hint: bool,
-    cx: &Context<View>,
-    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+    cx: &Context<V>,
+    callback: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> Stateful<Div> {
     action(id, cx, callback)
         .group("icon-button")
@@ -188,25 +188,25 @@ pub fn icon_button(
         })
 }
 
-pub fn switch(
+pub fn switch<V: 'static>(
     id: impl Into<ElementId>,
     enabled: bool,
     description: impl Into<SharedString>,
     show_hint: bool,
-    cx: &Context<View>,
-    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+    cx: &Context<V>,
+    callback: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> Stateful<Div> {
     switch_with_palette(id, enabled, description, show_hint, palette(), cx, callback)
 }
 
-pub fn switch_with_palette(
+pub fn switch_with_palette<V: 'static>(
     id: impl Into<ElementId>,
     enabled: bool,
     description: impl Into<SharedString>,
     show_hint: bool,
     colors: super::theme::Palette,
-    cx: &Context<View>,
-    callback: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
+    cx: &Context<V>,
+    callback: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> Stateful<Div> {
     let track = div()
         .flex()
@@ -251,6 +251,79 @@ pub fn switch_with_palette(
         .when(show_hint && !cx.has_active_drag(), |control| {
             control.tooltip(hint(description))
         })
+}
+
+pub fn button<V: 'static>(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    cx: &Context<V>,
+    callback: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    action(id, cx, callback)
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(palette().border))
+        .bg(rgb(palette().control))
+        .hover(|style| style.bg(rgb(palette().hover)))
+        .child(label.into())
+}
+
+pub fn primary(button: gpui::Stateful<gpui::Div>) -> gpui::Div {
+    row().justify_end().pt_1().child(
+        button
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(34.))
+            .px_4()
+            .rounded_md()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(palette().on_accent))
+            .bg(rgb(palette().accent))
+            .hover(|style| style.bg(rgb(palette().accent_hover)))
+            .focus(|style| style.border_color(rgb(palette().text))),
+    )
+}
+
+pub fn connection_status(
+    state: &crate::service::State,
+    concise: bool,
+    show_hint: bool,
+) -> Stateful<Div> {
+    let (status, short, color) = if state.snapshot.is_none() {
+        ("Waiting for service", "Waiting", 0x929baa)
+    } else if state.status.error.is_some() {
+        (
+            "Audio needs attention · see Diagnostics",
+            "Audio error",
+            0xef5350,
+        )
+    } else if state.applying() {
+        ("Applying audio changes…", "Applying…", 0xe6a126)
+    } else if state.status.connected {
+        ("Audio connected", "Connected", 0x22bc70)
+    } else {
+        ("Connecting to audio…", "Connecting…", 0xe6a126)
+    };
+    row()
+        .id("connection-status")
+        .gap(px(7.))
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(rgb(color)),
+        )
+        .child(
+            subdued(if concise { short } else { status }.to_owned())
+                .text_xs()
+                .min_w_0()
+                .truncate(),
+        )
+        .when(show_hint, |row| row.tooltip(hint(status.to_owned())))
 }
 
 #[cfg(test)]

@@ -21,11 +21,12 @@ use theme::palette;
 use ui::{column, heading, row, section, subdued};
 use windows::Workspace;
 
-use controls::{glyph, hint, icon_button, icons, switch};
+use controls::{button, glyph, hint, icon_button, icons, primary, switch};
 use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px, rgb};
 use input::TextInput;
 use layout::Patchbay;
 use meter_layer::{MeterLayer, MeterTracks, WindowRoot};
+use mixer::menu::Menus;
 use std::{
     rc::Rc,
     sync::Arc,
@@ -792,40 +793,6 @@ fn channel_readout(
         .child(track)
 }
 
-fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    cx: &Context<View>,
-    action: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    controls::action(id, cx, action)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(palette().border))
-        .bg(rgb(palette().control))
-        .hover(|style| style.bg(rgb(palette().hover)))
-        .child(label.into())
-}
-
-fn primary(button: gpui::Stateful<gpui::Div>) -> gpui::Div {
-    row().justify_end().pt_1().child(
-        button
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(34.))
-            .px_4()
-            .rounded_md()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(palette().on_accent))
-            .bg(rgb(palette().accent))
-            .hover(|style| style.bg(rgb(palette().accent_hover)))
-            .focus(|style| style.border_color(rgb(palette().text))),
-    )
-}
-
 fn notice_row(notice: &Notice, cx: &Context<View>) -> gpui::Div {
     row()
         .child(
@@ -1161,40 +1128,7 @@ impl View {
     }
 
     fn connection_status(&self, concise: bool) -> gpui::Stateful<gpui::Div> {
-        let (status, short, color) = if self.state.snapshot.is_none() {
-            ("Waiting for service", "Waiting", 0x929baa)
-        } else if self.state.status.error.is_some() {
-            (
-                "Audio needs attention · see Diagnostics",
-                "Audio error",
-                0xef5350,
-            )
-        } else if self.state.applying() {
-            ("Applying audio changes…", "Applying…", 0xe6a126)
-        } else if self.state.status.connected {
-            ("Audio connected", "Connected", 0x22bc70)
-        } else {
-            ("Connecting to audio…", "Connecting…", 0xe6a126)
-        };
-        row()
-            .id("connection-status")
-            .gap(px(7.))
-            .child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(rgb(color)),
-            )
-            .child(
-                subdued(if concise { short } else { status }.to_owned())
-                    .text_xs()
-                    .min_w_0()
-                    .truncate(),
-            )
-            .when(self.show_workspace_hints(), |row| {
-                row.tooltip(hint(status.to_owned()))
-            })
+        controls::connection_status(&self.state, concise, self.show_workspace_hints())
     }
 
     fn sidebar(

@@ -203,7 +203,7 @@ impl View {
                     ))
                 });
         };
-        self.mute_button(target.clone(), name, muted, cx)
+        self.mute_button(target.clone(), name, muted, self.show_workspace_hints(), cx)
             .relative()
             .w(px(36.))
             .child(icon)

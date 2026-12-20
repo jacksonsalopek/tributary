@@ -1,5 +1,6 @@
 use super::*;
 use crate::controls::{glyph, hint, icon_button};
+use crate::mixer::menu::Menus;
 use crate::theme::metrics::CONTROL;
 use tributary_sdk::spectrum::{FFT_SIZES, WindowFunction};
 

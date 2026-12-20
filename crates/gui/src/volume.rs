@@ -7,6 +7,7 @@ use super::{
     palette,
     service::{Command, Playback},
 };
+use crate::mixer::PlaybackControls;
 use gpui::{
     Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window, canvas, div,
     fill, point, prelude::*, px, rgb, size,

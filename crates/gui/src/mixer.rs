@@ -13,7 +13,7 @@ use super::{
     subdued, windows,
 };
 use gpui::{Context, Div, Pixels, SharedString, div, prelude::*, px, rgb};
-use menu::Menu;
+use menu::{Menu, Menus};
 use tributary_sdk::mixer::{PlaybackOutput, persistent_app_key};
 
 enum Destination<'a> {
@@ -97,15 +97,6 @@ impl View {
             )
     }
 
-    pub(super) fn mixer_command(&mut self, command: Command) -> bool {
-        if let Err(error) = self.model.command(command) {
-            self.notice(error, None);
-            return false;
-        }
-        self.notice = None;
-        true
-    }
-
     pub(super) fn output_limiter(
         &self,
         output: &str,
@@ -184,122 +175,6 @@ impl View {
             })
     }
 
-    fn mute_button(
-        &self,
-        target: Playback,
-        name: &str,
-        muted: bool,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let master = matches!(target, Playback::Output(_));
-        controls::action("mute", cx, move |v, _, _| {
-            v.mixer_command(Command::Mute(target.clone(), !muted));
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(CONTROL)
-        .flex_shrink_0()
-        .rounded_md()
-        .hover(|s| s.bg(rgb(palette().hover)))
-        .when(muted, |b| b.bg(rgb(palette().danger_surface)))
-        .when(self.show_workspace_hints(), |b| {
-            let action = if muted { "Unmute" } else { "Mute" };
-            b.tooltip(controls::tooltip(
-                format!("{action} {name}"),
-                (!master).then_some("Right-click or press Shift+F10 for settings"),
-            ))
-        })
-        .when(master, |b| {
-            b.child(
-                glyph(if muted { icons::MUTED } else { icons::SPEAKER })
-                    .when(muted, |g| g.text_color(rgb(palette().meter_clip))),
-            )
-        })
-    }
-
-    fn device_picker(
-        &self,
-        input: bool,
-        mixer: &tributary_sdk::mixer::MixerState,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let (id, kind, title, icon, selected, choices) = if input {
-            (
-                "input-device",
-                Menu::Input,
-                "Input",
-                icons::INPUT,
-                mixer.selected_input.as_ref(),
-                self.state
-                    .status
-                    .endpoints
-                    .iter()
-                    .filter(|e| e.kind == tributary_sdk::EndpointKind::Input)
-                    .map(|e| (&e.node, &e.name))
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            (
-                "output-device",
-                Menu::Output,
-                "Output",
-                icons::OUTPUT,
-                mixer.selected_output.as_ref(),
-                mixer
-                    .outputs
-                    .iter()
-                    .map(|o| (&o.key, &o.name))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let name = choices
-            .iter()
-            .find(|(key, _)| Some(*key) == selected)
-            .map_or(title, |(_, name)| name.as_str());
-        self.menu(
-            id,
-            kind,
-            cx,
-            |b| {
-                b.gap_2()
-                    .child(glyph(icon))
-                    .when(!input || !compact, |b| {
-                        b.child(
-                            div()
-                                .min_w_0()
-                                .line_clamp(1)
-                                .text_ellipsis()
-                                .child(name.to_owned()),
-                        )
-                    })
-                    .when(self.show_workspace_hints(), |b| {
-                        b.tooltip(controls::hint(format!("{title} · {name}")))
-                    })
-            },
-            || {
-                column()
-                    .gap_0()
-                    .w(px(290.))
-                    .child(menu::title(title))
-                    .children(choices.into_iter().enumerate().map(|(index, (key, name))| {
-                        let active = selected == Some(key);
-                        let key = key.clone();
-                        menu::choice(("device", index), name.clone(), active, cx, move |v| {
-                            v.mixer_command(Command::Select {
-                                key: key.clone(),
-                                input,
-                            });
-                        })
-                        .tooltip(controls::hint(name.clone()))
-                    }))
-            },
-        )
-        .max_w(px(270.))
-        .when(input && compact, |b| b.flex_shrink_0())
-    }
-
     pub(super) fn mixer(&mut self, width: Pixels, height: Pixels, cx: &mut Context<Self>) -> Div {
         let compact = width < px(620.);
         let hints = self.show_workspace_hints();
@@ -325,9 +200,14 @@ impl View {
                     "Connect speakers or headphones to choose an output.",
                 ));
             } else {
-                header = header
-                    .child(menu::divider())
-                    .child(self.device_picker(false, mixer, compact, cx));
+                header = header.child(menu::divider()).child(self.device_picker(
+                    false,
+                    mixer,
+                    &self.state.status.endpoints,
+                    compact,
+                    hints,
+                    cx,
+                ));
             }
             if mixer.can_select_input
                 && self
@@ -337,7 +217,14 @@ impl View {
                     .iter()
                     .any(|e| e.kind == tributary_sdk::EndpointKind::Input)
             {
-                header = header.child(self.device_picker(true, mixer, compact, cx));
+                header = header.child(self.device_picker(
+                    true,
+                    mixer,
+                    &self.state.status.endpoints,
+                    compact,
+                    hints,
+                    cx,
+                ));
             }
             let output = mixer
                 .outputs
@@ -353,6 +240,7 @@ impl View {
                             Playback::Output(output.key.clone()),
                             &output.name,
                             muted,
+                            hints,
                             cx,
                         ));
                     }
@@ -460,5 +348,136 @@ impl View {
             .child(header)
             .child(body)
             .when(self.state.snapshot.is_some(), |c| c.child(master))
+    }
+}
+
+pub(crate) trait PlaybackControls: Menus {
+    fn mixer_command(&mut self, command: Command) -> bool;
+    fn mute_button(
+        &self,
+        target: Playback,
+        name: &str,
+        muted: bool,
+        hints: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let master = matches!(target, Playback::Output(_));
+        controls::action("mute", cx, move |v, _, _| {
+            v.mixer_command(Command::Mute(target.clone(), !muted));
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(CONTROL)
+        .flex_shrink_0()
+        .rounded_md()
+        .hover(|s| s.bg(rgb(palette().hover)))
+        .when(muted, |b| b.bg(rgb(palette().danger_surface)))
+        .when(hints, |b| {
+            let action = if muted { "Unmute" } else { "Mute" };
+            b.tooltip(controls::tooltip(
+                format!("{action} {name}"),
+                (!master).then_some("Right-click or press Shift+F10 for settings"),
+            ))
+        })
+        .when(master, |b| {
+            b.child(
+                glyph(if muted { icons::MUTED } else { icons::SPEAKER })
+                    .when(muted, |g| g.text_color(rgb(palette().meter_clip))),
+            )
+        })
+    }
+
+    fn device_picker(
+        &self,
+        input: bool,
+        mixer: &tributary_sdk::mixer::MixerState,
+        endpoints: &[tributary_sdk::Endpoint],
+        compact: bool,
+        hints: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (id, kind, title, icon, selected, choices) = if input {
+            (
+                "input-device",
+                Menu::Input,
+                "Input",
+                icons::INPUT,
+                mixer.selected_input.as_ref(),
+                endpoints
+                    .iter()
+                    .filter(|e| e.kind == tributary_sdk::EndpointKind::Input)
+                    .map(|e| (&e.node, &e.name))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            (
+                "output-device",
+                Menu::Output,
+                "Output",
+                icons::OUTPUT,
+                mixer.selected_output.as_ref(),
+                mixer
+                    .outputs
+                    .iter()
+                    .map(|o| (&o.key, &o.name))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let name = choices
+            .iter()
+            .find(|(key, _)| Some(*key) == selected)
+            .map_or(title, |(_, name)| name.as_str());
+        self.menu(
+            id,
+            kind,
+            cx,
+            |b| {
+                b.gap_2()
+                    .child(glyph(icon))
+                    .when(!input || !compact, |b| {
+                        b.child(
+                            div()
+                                .min_w_0()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .child(name.to_owned()),
+                        )
+                    })
+                    .when(hints, |b| {
+                        b.tooltip(controls::hint(format!("{title} · {name}")))
+                    })
+            },
+            || {
+                column()
+                    .gap_0()
+                    .w(px(290.))
+                    .child(menu::title(title))
+                    .children(choices.into_iter().enumerate().map(|(index, (key, name))| {
+                        let active = selected == Some(key);
+                        let key = key.clone();
+                        menu::choice(("device", index), name.clone(), active, cx, move |v| {
+                            v.mixer_command(Command::Select {
+                                key: key.clone(),
+                                input,
+                            });
+                        })
+                        .tooltip(controls::hint(name.clone()))
+                    }))
+            },
+        )
+        .max_w(px(270.))
+        .when(input && compact, |b| b.flex_shrink_0())
+    }
+}
+
+impl PlaybackControls for View {
+    fn mixer_command(&mut self, command: Command) -> bool {
+        if let Err(error) = self.model.command(command) {
+            self.notice(error, None);
+            return false;
+        }
+        self.notice = None;
+        true
     }
 }

@@ -49,111 +49,6 @@ impl View {
         }
     }
 
-    pub(crate) fn close_menu(&mut self, window: &mut Window) {
-        if let Some(popup) = self.popup.take() {
-            window.focus(popup.trigger.as_ref().unwrap_or(&self.focus));
-        }
-    }
-
-    fn open_menu(
-        &mut self,
-        menu: Menu,
-        position: Option<Point<Pixels>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focus = cx.focus_handle();
-        self.popup = Some(Popup {
-            menu,
-            position,
-            trigger: window.focused(cx),
-            focus: focus.clone(),
-            rendered: Cell::new(true),
-        });
-        window.focus(&focus);
-        cx.notify();
-    }
-
-    pub(crate) fn menu_key(
-        &mut self,
-        e: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(popup) = &self.popup else { return };
-        match e.keystroke.key.as_str() {
-            "escape" if self.balance_drag.is_some() => {
-                self.cancel_balance();
-            }
-            "escape" => self.close_menu(window),
-            "tab" | "up" | "down" | "left" | "right" => {
-                let backwards = matches!(e.keystroke.key.as_str(), "up" | "left")
-                    || (e.keystroke.key == "tab" && e.keystroke.modifiers.shift);
-                if backwards {
-                    window.focus_prev();
-                } else {
-                    window.focus_next();
-                }
-                // Deferred children are the last tab stops in the mixer.
-                if !popup.focus.contains_focused(window, cx) {
-                    window.focus(&popup.focus);
-                    if backwards {
-                        window.focus(&self.focus);
-                        window.focus_prev();
-                    } else {
-                        window.focus_next();
-                    }
-                    if !popup.focus.contains_focused(window, cx) {
-                        window.focus(&popup.focus);
-                    }
-                }
-            }
-            // GPUI activates focused actions on key up.
-            "enter" | "space" => return,
-            _ => {}
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    pub(crate) fn menu(
-        &self,
-        id: &'static str,
-        menu: Menu,
-        cx: &Context<Self>,
-        trigger: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
-        content: impl FnOnce() -> Div,
-    ) -> Div {
-        let open = self.popup.as_ref().filter(|p| p.menu == menu);
-        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions);
-        let action = controls::action(id, cx, move |v, w, cx| {
-            if v.popup.as_ref().is_some_and(|p| p.menu == menu) {
-                v.close_menu(w);
-            } else {
-                v.open_menu(menu.clone(), None, w, cx);
-            }
-        })
-        .flex()
-        .items_center()
-        .min_w_0()
-        .gap_1()
-        .px_2()
-        .h(CONTROL)
-        .rounded_md()
-        .when(open.is_none(), |b| b.hover(|s| s.bg(rgb(palette().hover))));
-        let trigger = trigger(action)
-            .when(open.is_some(), |b| {
-                b.bg(rgb(palette().selected))
-                    .text_color(rgb(palette().accent_text))
-            })
-            .when(chevron, |b| {
-                b.child(glyph(icons::CHEVRON_DOWN).size(px(13.)))
-            });
-        let wrapper = div().min_w_0().relative().child(trigger);
-        let Some(popup) = open else { return wrapper };
-        popup.attach(id, wrapper, content(), cx)
-    }
-
     pub(super) fn channel_menu(
         &self,
         name: &str,
@@ -195,8 +90,138 @@ impl View {
     }
 }
 
+// A window owns one popover and its focus chain. Playback and EQ actions
+// stay in the caller so a compact picker can use the same keyboard behavior.
+pub(crate) trait Menus: Sized + 'static {
+    fn popup(&self) -> Option<&Popup>;
+    fn popup_mut(&mut self) -> &mut Option<Popup>;
+    fn menu_focus(&self) -> &FocusHandle;
+    fn cancel_menu_drag(&mut self) -> bool;
+    fn close_menu(&mut self, window: &mut Window) {
+        if let Some(popup) = self.popup_mut().take() {
+            window.focus(popup.trigger.as_ref().unwrap_or(self.menu_focus()));
+        }
+    }
+
+    fn open_menu(
+        &mut self,
+        menu: Menu,
+        position: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        *self.popup_mut() = Some(Popup {
+            menu,
+            position,
+            trigger: window.focused(cx),
+            focus: focus.clone(),
+            rendered: Cell::new(true),
+        });
+        window.focus(&focus);
+        cx.notify();
+    }
+
+    fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup().is_none() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "escape" if self.cancel_menu_drag() => {}
+            "escape" => self.close_menu(window),
+            "tab" | "up" | "down" | "left" | "right" => {
+                let popup = self.popup().unwrap();
+                let backwards = matches!(e.keystroke.key.as_str(), "up" | "left")
+                    || (e.keystroke.key == "tab" && e.keystroke.modifiers.shift);
+                if backwards {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                // Deferred children are the last tab stops in the mixer.
+                if !popup.focus.contains_focused(window, cx) {
+                    window.focus(&popup.focus);
+                    if backwards {
+                        window.focus(self.menu_focus());
+                        window.focus_prev();
+                    } else {
+                        window.focus_next();
+                    }
+                    if !popup.focus.contains_focused(window, cx) {
+                        window.focus(&popup.focus);
+                    }
+                }
+            }
+            // GPUI activates focused actions on key up.
+            "enter" | "space" => return,
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn menu(
+        &self,
+        id: &'static str,
+        menu: Menu,
+        cx: &Context<Self>,
+        trigger: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+        content: impl FnOnce() -> Div,
+    ) -> Div {
+        let open = self.popup().filter(|p| p.menu == menu);
+        let chevron = !matches!(menu, Menu::Help | Menu::BandOptions);
+        let action = controls::action(id, cx, move |v, w, cx| {
+            if v.popup().is_some_and(|p| p.menu == menu) {
+                v.close_menu(w);
+            } else {
+                v.open_menu(menu.clone(), None, w, cx);
+            }
+        })
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap_1()
+        .px_2()
+        .h(CONTROL)
+        .rounded_md()
+        .when(open.is_none(), |b| b.hover(|s| s.bg(rgb(palette().hover))));
+        let trigger = trigger(action)
+            .when(open.is_some(), |b| {
+                b.bg(rgb(palette().selected))
+                    .text_color(rgb(palette().accent_text))
+            })
+            .when(chevron, |b| {
+                b.child(glyph(icons::CHEVRON_DOWN).size(px(13.)))
+            });
+        let wrapper = div().min_w_0().relative().child(trigger);
+        let Some(popup) = open else { return wrapper };
+        popup.attach(id, wrapper, content(), cx)
+    }
+}
+
+impl Menus for View {
+    fn popup(&self) -> Option<&Popup> {
+        self.popup.as_ref()
+    }
+    fn popup_mut(&mut self) -> &mut Option<Popup> {
+        &mut self.popup
+    }
+    fn menu_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+    fn cancel_menu_drag(&mut self) -> bool {
+        self.cancel_balance()
+    }
+}
+
 impl Popup {
-    fn attach(&self, id: &'static str, wrapper: Div, content: Div, cx: &Context<View>) -> Div {
+    fn attach<V: Menus>(
+        &self,
+        id: &'static str,
+        wrapper: Div,
+        content: Div,
+        cx: &Context<V>,
+    ) -> Div {
         self.rendered.set(true);
         let right = matches!(self.menu, Menu::Gain);
         let context = matches!(self.menu, Menu::Playback(_));
@@ -219,7 +244,7 @@ impl Popup {
                     .get()
                     .is_some_and(|b: gpui::Bounds<_>| b.contains(&e.position))
                 {
-                    v.popup = None;
+                    *v.popup_mut() = None;
                     cx.notify();
                 }
             }))
@@ -273,12 +298,12 @@ pub(crate) fn title(label: &'static str) -> Div {
     subdued(label).text_xs().px_2().pt_1().pb_1()
 }
 
-pub(crate) fn choice(
+pub(crate) fn choice<V: Menus>(
     id: impl Into<gpui::ElementId>,
     label: impl IntoElement,
     selected: bool,
-    cx: &Context<View>,
-    apply: impl Fn(&mut View) + 'static,
+    cx: &Context<V>,
+    apply: impl Fn(&mut V) + 'static,
 ) -> Stateful<Div> {
     controls::action(id, cx, move |v, w, _| {
         v.close_menu(w);
