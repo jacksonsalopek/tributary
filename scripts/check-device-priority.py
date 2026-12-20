@@ -48,6 +48,32 @@ microphone = endpoint("mic", True)
 run("wpctl", "set-default", desk)
 run("wpctl", "set-default", microphone)
 wait(lambda m: m["selected_output"] == "desk" and m["selected_input"] == "mic", "Initial defaults")
+
+
+def check_pause():
+    key = "linking.pause-playback"
+    initial = next((item["value"] for obj in audio["graph"]()
+                    if obj.get("props", {}).get("metadata.name") == "sm-settings"
+                    for item in obj.get("metadata", []) if item["key"] == key), None)
+    if initial is None:
+        assert status().get("pause_on_unplug") is None
+        return
+
+    def confirmed(value):
+        wait(lambda m: m.get("can_set_pause_on_unplug") and m.get("pause_on_unplug") is value,
+             f"WirePlumber pause on unplug did not reach {value}")
+
+    before = call("export")
+    confirmed(initial)
+    call("pause-on-unplug", str(not initial).lower())
+    confirmed(not initial)
+    run("wpctl", "settings", key, str(initial).lower())
+    confirmed(initial)
+    assert call("export") == before
+    print("WirePlumber pause policy followed CLI and external edits without changing saved defaults")
+
+
+check_pause()
 config = json.loads(call("export"))
 config["endpoint_preferences"] = {
     "desk": {"priority": 2}, "phones": {"priority": 1},

@@ -115,6 +115,7 @@ pub trait Router {
     fn audio_status_changed(&self) -> zbus::Result<()>;
     fn select_output(&self, key: &str) -> zbus::Result<()>;
     fn select_input(&self, key: &str) -> zbus::Result<()>;
+    fn set_pause_on_unplug(&self, enabled: bool) -> zbus::Result<()>;
     fn set_input_volume(&self, key: &str, gain: f64) -> zbus::Result<()>;
     fn set_input_mute(&self, key: &str, muted: bool) -> zbus::Result<()>;
     fn mute_all_inputs(&self) -> zbus::Result<()>;
@@ -330,6 +331,12 @@ impl Client {
     /// Set the WirePlumber default to a physical input node from Status::endpoints.
     pub fn select_input(&self, key: &str) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.select_input(key)?)
+    }
+
+    /// Request a session-wide WirePlumber policy change. Read mixer status for
+    /// confirmation. A player may ignore pause requests or lack MPRIS support.
+    pub fn set_pause_on_unplug(&self, enabled: bool) -> Result<()> {
+        Ok(RouterProxy::new(&self.connection)?.set_pause_on_unplug(enabled)?)
     }
 
     /// Attenuate the opposite native FL/FR channel at constant peak gain.

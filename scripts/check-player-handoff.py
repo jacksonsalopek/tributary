@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assert capture-mute handoffs preserve MPRIS playback inside the private audio suite."""
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import tempfile
@@ -24,11 +25,17 @@ def sink(name):
 
 def check():
     # Older WirePlumber releases do not implement MPRIS pause on output removal.
-    setting = subprocess.run(["wpctl", "settings", "linking.pause-playback", "true"],
+    setting = subprocess.run(["wpctl", "settings", "linking.pause-playback", "false"],
                              capture_output=True, text=True, timeout=5)
     if setting.returncode:
         print("WirePlumber lacks pause-on-output-removal support, skipping its MPRIS check")
         return
+    def policy():
+        return json.loads(call("status"))["mixer"].get("pause_on_unplug")
+
+    wait("External pause policy missing", lambda _: policy() is False)
+    call("pause-on-unplug", "true")
+    wait("Pause on unplug did not take effect", lambda _: policy() is True)
     direct, monitor = "handoff-speakers", "handoff-monitor"
     direct_id = sink(direct)
     sink(monitor)

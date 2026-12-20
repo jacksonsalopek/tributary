@@ -2,6 +2,7 @@ mod capture;
 mod equalizer;
 pub(crate) mod mixer;
 mod priority;
+mod session;
 use crate::{gain::GainFilter, meter::Meter, peak_delivery::MeterFrames};
 use anyhow::{Result, anyhow};
 use pipewire as pw;
@@ -211,6 +212,7 @@ impl Metadata {
 
 #[derive(Default)]
 struct Graph {
+    session: Option<session::SessionSettings>,
     group_alerts: Cell<bool>,
     index: OnceCell<GraphIndex>,
     streams: BTreeMap<u32, mixer::MixerNode>,
@@ -1150,6 +1152,24 @@ fn session(
                 return;
             }
             let mut graph = add.borrow_mut();
+            if global.type_ == ObjectType::Metadata
+                && props.get("metadata.name") == Some("sm-settings")
+            {
+                if let Some(registry) = registry_weak.upgrade()
+                    && let Ok(proxy) = registry.bind(global)
+                {
+                    graph.session = Some(session::SessionSettings::new(
+                        global.id,
+                        proxy,
+                        global
+                            .permissions
+                            .contains(pw::permissions::PermissionFlags::W),
+                        controls_add.clone(),
+                    ));
+                    controls_add.mark();
+                }
+                return;
+            }
             if global.type_ == ObjectType::Node
                 && props.get("media.class") == Some("Stream/Input/Audio")
                 && !props.get("node.name").is_some_and(|name| {
@@ -1254,6 +1274,14 @@ fn session(
                 dirty_remove.set(true);
             }
             let mut graph = remove.borrow_mut();
+            if graph
+                .session
+                .as_ref()
+                .is_some_and(|settings| settings.id == id)
+            {
+                graph.session = None;
+                dirty_remove.set(true);
+            }
             graph.streams.remove(&id);
             graph.captures.remove(&id);
             graph.outputs.remove(&id);

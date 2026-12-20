@@ -178,16 +178,23 @@ def main():
         run("xdotool", "mousemove", "--window", win, 793*scale, 23*scale, "click", 1)
         time.sleep(.3)
         capture("devices", win, 820, 690, (395, 253, 1))
+        # The dialog is vertically centered and grows with the session setting.
+        pause = status_mixer().get("pause_on_unplug")
+        shift = 32 if pause is not None else 0
+        if status_mixer().get("can_set_pause_on_unplug"):
+            for value in (not pause, pause):
+                device_click(598, 501)
+                until("Pause on unplug did not update", lambda: status_mixer().get("pause_on_unplug") is value)
         def devices():
             return json.loads(call("export")).get("endpoint_preferences", {})
 
         before = json.loads(call("export"))
-        device_click(594, 359)
+        device_click(594, 359 - shift)
         run("xdotool", "type", "Desk")
-        device_click(261, 370)
-        device_click(330, 465)
+        device_click(261, 370 - shift)
+        device_click(330, 465 - shift)
         capture("device-edit", win, 820, 690)
-        device_click(482, 465)
+        device_click(482, 465 - shift)
         capture("output-defaults", win, 820, 690)
         device_click(545, 424)
         run("xdotool", "type", "75")
@@ -202,11 +209,11 @@ def main():
         assert after == before, "Device edits changed unrelated audio policy"
         assert status()["mixer"]["selected_output"] == output
         assert status()["mixer"]["outputs"][0]["gain"] == 1, "Saving changed the live volume"
-        device_click(594, 359)
+        device_click(594, 359 - shift)
         # The alias is now displayed alongside the original node name.
-        device_click(330, 477)
-        device_click(593, 430)
-        device_click(577, 477)
+        device_click(330, 477 - shift)
+        device_click(593, 430 - shift)
+        device_click(577, 477 - shift)
         until("Restoring the device lost settings", lambda:
               devices().get(output) == dict(saved, hidden=False, priority=1))
         editor["key"]("Escape")
@@ -474,8 +481,10 @@ def main():
             'media.class=Audio/Source audio.position=[ FL FR ] device.id=9004 object.linger=true }')
         until("Second mic missing", lambda: len(status_mixer().get("inputs", [])) == 2)
         capture("mixer-inputs", mixer_win, 820, 690, (233, 23, 1))
+        # Moving straight out of the window can leave a delayed tooltip
+        # over the microphone rows. Move across a neutral spot first.
         run("xdotool", "mousemove", "--window", mixer_win, 406*scale, 128*scale,
-            "click", 1, "mousemove", 2550, 1550)
+            "click", 1, "mousemove", "--window", mixer_win, 10, 10)
         until("Mute all missed a microphone", lambda:
               len(status_mixer()["inputs"]) == 2 and all(i["muted"] for i in status_mixer()["inputs"]))
         capture("mixer-muted-inputs", mixer_win, 820, 690)

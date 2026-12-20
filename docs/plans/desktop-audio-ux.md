@@ -105,7 +105,8 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 - [x] Add separate ordered preferences for inputs and outputs. Allow automatic switching on connect, restoration on disconnect and **Never select automatically**. Respect explicit stream pins and manual desktop selections.
 - [x] Save an associated microphone, starting volume and maximum volume per output alongside the existing per-output EQ and limiter. Apply defaults once on a confirmed Tributary switch. Use PipeWire node names to distinguish devices with identical display names.
 - [ ] Distinguish ports that share one USB node. Expose a preferred sample rate only where supported.
-- [ ] Offer pause-on-unplug for compatible players and an optional policy to keep private playback off speakers. Show the active fallback and why it was selected. Verify actual behavior during hot unplug before promising that audio stays private.
+- [x] Offer pause-on-unplug for compatible players through WirePlumber’s session setting. Use the desktop policy value in Settings and the CLI. The private MPRIS check distinguishes output removal from normal capture handoffs.
+- [ ] Offer an optional policy to keep private playback off speakers. Show the active fallback and why it was selected. Verify actual behavior during hot unplug before promising that audio stays private.
 - [x] Add shortcuts for output volume, fine adjustment, mute, cycling inputs and outputs, and Quick Mixer.
 - [x] Provide a shortcut for muting the selected physical input.
 - [ ] Offer focused-app mute only when the desktop can identify the target reliably.

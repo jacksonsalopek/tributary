@@ -12,6 +12,7 @@ const HELP: &str = "tributaryctl <command>
   list | status | peaks | vu | watch-peaks HZ | watch-vu HZ | shortcuts | quick-mixer | export | import
   volume-up | volume-down | volume-up-fine | volume-down-fine | toggle-output-mute
   next-output | next-input | toggle-input-mute | mute-all-inputs
+  pause-on-unplug true|false  (WirePlumber session)
   input-volume KEY PERCENT | input-mute KEY true|false
   balance app|stream|output KEY POSITION  (-1 left to +1 right, 0 center)
   spectrum KEY CHANNEL | output-spectrum OUTPUT CHANNEL [256|1024|4096 hann|blackman|rectangular]
@@ -85,6 +86,9 @@ fn main() -> Result<()> {
         && let Some(action) = tributary_sdk::shortcuts::PlaybackAction::from_id(id)
     {
         return action.apply(&client);
+    }
+    if let ["pause-on-unplug", value] = args.as_slice() {
+        return client.set_pause_on_unplug(value.parse().context("Expected true or false")?);
     }
     if let ["input-volume", key, percent] = args.as_slice() {
         let percent = percent

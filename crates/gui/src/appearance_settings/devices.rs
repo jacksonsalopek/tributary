@@ -1,7 +1,7 @@
 //! Hardware labels are presentation preferences. Keep the original node
 //! name in view when two interfaces report the same model.
 use super::*;
-use crate::{glyph, icons};
+use crate::{glyph, icons, mixer::PlaybackControls, service::Command};
 use gpui::Focusable;
 use tributary_sdk::{
     EndpointKind,
@@ -131,7 +131,31 @@ impl Settings {
             }
             page = page.child(group);
         }
-        page.child(subdued("Hidden devices stay connected. Current selections and existing routes remain available.").text_xs())
+        page = page.child(subdued("Hidden devices stay connected. Current selections and existing routes remain available.").text_xs());
+        if let Some(mixer) = &view.state.status.mixer
+            && let Some(enabled) = mixer.pause_on_unplug
+        {
+            let policy = if mixer.can_set_pause_on_unplug {
+                setting_row("Pause on unplug", Some("Compatible players · This session")).child(switch(
+                    "pause-on-unplug",
+                    enabled,
+                    "Ask compatible players to pause if their output disconnects. Other audio may move to speakers.",
+                    true,
+                    cx,
+                    move |v, _, _| {
+                        v.mixer_command(Command::PauseOnUnplug(!enabled));
+                    },
+                ))
+            } else {
+                setting_row(
+                    "Pause on unplug",
+                    Some("Managed by the desktop · Read-only"),
+                )
+                .child(subdued(if enabled { "On" } else { "Off" }))
+            };
+            page = page.child(divider()).child(policy);
+        }
+        page
     }
 }
 

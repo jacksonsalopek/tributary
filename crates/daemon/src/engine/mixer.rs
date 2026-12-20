@@ -42,6 +42,7 @@ pub(crate) enum Command {
     Output(String),
     Input(String),
     MuteAllInputs,
+    PauseOnUnplug(bool),
     OutputControl(String, Setting),
     InputControl(String, Setting),
 }
@@ -171,6 +172,11 @@ impl MixerControl {
                     .context("This playback stream has ended")
                     .and_then(|stream| stream.apply(setting)),
                 Command::MuteAllInputs => graph.mute_all_inputs(),
+                Command::PauseOnUnplug(enabled) => graph
+                    .session
+                    .as_ref()
+                    .context("WirePlumber settings are unavailable")
+                    .and_then(|settings| settings.set_pause(enabled)),
                 Command::InputControl(key, setting) => graph
                     .node(&key)
                     .and_then(|id| graph.input_control(id))
@@ -684,6 +690,8 @@ impl Graph {
         let mut applications: Vec<_> = apps.into_values().collect();
         applications.sort_by(|a, b| a.name.cmp(&b.name));
         MixerState {
+            pause_on_unplug: self.session.as_ref().and_then(|s| s.pause_on_unplug()),
+            can_set_pause_on_unplug: self.session.as_ref().is_some_and(|s| s.can_set_pause()),
             capture_links: self.capture_links(),
             inputs,
             output_reason: metadata

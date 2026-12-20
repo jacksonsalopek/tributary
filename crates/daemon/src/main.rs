@@ -183,6 +183,13 @@ impl Router {
             .map_err(failed)
     }
 
+    async fn set_pause_on_unplug(&self, enabled: bool) -> fdo::Result<()> {
+        self.mixer_control
+            .request(engine::mixer::Command::PauseOnUnplug(enabled))
+            .await
+            .map_err(failed)
+    }
+
     async fn route_stream(&self, key: &str, output: &str) -> fdo::Result<()> {
         self.mixer_control
             .request(engine::mixer::Command::Route(key.into(), output.into()))

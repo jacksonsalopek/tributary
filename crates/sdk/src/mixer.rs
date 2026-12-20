@@ -52,6 +52,11 @@ pub struct MixerState {
     pub selected_input: Option<String>,
     #[serde(default)]
     pub can_select_input: bool,
+    /// Current WirePlumber session policy. Absent when unsupported or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_on_unplug: Option<bool>,
+    #[serde(default)]
+    pub can_set_pause_on_unplug: bool,
     pub applications: Vec<PlaybackApp>,
 }
 
@@ -245,6 +250,10 @@ mod tests {
         let mut mixer: MixerState =
             serde_json::from_str(r#"{"outputs":[],"applications":[]}"#).unwrap();
         assert!(mixer.inputs.is_empty() && mixer.capture_links.is_empty());
+        assert_eq!(mixer.pause_on_unplug, None);
+        assert!(!mixer.can_set_pause_on_unplug);
+        mixer.pause_on_unplug = Some(false);
+        mixer.can_set_pause_on_unplug = true;
         mixer.capture_links.push(CaptureLink {
             application: None,
             source: "mic".into(),

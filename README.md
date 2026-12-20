@@ -17,6 +17,8 @@ In **Settings → Devices**, edit a connected input or output to give it an alia
 
 Choose **Defaults** when editing an output to pair a microphone, set a starting volume (0–100%) or limit adjustments (1–159%). The starting level and available, visible microphone apply once when Tributary switches to that output. Saving settings and switching from another desktop tool leave live levels and the microphone alone. The lower of the device and global limits applies to Tributary’s sliders, tray and volume shortcuts. External tools can still set a higher level.
 
+**Pause on unplug** under **Settings → Devices** asks compatible media players to pause when their output disappears. The switch appears when WirePlumber exposes this setting. It changes the current desktop audio session and follows edits from other tools. You can also use `tributaryctl pause-on-unplug true` or `false`. Other audio can still move to speakers, and a player can ignore the pause request.
+
 Open the microphone picker in Mixer or Quick Mixer to adjust the selected input up to 100% or toggle its native mute. Quick Mixer also has a mute button beside the microphone name. A slashed microphone means that source is muted. Other sources in a virtual mix can remain audible.
 
 With multiple microphones connected, **Mute all inputs** in either input picker requests mute on every connected physical input, including hidden ones. The picker shows confirmed mutes and names inputs with unavailable controls. Pressing it again keeps them muted. Unmute each input separately. Newly connected microphones, system audio and other sources of a virtual mix remain independent. The same action is available in **Global Shortcuts** and as `tributaryctl mute-all-inputs`.
