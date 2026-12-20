@@ -83,6 +83,8 @@ Drag the divider between the EQ and the faders to give either side more room. Mi
 
 Mixer and Quick Mixer show the same volume percentages as `wpctl`. At 50%, the linear amplitude is 0.125. The tick at 100% is unity. Above it the controls boost up to 4× linear gain (about 159%). Routing’s source and monitor sliders retain their linear percentages.
 
+**Settings → Volume** switches the playback readout to dB and limits new adjustments to 100%, 125%, 150%, or the full range. This applies to Mixer, Quick Mixer, the tray, and volume shortcuts. It leaves current playback and other clients’ controls alone. Use 100% to avoid boost. Arrow keys move one percentage point and Shift-arrow moves ten, including with dB readouts.
+
 Drag a fader up to raise the volume. The handle shows its current percentage. Double-click to reset to 100%. Click the app icon below the fader to mute or unmute. A crossed-out speaker on the icon means the app is muted. Hover over the icon to see the app’s name. If no artwork is available, the icon shows the app’s initial.
 
 When Waterfox exposes an active media session, its fader also adjusts the player on the page. Tributary matches the media session to the playback process. If several tabs have streams, the app fader controls the group and the individual faders adjust only their own PipeWire streams. At 0% Tributary silences the stream directly so Waterfox keeps it available to turn back up. Boost above 100% also stays in PipeWire.

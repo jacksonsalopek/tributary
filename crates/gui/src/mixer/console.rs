@@ -271,7 +271,7 @@ impl View {
             .when(self.show_workspace_hints(), |b| {
                 b.tooltip(controls::tooltip(name.to_owned(), Some(status)))
             });
-        strip(fader::idle(status), icon)
+        strip(fader::idle(self.state.volume_preferences(), status), icon)
     }
 
     fn scroll_button(
@@ -435,7 +435,7 @@ impl View {
                 .flex_shrink_0()
                 .pt_2()
                 .pb(px(FOOTER))
-                .child(fader::scale(layout.beside))
+                .child(fader::scale(layout.beside, config.playback_volume))
         };
         let bank = bank
             .when(side_arrows, |r| {

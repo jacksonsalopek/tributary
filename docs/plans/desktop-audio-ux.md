@@ -90,7 +90,7 @@ The sketch shows content order after phase 3. Use the existing device picker, ho
 Playback controls use the cubic scale supported by [WirePlumber's mixer API](https://pipewire.pages.freedesktop.org/wireplumber/library/c_api/audio_mixer_api.html) and [wpctl 0.5.21](https://raw.githubusercontent.com/PipeWire/wireplumber/0.5.21/src/tools/wpctl.c). On that scale, 50% means a linear gain of 0.125.
 
 - [x] Share one conversion for desktop output, app and stream controls. Display `100 × cbrt(gain)` and convert edits back with `(percent / 100)³`. Keep full precision until display. Preserve the SDK's linear units, saved routing gains and DSP math.
-- [ ] Provide fine steps, an optional dB readout, an explicit boost region above unity and a configurable maximum. Preserve existing gain limits when changing scales. Opening an updated client must leave playback levels untouched.
+- [x] Provide fine steps, an optional dB readout, an explicit boost region above unity and a configurable maximum. Preserve existing gain limits when changing scales. Opening an updated client must leave playback levels untouched.
 
 ### Recovery and diagnostics
 

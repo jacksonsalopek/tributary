@@ -37,6 +37,13 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn volume_preferences(&self) -> tributary_sdk::model::VolumePreferences {
+        self.snapshot
+            .as_ref()
+            .map(|d| d.config.playback_volume)
+            .unwrap_or_default()
+    }
+
     pub fn endpoint_name<'a>(&'a self, key: &str, hardware: &'a str) -> &'a str {
         self.snapshot
             .as_ref()

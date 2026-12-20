@@ -24,6 +24,8 @@ pub struct Config {
     /// replace the key used by routing and saved EQ.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub endpoint_preferences: std::collections::BTreeMap<String, EndpointPreferences>,
+    #[serde(default, skip_serializing_if = "VolumePreferences::is_default")]
+    pub playback_volume: VolumePreferences,
     pub devices: Vec<Device>,
     pub preferences: Preferences,
 }
@@ -62,6 +64,34 @@ impl Config {
     }
 }
 
+/// UI settings only. Loading preferences must never write live levels.
+/// 159 is the rounded label for the existing 4× linear upper bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VolumePreferences {
+    pub maximum_percent: u8,
+    pub decibels: bool,
+}
+
+impl Default for VolumePreferences {
+    fn default() -> Self {
+        Self {
+            maximum_percent: 159,
+            decibels: false,
+        }
+    }
+}
+
+impl VolumePreferences {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn maximum_gain(self) -> f32 {
+        crate::mixer::desktop_gain(self.maximum_percent as f32).min(crate::mixer::MAX_PLAYBACK_GAIN)
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -73,6 +103,7 @@ impl Default for Config {
             application_outputs: Default::default(),
             pinned_applications: Default::default(),
             endpoint_preferences: Default::default(),
+            playback_volume: Default::default(),
             devices: Vec::new(),
             preferences: Preferences::default(),
         }
@@ -296,6 +327,10 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported configuration version");
+        ensure!(
+            (100..=159).contains(&self.playback_volume.maximum_percent),
+            "Playback maximum must be 100–159%"
+        );
         for (node, prefs) in &self.endpoint_preferences {
             validate_label(node, "Audio endpoint")?;
             ensure!(
@@ -641,6 +676,23 @@ mod tests {
 
 #[cfg(test)]
 mod desktop_tests {
+    #[test]
+    fn playback_limits_preserve_default_range_and_reject_unsupported_values() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.playback_volume.maximum_gain(), 4.);
+        assert!(
+            !serde_json::to_string(&cfg)
+                .unwrap()
+                .contains("playback_volume")
+        );
+        cfg.playback_volume.maximum_percent = 125;
+        assert_eq!(cfg.playback_volume.maximum_gain(), 1.25_f32.powi(3));
+        for value in [99, 160] {
+            cfg.playback_volume.maximum_percent = value;
+            assert!(cfg.validate().is_err());
+        }
+    }
+
     #[test]
     fn display_preferences_leave_device_identity_and_audio_settings_intact() {
         let mut cfg = Config::default();

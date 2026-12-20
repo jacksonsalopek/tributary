@@ -14,7 +14,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 use tributary_sdk::mixer::{MAX_PLAYBACK_GAIN, desktop_gain, desktop_percent};
-use tributary_sdk::model::{Config, Device};
+use tributary_sdk::model::{Config, Device, VolumePreferences};
 
 const MAX_GAIN: f32 = MAX_PLAYBACK_GAIN;
 const UNITY_POSITION: f32 = 2. / 3.;
@@ -24,35 +24,70 @@ const THUMB: f32 = 10.;
 #[derive(Clone, Copy, PartialEq)]
 enum Scale {
     Route,
-    Desktop,
+    Desktop(VolumePreferences),
 }
 
 impl Scale {
+    fn maximum(self) -> f32 {
+        match self {
+            Self::Route => MAX_GAIN,
+            Self::Desktop(p) => p.maximum_gain(),
+        }
+    }
+    fn unity(self) -> f32 {
+        if self.maximum() == 1. {
+            1.
+        } else {
+            UNITY_POSITION
+        }
+    }
+
+    fn decibels(self) -> bool {
+        matches!(self, Self::Desktop(p) if p.decibels)
+    }
+
+    fn label(self, gain: f32) -> String {
+        if !self.decibels() {
+            return format!("{:.0}%", self.percent(gain));
+        }
+        if gain <= 0. {
+            return "−∞ dB".into();
+        }
+        let db = gain.log10() * 20.;
+        if db < -99. {
+            format!("{db:.0} dB")
+        } else if db.abs() < 0.05 {
+            "0 dB".into()
+        } else {
+            format!("{db:+.1} dB")
+        }
+    }
+
     fn percent(self, gain: f32) -> f32 {
         match self {
             Self::Route => gain * 100.,
-            Self::Desktop => desktop_percent(gain),
+            Self::Desktop(_) => desktop_percent(gain),
         }
     }
 
     fn gain(self, percent: f32) -> f32 {
-        if percent >= self.percent(MAX_GAIN) {
-            return MAX_GAIN;
+        if percent >= self.percent(self.maximum()) {
+            return self.maximum();
         }
         match self {
             Self::Route => percent / 100.,
-            Self::Desktop => desktop_gain(percent),
+            Self::Desktop(_) => desktop_gain(percent),
         }
         .max(0.)
     }
 
     fn position(self, gain: f32) -> f32 {
-        let percent = self.percent(gain);
+        let percent = self.percent(gain.min(self.maximum()));
         if percent <= 100. {
-            percent / 100. * UNITY_POSITION
+            percent / 100. * self.unity()
         } else {
-            UNITY_POSITION
-                + (percent - 100.) / (self.percent(MAX_GAIN) - 100.) * (1. - UNITY_POSITION)
+            self.unity()
+                + (percent - 100.) / (self.percent(self.maximum()) - 100.) * (1. - self.unity())
         }
     }
 }
@@ -119,16 +154,16 @@ impl Track {
         if (x - self.axis(1.)).abs() <= px(2.) {
             return 1.;
         }
-        let percent = if fraction <= UNITY_POSITION {
-            fraction / UNITY_POSITION * 100.
+        let percent = if fraction <= self.scale.unity() {
+            fraction / self.scale.unity() * 100.
         } else {
-            100. + (fraction - UNITY_POSITION) / (1. - UNITY_POSITION)
-                * (self.scale.percent(MAX_GAIN) - 100.)
+            100. + (fraction - self.scale.unity()) / (1. - self.scale.unity())
+                * (self.scale.percent(self.scale.maximum()) - 100.)
         };
         match self.scale {
             Scale::Route => self.scale.gain(percent.round()),
-            Scale::Desktop if fraction == 1. => MAX_GAIN,
-            Scale::Desktop => self.scale.gain(percent),
+            Scale::Desktop(_) if fraction == 1. => self.scale.maximum(),
+            Scale::Desktop(_) => self.scale.gain(percent),
         }
     }
 }
@@ -140,9 +175,12 @@ fn keyboard_gain(scale: Scale, key: &str, shift: bool, gain: f32) -> Option<f32>
         "left" | "down" => percent - step,
         "right" | "up" => percent + step,
         "home" => 0.,
-        "end" => scale.percent(MAX_GAIN),
+        "end" => scale.percent(scale.maximum()),
         _ => return None,
     };
+    if matches!(key, "right" | "up") && gain >= scale.maximum() {
+        return Some(gain);
+    }
     Some(scale.gain(next))
 }
 
@@ -207,6 +245,10 @@ impl Drag {
 
     pub(crate) fn available(&self, state: &crate::service::State) -> bool {
         self.target.gain(state).is_some()
+            && match self.track.scale {
+                Scale::Desktop(prefs) => prefs == state.volume_preferences(),
+                Scale::Route => true,
+            }
     }
 
     pub(super) fn still_current(&self, config: &Config) -> bool {
@@ -420,9 +462,10 @@ pub(crate) trait Volume: PlaybackControls {
             enabled,
             muted,
         } = slider;
+        let prefs = self.playback_state().volume_preferences();
         let scale = match &target {
             Target::Route { .. } => Scale::Route,
-            Target::Live(_) => Scale::Desktop,
+            Target::Live(_) => Scale::Desktop(prefs),
         };
         let vertical = axis == gpui::Axis::Vertical;
         let colors = palette().gain_colors(enabled, muted);
@@ -441,7 +484,7 @@ pub(crate) trait Volume: PlaybackControls {
             },
             move |bounds, hitbox, window, cx| {
                 if let Some(hitbox) = hitbox {
-                    let track = fader::track(hitbox.bounds);
+                    let track = fader::track(hitbox.bounds, prefs);
                     bounds_for_paint.set(Some(track));
                     let highlight = dragging || (can_hover && hitbox.is_hovered(window));
                     fader::paint(
@@ -573,11 +616,11 @@ pub(crate) trait Volume: PlaybackControls {
             .when(!vertical, |r| {
                 r.child(
                     div()
-                        .w(px(36.))
+                        .w(px(if scale.decibels() { 60. } else { 36. }))
                         .text_right()
                         .text_xs()
                         .text_color(rgb(colors.detail))
-                        .child(format!("{:.0}%", scale.percent(value))),
+                        .child(scale.label(value)),
                 )
             })
     }
@@ -604,9 +647,32 @@ mod tests {
     }
 
     #[test]
+    fn limited_tracks_reach_the_configured_stop_without_changing_readbacks() {
+        for maximum_percent in [100, 125, 150, 159] {
+            let scale = Scale::Desktop(VolumePreferences {
+                maximum_percent,
+                decibels: true,
+            });
+            let track = Track {
+                scale,
+                start: px(0.),
+                length: px(180.),
+                vertical: false,
+            };
+            assert_eq!(track.gain(px(180.)), scale.maximum());
+            assert_eq!(track.axis(4.), px(180.));
+            assert_eq!(keyboard_gain(scale, "up", false, 4.), Some(4.));
+            assert_eq!(scale.label(0.), "−∞ dB");
+            assert_eq!(scale.label(0.125), "-18.1 dB");
+            assert_eq!(scale.label(1.), "0 dB");
+            assert_eq!(scale.label(4.), "+12.0 dB");
+        }
+    }
+
+    #[test]
     fn desktop_tracks_share_exact_stops_and_steps_with_output_volume() {
         let track = Track {
-            scale: Scale::Desktop,
+            scale: Scale::Desktop(VolumePreferences::default()),
             start: px(0.),
             length: px(300.),
             vertical: false,
@@ -618,15 +684,30 @@ mod tests {
         assert!((track.gain(px(100.)) - 0.125).abs() < 1e-6);
         assert_eq!(track.gain(px(300.)), MAX_GAIN);
         assert_eq!(
-            keyboard_gain(Scale::Desktop, "up", true, 0.125),
+            keyboard_gain(
+                Scale::Desktop(VolumePreferences::default()),
+                "up",
+                true,
+                0.125
+            ),
             Some(desktop_gain(60.))
         );
         assert_eq!(
-            keyboard_gain(Scale::Desktop, "down", false, 1.),
+            keyboard_gain(
+                Scale::Desktop(VolumePreferences::default()),
+                "down",
+                false,
+                1.
+            ),
             Some(desktop_gain(99.))
         );
         assert_eq!(
-            keyboard_gain(Scale::Desktop, "end", false, 1.),
+            keyboard_gain(
+                Scale::Desktop(VolumePreferences::default()),
+                "end",
+                false,
+                1.
+            ),
             Some(MAX_GAIN)
         );
     }
@@ -636,7 +717,7 @@ mod tests {
         // The 690 px window has a common lower stop across its two layouts.
         for (top, unity) in [(110., 265.), (372., 440.)] {
             let bounds = Bounds::from_corners(point(px(0.), px(top)), point(px(84.), px(557.)));
-            let track = fader::track(bounds);
+            let track = fader::track(bounds, VolumePreferences::default());
             for (y, gain) in [(538., 0.), (unity, 1.), (top + 19., 4.)] {
                 assert_eq!(-track.axis(gain).round(), px(y));
                 for x in [0., 55., 240.] {
@@ -651,7 +732,7 @@ mod tests {
         let track = Track::from_bounds(
             Bounds::new(gpui::Point::default(), size(px(100.), px(200.))),
             true,
-            Scale::Desktop,
+            Scale::Desktop(VolumePreferences::default()),
         );
         let offset = px(fader::HIT_HEIGHT / 2. - 1.);
         let edge = track.axis(0.5) + offset;

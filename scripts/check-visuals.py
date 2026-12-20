@@ -78,6 +78,11 @@ def main():
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
         capture("settings", win, 820, 690, (793, 23, 1))
+        capture("volume-settings", win, 820, 690, (471, 253, 1))
+        editor["key"]("Escape")
+        time.sleep(.25)
+        run("xdotool", "mousemove", "--window", win, 793*scale, 23*scale, "click", 1)
+        time.sleep(.3)
         capture("devices", win, 820, 690, (395, 253, 1))
         def device_click(x, y):
             run("xdotool", "mousemove", "--window", win, x*scale, y*scale,
@@ -153,6 +158,18 @@ def main():
             call("toggle-output-mute")
             until("Output mute shortcut failed", lambda: ("MUTED" in run("wpctl", "get-volume", sink)) == expected
                   and status()["mixer"]["outputs"][0]["muted"] == expected)
+        normal = json.loads(call("export"))
+        limited = dict(normal, playback_volume={"maximum_percent": 100, "decibels": True})
+        editor["configuration"](limited)
+        capture("quick-db", quick, 460, 248)
+        assert matches_volume(50), "Changing the readout or boost limit changed playback"
+        click_quick(315, 78)
+        editor["key"]("End")
+        until("Limited slider failed", lambda: matches_volume(100))
+        call("volume-up")
+        time.sleep(.2)
+        assert matches_volume(100), "Shortcut exceeded the configured limit"
+        editor["configuration"](normal)
         run("wpctl", "set-volume", sink, "100%")
         until("External unity change missing", lambda: matches_volume(100))
         click_quick(379, 156)

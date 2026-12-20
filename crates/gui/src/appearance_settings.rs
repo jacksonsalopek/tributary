@@ -14,6 +14,7 @@ enum Tab {
     General,
     Appearance,
     Devices,
+    Volume,
     Diagnostics,
 }
 
@@ -126,6 +127,7 @@ impl Settings {
             (Tab::General, "tab-general", "General"),
             (Tab::Appearance, "tab-appearance", "Appearance"),
             (Tab::Devices, "tab-devices", "Devices"),
+            (Tab::Volume, "tab-volume", "Volume"),
             (Tab::Diagnostics, "tab-diagnostics", "Diagnostics"),
         ];
         let tab_bar = row()
@@ -161,6 +163,7 @@ impl Settings {
             }));
         let page = match self.tab {
             Tab::Devices => self.devices(view, cx),
+            Tab::Volume => self.volume_page(view, cx),
             Tab::Diagnostics => column()
                 .py_2()
                 .gap_2()
@@ -296,6 +299,40 @@ impl Settings {
                 })
                 .child("Save"),
             ))
+    }
+
+    fn volume_page(&self, view: &View, cx: &Context<View>) -> Div {
+        let Some(doc) = &view.state.snapshot else {
+            return subdued("Reconnect to change playback controls.");
+        };
+        let prefs = doc.config.playback_volume;
+        let limits = [
+            ("limit-unity", "100%", 100),
+            ("limit-125", "125%", 125),
+            ("limit-150", "150%", 150),
+            ("limit-full", "159%", 159),
+        ];
+        let options = limits.into_iter().map(|(id, label, maximum)| {
+            segment(
+                id,
+                label,
+                prefs.maximum_percent == maximum,
+                cx,
+                move |v, _, _| {
+                    v.commit(|cfg| cfg.playback_volume.maximum_percent = maximum, None);
+                },
+            )
+        });
+        column()
+            .child(setting_row("Show volume in dB",None).child(switch(
+                "show-db",prefs.decibels,"Show playback gain in decibels",true,cx,|v,_,_|{
+                    v.commit(|cfg| cfg.playback_volume.decibels = !cfg.playback_volume.decibels, None);
+                }
+            )))
+            .child(divider())
+            .child(setting_label("Maximum playback volume"))
+            .child(segments().children(options))
+            .child(subdued("Above 100%, boost can cause clipping. This limit applies to new adjustments in Mixer, Quick Mixer, the tray and shortcuts. Current levels and other apps’ controls stay unchanged.").text_xs())
     }
 
     fn appearance_page(&self, compact: bool, cx: &Context<View>) -> Div {

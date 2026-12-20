@@ -1,6 +1,6 @@
 //! Application faders and their shared scale use the same gain transform as
 //! the pointer. A handle's center marks its gain, even at either endpoint.
-use super::{MAX_GAIN, Scale, Track, desktop_gain, desktop_percent};
+use super::{MAX_GAIN, Scale, Track, VolumePreferences, desktop_gain, desktop_percent};
 use crate::palette;
 use gpui::{
     App, Bounds, Div, FontFeatures, FontWeight, Hsla, Pixels, Point, TextAlign, Window, canvas,
@@ -20,8 +20,8 @@ fn snap(value: Pixels, scale: f32) -> Pixels {
 }
 
 // The ruler, idle strips and interactive faders all use the full control bounds.
-pub(super) fn track(bounds: Bounds<Pixels>) -> Track {
-    Track::from_bounds(bounds.inset(px(5.)), true, Scale::Desktop)
+pub(super) fn track(bounds: Bounds<Pixels>, prefs: VolumePreferences) -> Track {
+    Track::from_bounds(bounds.inset(px(5.)), true, Scale::Desktop(prefs))
 }
 
 fn label(
@@ -52,28 +52,44 @@ fn label(
     let _ = line.paint(anchor - point(offset, px(8.)), px(16.), window, cx);
 }
 
-pub(crate) fn scale(on_right: bool) -> Div {
+fn boost_steps(prefs: VolumePreferences) -> usize {
+    match prefs.maximum_percent {
+        100 => 0,
+        101..=130 => 1,
+        131..=155 => 2,
+        _ => 3,
+    }
+}
+
+// 159% represents the exact 4× stop. Put intermediate marks at the
+// familiar 120 and 140 percent positions instead of thirds of 158.74.
+fn boost_tick(step: usize, count: usize, maximum: f32) -> f32 {
+    if step == count {
+        return maximum;
+    }
+    let span = if maximum > 158. { 60. } else { maximum - 100. };
+    100. + (span * step as f32 / count as f32).round()
+}
+
+pub(crate) fn scale(on_right: bool, prefs: VolumePreferences) -> Div {
     div().size_full().px(px(2.)).child(
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
-                let track = track(bounds);
+                let track = track(bounds, prefs);
                 let (x, align) = if on_right {
                     (bounds.left(), TextAlign::Left)
                 } else {
                     (bounds.right(), TextAlign::Right)
                 };
-                for percent in [
-                    desktop_percent(MAX_GAIN),
-                    140.,
-                    120.,
-                    100.,
-                    75.,
-                    50.,
-                    25.,
-                    0.,
-                ] {
-                    if (percent == 120. || percent == 140.) && track.length < px(154.) {
+                let maximum = desktop_percent(prefs.maximum_gain());
+                let markers = boost_steps(prefs);
+                for percent in (1..=markers)
+                    .rev()
+                    .map(|step| boost_tick(step, markers, maximum))
+                    .chain([100., 75., 50., 25., 0.])
+                {
+                    if percent > 100. && percent < maximum && track.length < px(154.) {
                         continue;
                     }
                     label(
@@ -81,7 +97,7 @@ pub(crate) fn scale(on_right: bool) -> Div {
                         point(
                             x,
                             snap(
-                                -track.axis(Scale::Desktop.gain(percent)),
+                                -track.axis(track.scale.gain(percent)),
                                 window.scale_factor(),
                             ),
                         ),
@@ -130,11 +146,12 @@ pub(super) fn paint(
 
     // The desktop percentage scale changes slope at 100%. Match the tick
     // positions to the ruler on both sides of that point.
-    let (low_steps, high_steps) = if track.length >= px(260.) {
-        (20, 6)
-    } else {
-        (8, 3)
+    let Scale::Desktop(prefs) = track.scale else {
+        unreachable!()
     };
+    let low_steps = if track.length >= px(260.) { 20 } else { 8 };
+    let subdivisions = if low_steps == 20 { 2 } else { 1 };
+    let high_steps = boost_steps(prefs) * subdivisions;
     let tick_height = snap(px(1.), scale);
     for n in 0..=low_steps + high_steps {
         let unity = n == low_steps;
@@ -145,14 +162,8 @@ pub(super) fn paint(
             )
         } else {
             let step = n - low_steps;
-            (
-                if step == high_steps {
-                    MAX_GAIN
-                } else {
-                    desktop_gain(100. + 60. * step as f32 / high_steps as f32)
-                },
-                step % (high_steps / 3) == 0,
-            )
+            let percent = boost_tick(step, high_steps, desktop_percent(prefs.maximum_gain()));
+            (track.scale.gain(percent), step % subdivisions == 0)
         };
         let y = y_at(gain);
         if unity && handle.is_some_and(|(_, pos)| (pos - y).abs() <= px(HIT_HEIGHT / 2.)) {
@@ -178,7 +189,8 @@ pub(super) fn paint(
     window.paint_quad(fill(level, ink(colors.fill, 0.68)).corner_radii(radius));
 
     // Keep the readout centered on the selected tick, including at the stops.
-    let cap = Bounds::centered_at(axis(y), size(px(54.), px(HANDLE_HEIGHT)));
+    let cap_width = if track.scale.decibels() { 64. } else { 54. };
+    let cap = Bounds::centered_at(axis(y), size(px(cap_width), px(HANDLE_HEIGHT)));
     let (surface, text) = if muted {
         (if highlight { p.hover } else { p.control }, p.text)
     } else {
@@ -191,7 +203,7 @@ pub(super) fn paint(
     window.paint_quad(fill(cap.dilate(px(1.)), rgb(edge)).corner_radii(px(6.)));
     window.paint_quad(fill(cap, rgb(surface)).corner_radii(px(5.)));
     label(
-        format!("{:.0}%", desktop_percent(gain)),
+        track.scale.label(gain),
         axis(y),
         text,
         TextAlign::Center,
@@ -200,7 +212,7 @@ pub(super) fn paint(
     );
 }
 
-pub(crate) fn idle(status: &'static str) -> Div {
+pub(crate) fn idle(prefs: VolumePreferences, status: &'static str) -> Div {
     div()
         .flex_1()
         .min_h_0()
@@ -208,8 +220,8 @@ pub(crate) fn idle(status: &'static str) -> Div {
         .child(
             canvas(
                 |_, _, _| {},
-                |bounds, _, window, cx| {
-                    paint(bounds, track(bounds), None, false, false, window, cx)
+                move |bounds, _, window, cx| {
+                    paint(bounds, track(bounds, prefs), None, false, false, window, cx)
                 },
             )
             .size_full(),
