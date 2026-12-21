@@ -658,9 +658,9 @@ def main():
         # A flat curve has no saved override. Restoring defaults removes the entry.
         flat_config = json.loads(call("export"))
 
-        def selected_band():
+        def saved_band(index=1):
             eq = json.loads(call("export")).get("output_equalizers", {}).get(output)
-            return eq["bands"][1] if eq else {}
+            return eq["bands"][index] if eq else {}
 
         def click_band(x, y):
             run("xdotool", "mousemove", "--window", mixer_win, x*scale, y*scale,
@@ -668,28 +668,53 @@ def main():
             time.sleep(.25)
 
         capture("band", mixer_win, 820, 690, (382, 347, 1))
-        run("xdotool", "mousemove", "--window", mixer_win, 145*scale, 561*scale)
+        run("xdotool", "mousemove", "--window", mixer_win, 146*scale, 529*scale)
         time.sleep(.8)
-        capture("band-shape-hint", mixer_win, 820, 690, hover=(145, 561))
-        capture("band-shape", mixer_win, 820, 690, (145, 561, 1))
-        click_band(200, 303)
-        until("Shape menu did not select Low shelf", lambda: selected_band().get("shape") == "low_shelf")
+        capture("band-shape-hint", mixer_win, 820, 690, hover=(146, 529))
+        capture("band-shape", mixer_win, 820, 690, (146, 529, 1))
+        click_band(200, 271)
+        until("Shape menu did not select Low shelf", lambda: saved_band().get("shape") == "low_shelf")
+        capture("band-low-shelf", mixer_win, 820, 690)
         editor["key"]("ctrl+z")
         until("Shape undo failed", lambda: json.loads(call("export")) == flat_config)
-        capture("band-channel", mixer_win, 820, 690, (560, 561, 1))
-        click_band(608, 427)
-        until("Channel menu did not select Left", lambda: selected_band().get("channel") == "left")
-        click_band(560, 561)
-        click_band(608, 396)
+        capture("band-channel", mixer_win, 820, 690, (546, 529, 1))
+        click_band(608, 395)
+        until("Channel menu did not select Left", lambda: saved_band().get("channel") == "left")
+        click_band(546, 529)
+        click_band(608, 364)
         until("Stereo did not restore linked processing", lambda: json.loads(call("export")) == flat_config)
+        def headphones():
+            return subprocess.check_output(["import", "-window", mixer_win, "-crop",
+                f"{24*scale}x{24*scale}+{498*scale}+{517*scale}", "-depth", "8", "rgb:-"], timeout=5)
+
+        idle = headphones()
+        capture("band-options", mixer_win, 820, 690, (550, 487, 1))
+        editor["key"]("Down")
+        editor["key"]("Return")
+        capture("band-audition", mixer_win, 820, 690)
+        assert headphones() != idle, "Audition did not show the stop button"
+        click_band(510, 529)
+        assert headphones() == idle, "Stop did not clear the audition indicator"
+        click_band(550, 487)
+        click_band(610, 384)
+        click_band(550, 529)
+        click_band(608, 364)
+        capture("band-first", mixer_win, 820, 690)
         click_band(107, 487)
-        until("Power did not bypass band 2", lambda: selected_band().get("enabled") is False)
+        until("Band list did not select the first band", lambda: saved_band(0).get("enabled") is False)
+        editor["key"]("ctrl+z")
+        until("Band 1 bypass undo failed", lambda: json.loads(call("export")) == flat_config)
+        editor["key"]("ctrl+Right")
+        click_band(107, 487)
+        until("Power did not bypass band 2", lambda: saved_band().get("enabled") is False)
         capture("band-bypassed", mixer_win, 820, 690)
         click_band(107, 487)
         until("Power did not restore band 2", lambda: json.loads(call("export")) == flat_config)
         capture("band-enabled", mixer_win, 820, 690)
         capture("band-narrow", mixer_win, 480, 690)
         capture("band-minimum", mixer_win, 360, 690)
+        editor["key"]("ctrl+a")
+        capture("band-group", mixer_win, 360, 690)
         capture("band-closed", mixer_win, 820, 690, (582, 487, 1))
         editor["configuration"](config)
         until("Limiter config did not restore", lambda: json.loads(call("export")) == config)

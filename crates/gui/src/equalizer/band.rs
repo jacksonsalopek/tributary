@@ -5,6 +5,23 @@ use crate::theme::metrics::CONTROL;
 
 const CARD_WIDTH: f32 = 516.;
 const COMPACT_WIDTH: f32 = 458.;
+const TALL_HEIGHT: f32 = 114.;
+
+// Fixed silhouettes keep the curve centered and recognizable even at zero gain.
+fn shape_icon(shape: FilterShape) -> gpui::Svg {
+    glyph(match shape {
+        FilterShape::Bell => icons::EQ_BELL,
+        FilterShape::LowShelf => icons::EQ_LOW_SHELF,
+        FilterShape::HighShelf => icons::EQ_HIGH_SHELF,
+        FilterShape::LowCut => icons::EQ_LOW_CUT,
+        FilterShape::HighCut => icons::EQ_HIGH_CUT,
+        FilterShape::Notch => icons::EQ_NOTCH,
+        FilterShape::BandPass => icons::EQ_BAND_PASS,
+        FilterShape::AllPass => icons::EQ_ALL_PASS,
+        FilterShape::TiltShelf => icons::EQ_TILT_SHELF,
+    })
+    .size(px(24.))
+}
 
 fn channel_icon(channel: EqChannel) -> gpui::Svg {
     glyph(match channel {
@@ -23,7 +40,7 @@ fn editor_bounds(size: gpui::Size<Pixels>) -> gpui::Bounds<Pixels> {
         .clamp(px(COMPACT_WIDTH), px(CARD_WIDTH))
         .min(size.width - px(12.));
     let tall = size.height >= px(340.) && width >= px(COMPACT_WIDTH);
-    let height = px(if tall { 114. } else { 88. });
+    let height = px(if tall { TALL_HEIGHT } else { 88. });
     let inset = px(if tall { 14. } else { 6. });
     gpui::Bounds::new(
         gpui::point((size.width - width) * 0.5, size.height - height - inset),
@@ -156,6 +173,136 @@ impl View {
             .child(entry)
     }
 
+    fn band_options(
+        &self,
+        output: &PlaybackOutput,
+        eq: &Equalizer,
+        i: usize,
+        group: &Selection,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = output.key.as_str();
+        let band = eq.bands[i];
+        let multiple = group.members.len() > 1;
+        let dynamic = !multiple
+            && ((eq.design.linear_len().is_none()
+                && output.stereo_eq
+                && band.channel == EqChannel::Linked
+                && band.shape == FilterShape::Bell)
+                || band.dynamic.is_some());
+        let listen = !multiple
+            && output.eq_sample_rate.is_some()
+            && eq.enabled
+            && !self
+                .state
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.config.bypass_output_processing);
+
+        let item =
+            |button: gpui::Stateful<Div>, icon, label: &'static str, shortcut: &'static str| {
+                button
+                    .flex()
+                    .h(CONTROL)
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .hover(|s| s.bg(rgb(palette().hover)))
+                    .child(row().w(px(20.)).justify_center().child(glyph(icon)))
+                    .child(div().flex_1().child(label))
+                    .child(subdued(shortcut).text_xs())
+            };
+        column()
+            .gap_0()
+            .w(px(223.))
+            .when(listen, |c| {
+                let label = if self.pane.eq().audition.is_some() {
+                    "Stop audition"
+                } else {
+                    "Audition"
+                };
+                c.child(item(
+                    controls::action("band-audition", cx, |v, w, cx| {
+                        v.close_menu(w);
+                        v.toggle_audition(cx);
+                    }),
+                    icons::HEADPHONES,
+                    label,
+                    "L",
+                ))
+            })
+            .when(dynamic, |c| {
+                let expected = eq.clone();
+                let k = key.to_owned();
+                c.child(item(
+                    controls::action("dynamic-toggle", cx, move |v, _, _| {
+                        v.toggle_dynamics(&k, &expected, i)
+                    }),
+                    if band.dynamic.is_some() {
+                        icons::CHECK
+                    } else {
+                        icons::EQ_DYNAMIC
+                    },
+                    "Dynamic",
+                    "Shift+D",
+                ))
+                .when(band.dynamic.is_some(), |c| {
+                    c.child(self.dynamic_controls(output, eq, i, cx))
+                })
+            })
+            .when(eq.bands.len() + group.members.len() <= MAX_BANDS, |c| {
+                let k = key.to_owned();
+                c.child(item(
+                    controls::action("duplicate-band", cx, move |v, w, _| {
+                        v.close_menu(w);
+                        v.duplicate_band(&k);
+                    }),
+                    icons::DUPLICATE,
+                    "Duplicate",
+                    "Ctrl+D",
+                ))
+            })
+            .child({
+                let k = key.to_owned();
+                let expected = eq.clone();
+                item(
+                    controls::action("remove-band", cx, move |v, w, _| {
+                        v.close_menu(w);
+                        v.remove_bands(&k, &expected);
+                    }),
+                    icons::TRASH,
+                    "Delete",
+                    "Del",
+                )
+            })
+            .child(crate::ui::separator(gpui::Axis::Horizontal).my_1())
+            .child(menu::title("Select band"))
+            .children(eq.bands.iter().enumerate().map(|(n, b)| {
+                let key = key.to_owned();
+                let badge = div()
+                    .size(px(20.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(if b.enabled { plot::color(n) } else { 0x909499 }))
+                    .text_color(rgb(crate::theme::analyzer().surface))
+                    .text_xs()
+                    .child((n + 1).to_string());
+                menu::choice(
+                    ("band", n),
+                    row()
+                        .child(badge)
+                        .child(b.shape.label())
+                        .child(subdued(Parameter::Frequency.display(b)).text_xs()),
+                    group.members.contains(&n),
+                    cx,
+                    move |v| v.pane.eq_mut().select_band(&key, n),
+                )
+            }))
+    }
+
     pub(super) fn band_editor(
         &self,
         output: &PlaybackOutput,
@@ -164,7 +311,8 @@ impl View {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let key = output.key.as_str();
-        if !self.pane.eq().selection(key).visible || eq.bands.is_empty() {
+        let group = self.pane.eq().selection(key);
+        if !group.visible || eq.bands.is_empty() {
             return None;
         }
         if matches!(&self.pane.eq().drag, Some(d) if matches!(d.gesture, Gesture::Graph(_))) {
@@ -177,61 +325,23 @@ impl View {
         let compact = bounds.size.width < px(COMPACT_WIDTH);
         let hints = self.show_workspace_hints();
         let band = eq.bands[i];
-        let group = self.pane.eq().selection(key);
         let multiple = group.members.len() > 1;
 
-        let badge = |index: usize| {
-            div()
-                .size(px(20.))
-                .rounded_full()
-                .flex()
-                .items_center()
+        let picker = |b: gpui::Stateful<Div>, width| {
+            b.min_w(px(width))
+                .px(px(3.))
+                .gap(px(5.))
                 .justify_center()
-                .bg(rgb(if eq.bands[index].enabled {
-                    plot::color(index)
-                } else {
-                    0x909499
-                }))
-                .text_color(rgb(crate::theme::analyzer().surface))
-                .text_xs()
-                .child((index + 1).to_string())
+                .border_color(rgb(palette().border))
         };
-        let selector = self.menu(
-            "selected-band",
-            Menu::Bands,
-            cx,
-            |b| {
-                b.px_1().child(badge(i)).when(multiple, |b| {
-                    b.text_xs().child(format!("+{}", group.members.len() - 1))
-                })
-            },
-            || {
-                column()
-                    .gap_0()
-                    .w(px(223.))
-                    .child(menu::title("Select band"))
-                    .children(eq.bands.iter().enumerate().map(|(n, b)| {
-                        let key = key.to_owned();
-                        menu::choice(
-                            ("band", n),
-                            row()
-                                .child(badge(n))
-                                .child(b.shape.label())
-                                .child(subdued(Parameter::Frequency.display(b)).text_xs()),
-                            group.members.contains(&n),
-                            cx,
-                            move |v| v.pane.eq_mut().select_band(&key, n),
-                        )
-                    }))
-            },
-        );
         let shape = self.menu(
             "shape",
             Menu::Shape,
             cx,
             |b| {
-                b.px_1()
-                    .child(plot::shape_icon(band.shape))
+                picker(b, 68.)
+                    .pl(px(14.))
+                    .child(shape_icon(band.shape))
                     .when(!eq.design.supports(&band), |b| b.text_xs().child("Off"))
                     .when(hints, |b| b.tooltip(controls::hint("EQ Shape")))
             },
@@ -252,7 +362,7 @@ impl View {
                                 let members = group.members.clone();
                                 menu::choice(
                                     shape.label(),
-                                    row().child(plot::shape_icon(shape)).child(shape.label()),
+                                    row().child(shape_icon(shape)).child(shape.label()),
                                     shape == band.shape,
                                     cx,
                                     move |v| {
@@ -277,7 +387,7 @@ impl View {
             Menu::Channel,
             cx,
             |b| {
-                b.px_1()
+                picker(b, 46.)
                     .child(channel_icon(band.channel))
                     .when(unavailable, |b| b.text_xs().child("N/A"))
                     .when(hints, |b| {
@@ -355,12 +465,7 @@ impl View {
                 .size(px(18.))
                 .when(band.enabled, |g| g.text_color(rgb(palette().accent_text))),
         );
-        let dynamic = !multiple
-            && ((eq.design.linear_len().is_none()
-                && output.stereo_eq
-                && band.channel == EqChannel::Linked
-                && band.shape == FilterShape::Bell)
-                || band.dynamic.is_some());
+        let audition = self.pane.eq().audition.as_ref();
         let options = self.menu(
             "band-options",
             Menu::BandOptions,
@@ -374,90 +479,24 @@ impl View {
                         g.text_color(rgb(palette().accent_text))
                     }))
             },
-            || {
-                let k_duplicate = key.to_owned();
-                let k_delete = key.to_owned();
-                let before_delete = eq.clone();
-                column()
-                    .gap_0()
-                    .w(px(202.))
-                    .when(dynamic, |c| {
-                        let expected = eq.clone();
-                        let k = key.to_owned();
-                        c.child(
-                            controls::action("dynamic-toggle", cx, move |v, _, _| {
-                                v.toggle_dynamics(&k, &expected, i)
-                            })
-                            .flex()
-                            .h(px(31.))
-                            .px_2()
-                            .items_center()
-                            .rounded_md()
-                            .hover(|s| s.bg(rgb(palette().hover)))
-                            .child(div().flex_1().child("Dynamic"))
-                            .child(subdued("Shift+D").text_xs())
-                            .when(band.dynamic.is_some(), |b| {
-                                b.child(glyph(icons::CHECK).text_color(rgb(palette().accent_text)))
-                            }),
-                        )
-                        .when(band.dynamic.is_some(), |c| {
-                            c.child(self.dynamic_controls(output, eq, i, cx))
-                        })
-                    })
-                    .when(eq.bands.len() + group.members.len() <= MAX_BANDS, |c| {
-                        c.child(menu::choice(
-                            "duplicate-band",
-                            row()
-                                .child(glyph(icons::DUPLICATE))
-                                .child("Duplicate")
-                                .child(subdued("Ctrl+D").text_xs()),
-                            false,
-                            cx,
-                            move |v| v.duplicate_band(&k_duplicate),
-                        ))
-                    })
-                    .child(menu::choice(
-                        "remove-band",
-                        row().child(glyph(icons::TRASH)).child("Delete"),
-                        false,
-                        cx,
-                        move |v| v.remove_bands(&k_delete, &before_delete),
-                    ))
-            },
+            || self.band_options(output, eq, i, &group, cx),
         );
-        let listen = !multiple
-            && output.eq_sample_rate.is_some()
-            && eq.enabled
-            && !self
-                .state
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.config.bypass_output_processing);
         let dismiss = key.to_owned();
-        let channels = row()
-            .gap_0()
-            .when(listen, |r| {
-                let audition = self.pane.eq().audition.as_ref();
-                r.child(
-                    icon_button(
-                        "band-audition",
-                        icons::HEADPHONES,
-                        match audition {
-                            None => "Audition for 3 seconds (L)",
-                            Some(a) if a.active => "Stop audition (L)",
-                            _ => "Cancel audition (L)",
-                        },
-                        hints,
-                        cx,
-                        |v, _, cx| v.toggle_audition(cx),
-                    )
-                    .when(audition.is_some(), |b| {
-                        b.bg(rgb(palette().selected))
-                            .text_color(rgb(palette().accent_text))
-                    }),
-                )
-            })
-            .child(channel);
+        let stop = audition.map(|listen| {
+            icon_button(
+                "stop-audition",
+                icons::HEADPHONES,
+                if listen.active {
+                    "Stop audition (L)"
+                } else {
+                    "Cancel audition (L)"
+                },
+                hints,
+                cx,
+                |v, _, cx| v.toggle_audition(cx),
+            )
+            .bg(rgb(palette().selected))
+        });
         let close = icon_button(
             "close-band",
             icons::CLOSE,
@@ -466,6 +505,9 @@ impl View {
             cx,
             move |v, _, _| v.pane.eq_mut().dismiss_band(&dismiss),
         );
+        let activation = row().gap_1().child(power).when(multiple, |r| {
+            r.child(subdued(format!("{} bands", group.members.len())).text_xs())
+        });
         let knobs = row()
             .flex_1()
             .gap_0()
@@ -499,12 +541,12 @@ impl View {
                     .child(
                         row()
                             .w_full()
-                            .gap_0()
-                            .child(power)
-                            .child(selector)
+                            .gap_1()
+                            .child(activation)
                             .child(shape)
                             .child(div().flex_1())
-                            .child(channels)
+                            .children(stop)
+                            .child(channel)
                             .child(options)
                             .child(close),
                     )
@@ -516,9 +558,9 @@ impl View {
                 .w(px(106.))
                 .h_full()
                 .items_center()
-                .justify_between()
                 .py_1()
-                .gap_0()
+                .when(bounds.size.height == px(TALL_HEIGHT), |c| c.gap_3())
+                .when(bounds.size.height < px(TALL_HEIGHT), |c| c.gap_1())
         };
         let separator = || {
             div()
@@ -528,11 +570,7 @@ impl View {
         };
         Some(
             panel
-                .child(
-                    side()
-                        .child(row().w_full().gap_1().child(power).child(selector))
-                        .child(shape),
-                )
+                .child(side().child(activation.w_full()).child(shape))
                 .child(separator())
                 .child(knobs)
                 .child(separator())
@@ -546,7 +584,15 @@ impl View {
                                 .child(options)
                                 .child(close),
                         )
-                        .child(channels),
+                        // Keep the channel selector under More, even during audition.
+                        .child(
+                            row()
+                                .w_full()
+                                .pl(px(2.))
+                                .gap(px(2.))
+                                .child(div().w(CONTROL).children(stop))
+                                .child(channel),
+                        ),
                 ),
         )
     }

@@ -20,7 +20,6 @@ pub(crate) enum Menu {
     Analyzer,
     View,
     Gain,
-    Bands,
     BandOptions,
     Shape,
     Channel,

@@ -669,38 +669,6 @@ pub(super) fn draw_target(plot: Plot, points: &[[f64; 2]], window: &mut Window) 
     }
 }
 
-/// A fixed example lets the filter remain recognizable even at zero gain.
-pub(super) fn shape_icon(shape: tributary_sdk::mixer::FilterShape) -> impl gpui::IntoElement {
-    use gpui::Styled;
-    let filter = EqBand::new(shape, 1_000., 8.).coefficients(48_000);
-    gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let mut path = PathBuilder::stroke(px(1.6));
-            for step in 0..=32 {
-                let x = f64::from(step) / 32.;
-                let frequency = 1_000. * 2f64.powf((x - 0.5) * 6.);
-                let db = filter.response_db(frequency, 48_000);
-                let point = point(
-                    bounds.left() + bounds.size.width * x as f32,
-                    bounds.center().y - px(db.clamp(-9., 9.) as f32 * 0.8),
-                );
-                if step == 0 {
-                    path.move_to(point)
-                } else {
-                    path.line_to(point)
-                }
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(crate::palette().muted));
-            }
-        },
-    )
-    .w(px(22.))
-    .h(px(18.))
-    .flex_shrink_0()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

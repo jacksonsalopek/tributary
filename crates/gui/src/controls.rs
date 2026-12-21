@@ -36,6 +36,16 @@ pub mod icons {
     pub const EXPAND: &str = "expand.svg";
     pub const DUPLICATE: &str = "duplicate.svg";
     pub const ANALYZER: &str = "analyzer.svg";
+    pub const EQ_DYNAMIC: &str = "eq-dynamic.svg";
+    pub const EQ_BELL: &str = "eq-bell.svg";
+    pub const EQ_LOW_SHELF: &str = "eq-low-shelf.svg";
+    pub const EQ_HIGH_SHELF: &str = "eq-high-shelf.svg";
+    pub const EQ_LOW_CUT: &str = "eq-low-cut.svg";
+    pub const EQ_HIGH_CUT: &str = "eq-high-cut.svg";
+    pub const EQ_NOTCH: &str = "eq-notch.svg";
+    pub const EQ_BAND_PASS: &str = "eq-band-pass.svg";
+    pub const EQ_ALL_PASS: &str = "eq-all-pass.svg";
+    pub const EQ_TILT_SHELF: &str = "eq-tilt-shelf.svg";
     pub const CHANNEL_STEREO: &str = "channel-stereo.svg";
     pub const CHANNEL_LEFT: &str = "channel-left.svg";
     pub const CHANNEL_RIGHT: &str = "channel-right.svg";
