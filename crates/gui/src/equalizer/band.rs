@@ -6,6 +6,17 @@ use crate::theme::metrics::CONTROL;
 const CARD_WIDTH: f32 = 516.;
 const COMPACT_WIDTH: f32 = 458.;
 
+fn channel_icon(channel: EqChannel) -> gpui::Svg {
+    glyph(match channel {
+        EqChannel::Linked => icons::CHANNEL_STEREO,
+        EqChannel::Left => icons::CHANNEL_LEFT,
+        EqChannel::Right => icons::CHANNEL_RIGHT,
+        EqChannel::Mid => icons::CHANNEL_MID,
+        EqChannel::Side => icons::CHANNEL_SIDE,
+    })
+    .size(px(20.))
+}
+
 fn editor_bounds(size: gpui::Size<Pixels>) -> gpui::Bounds<Pixels> {
     // A stable target for repeat edits, even while dragging or switching bands.
     let width = (size.width - px(96.))
@@ -220,13 +231,9 @@ impl View {
             cx,
             |b| {
                 b.px_1()
-                    .text_xs()
-                    .when(!compact, |b| b.child(plot::shape_icon(band.shape)))
-                    .child(if eq.design.supports(&band) {
-                        band.shape.label()
-                    } else {
-                        "All pass · off"
-                    })
+                    .child(plot::shape_icon(band.shape))
+                    .when(!eq.design.supports(&band), |b| b.text_xs().child("Off"))
+                    .when(hints, |b| b.tooltip(controls::hint("EQ Shape")))
             },
             || {
                 column()
@@ -270,11 +277,15 @@ impl View {
             Menu::Channel,
             cx,
             |b| {
-                b.px_1().text_xs().child(if unavailable {
-                    "N/A"
-                } else {
-                    band.channel.label()
-                })
+                b.px_1()
+                    .child(channel_icon(band.channel))
+                    .when(unavailable, |b| b.text_xs().child("N/A"))
+                    .when(hints, |b| {
+                        b.tooltip(controls::hint(format!(
+                            "Band channel · {}",
+                            band.channel.label()
+                        )))
+                    })
             },
             || {
                 column()
@@ -283,7 +294,7 @@ impl View {
                     .child(menu::title("Band channel"))
                     .when(!output.stereo_eq, |c| {
                         c.child(
-                            subdued("This output supports linked bands only.")
+                            subdued("This output processes all channels together.")
                                 .text_xs()
                                 .px_2()
                                 .pb_1(),
@@ -299,7 +310,7 @@ impl View {
                                 let members = group.members.clone();
                                 menu::choice(
                                     channel.label(),
-                                    channel.label(),
+                                    row().child(channel_icon(channel)).child(channel.label()),
                                     channel == band.channel && !unavailable,
                                     cx,
                                     move |v| {
@@ -318,23 +329,31 @@ impl View {
         let k = key.to_owned();
         let before = eq.clone();
         let enable_members = group.members.clone();
-        let enabled = controls::switch(
-            "band-enabled",
-            band.enabled,
-            if band.enabled {
+        let power = controls::action("band-enabled", cx, move |v, _, _| {
+            let mut next = before.clone();
+            for &member in &enable_members {
+                next.bands[member].enabled = !band.enabled;
+            }
+            v.write_eq(&k, &before, next);
+        })
+        .size(CONTROL)
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .items_center()
+        .rounded_md()
+        .hover(|s| s.bg(rgb(palette().hover)))
+        .when(hints, |b| {
+            b.tooltip(controls::hint(if band.enabled {
                 "Bypass selected bands"
             } else {
                 "Enable selected bands"
-            },
-            hints,
-            cx,
-            move |v, _, _| {
-                let mut next = before.clone();
-                for &member in &enable_members {
-                    next.bands[member].enabled = !band.enabled;
-                }
-                v.write_eq(&k, &before, next);
-            },
+            }))
+        })
+        .child(
+            glyph(icons::POWER)
+                .size(px(18.))
+                .when(band.enabled, |g| g.text_color(rgb(palette().accent_text))),
         );
         let dynamic = !multiple
             && ((eq.design.linear_len().is_none()
@@ -415,8 +434,7 @@ impl View {
                 .as_ref()
                 .is_some_and(|s| s.config.bypass_output_processing);
         let dismiss = key.to_owned();
-        let actions = row()
-            .h(CONTROL)
+        let channels = row()
             .gap_0()
             .when(listen, |r| {
                 let audition = self.pane.eq().audition.as_ref();
@@ -439,15 +457,15 @@ impl View {
                     }),
                 )
             })
-            .child(options)
-            .child(icon_button(
-                "close-band",
-                icons::CLOSE,
-                "Close band controls (Esc)",
-                hints,
-                cx,
-                move |v, _, _| v.pane.eq_mut().dismiss_band(&dismiss),
-            ));
+            .child(channel);
+        let close = icon_button(
+            "close-band",
+            icons::CLOSE,
+            "Close band controls (Esc)",
+            hints,
+            cx,
+            move |v, _, _| v.pane.eq_mut().dismiss_band(&dismiss),
+        );
         let knobs = row()
             .flex_1()
             .gap_0()
@@ -482,17 +500,26 @@ impl View {
                         row()
                             .w_full()
                             .gap_0()
+                            .child(power)
                             .child(selector)
                             .child(shape)
-                            .child(channel)
                             .child(div().flex_1())
-                            .child(enabled)
-                            .child(actions),
+                            .child(channels)
+                            .child(options)
+                            .child(close),
                     )
                     .child(knobs.w_full()),
             );
         }
-        let side = || column().w(px(106.)).items_center().justify_center().gap_1();
+        let side = || {
+            column()
+                .w(px(106.))
+                .h_full()
+                .items_center()
+                .justify_between()
+                .py_1()
+                .gap_0()
+        };
         let separator = || {
             div()
                 .w(px(1.))
@@ -503,13 +530,24 @@ impl View {
             panel
                 .child(
                     side()
-                        .child(row().gap_1().child(selector).child(enabled))
+                        .child(row().w_full().gap_1().child(power).child(selector))
                         .child(shape),
                 )
                 .child(separator())
                 .child(knobs)
                 .child(separator())
-                .child(side().child(actions).child(channel)),
+                .child(
+                    side()
+                        .child(
+                            row()
+                                .w_full()
+                                .gap_1()
+                                .justify_end()
+                                .child(options)
+                                .child(close),
+                        )
+                        .child(channels),
+                ),
         )
     }
 }

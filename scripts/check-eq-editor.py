@@ -208,7 +208,7 @@ def check_inline(win):
     time.sleep(.4)
     # Grab just inside the lower edge of the unity handle. Keeping the
     # grab offset through a half-scale move should land at 50%.
-    drag_up(win, 425, 276, -136)
+    drag_up(win, 425, 299, -125)
     until("Fader lost the grab offset", lambda: abs(stream()["gain"] ** (1/3) - .50) < .005)
     key("shift+Up")
     until("Fader keyboard step failed", lambda: abs(stream()["gain"] - .60**3) < .001)
@@ -277,6 +277,8 @@ def main():
             entry.get("key") == "default.audio.sink" and entry.get("value", {}).get("name") == OUTPUT
             for item in objs for entry in item.get("metadata", [])))
         run("wpctl", "set-default", sink)
+        # Release this private session's configured sink before destroying the fixture.
+        stack.callback(run, "wpctl", "clear-default", 0)
         try:
             until("Mixer did not select test output",
                   lambda: (json.loads(call("status")).get("mixer") or {}).get("selected_output") == OUTPUT)

@@ -16,11 +16,16 @@ pub(crate) struct LevelPanel {
     target: Option<Target>,
     task: Option<Task<()>>,
     levels: Option<OutputLevels>,
+    limiter: bool,
     visible: Arc<AtomicBool>,
 }
 
 impl LevelPanel {
-    pub(crate) fn follow(&mut self, target: Option<Target>, cx: &mut Context<Self>) {
+    pub(crate) fn follow(&mut self, target: Option<Target>, limiter: bool, cx: &mut Context<Self>) {
+        if self.limiter != limiter {
+            self.limiter = limiter;
+            cx.notify();
+        }
         // FFT size and window changes do not affect block measurements.
         if self.target.as_ref().map(|t| (&t.output, t.rate, t.channel))
             == target.as_ref().map(|t| (&t.output, t.rate, t.channel))
@@ -87,6 +92,8 @@ impl Render for LevelPanel {
             .map(|l| l.peaks.iter().copied().fold(0., f64::max));
         let over = peak.is_some_and(|p| p > 1.);
         row()
+            .id("output-peak")
+            .tooltip(crate::controls::hint("Output peak in dBFS"))
             .relative()
             .text_xs()
             .flex_shrink_0()
@@ -105,14 +112,14 @@ impl Render for LevelPanel {
             )
             .child(
                 div()
-                    .w(px(76.))
+                    .w(px(44.))
                     .text_right()
                     .text_color(rgb(if over {
                         palette().meter_clip
                     } else {
                         palette().muted
                     }))
-                    .child(peak.map_or_else(|| "— dBFS".into(), |p| format!("{} dBFS", dbfs(p)))),
+                    .child(peak.map_or_else(|| "—".into(), dbfs)),
             )
     }
 }
@@ -131,16 +138,16 @@ impl LevelDetails {
 impl Render for LevelDetails {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.0.read(cx);
+        let container = div().id("output-levels");
+        let Some(levels) = &panel.levels else {
+            return container;
+        };
         let mut details = column()
             .gap_1()
             .pt_2()
             .border_t_1()
             .border_color(rgb(palette().border))
-            .text_xs()
-            .child(subdued("Output block · dBFS"));
-        let Some(levels) = &panel.levels else {
-            return details.child(subdued("Waiting for measurements"));
-        };
+            .text_xs();
         for (ch, (&peak, &rms)) in levels.peaks.iter().zip(&levels.rms).enumerate() {
             if levels.peaks.len() <= 2
                 || panel
@@ -162,10 +169,13 @@ impl Render for LevelDetails {
                 heading(format!("OVER · ch {}", ch + 1)).text_color(rgb(palette().meter_clip)),
             );
         }
-        details.child(subdued(format!(
-            "Limiter reduction {:.1} dB",
-            levels.limiter_reduction_db.abs()
-        )))
+        // Keep the controls still as audio crosses the ceiling.
+        let reduction = levels.limiter_reduction_db.abs();
+        container
+            .tooltip(crate::controls::hint("Peak and RMS levels in dBFS"))
+            .child(details.when(panel.limiter, |d| {
+                d.child(subdued(format!("Limiter reduction {reduction:.1} dB")))
+            }))
     }
 }
 

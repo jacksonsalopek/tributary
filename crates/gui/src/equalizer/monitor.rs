@@ -117,7 +117,9 @@ impl Render for OutputVu {
         let pitch = px(METER_HEIGHT + 3.);
         canvas(
             move |bounds, window, _| {
-                let showing = !bounds.intersect(&window.content_mask().bounds).is_empty();
+                // Leave the numeric peak and controls readable at minimum width.
+                let showing = bounds.size.width >= px(24.)
+                    && !bounds.intersect(&window.content_mask().bounds).is_empty();
                 visible.store(showing, Ordering::Relaxed);
                 showing
             },
@@ -143,9 +145,10 @@ impl Render for OutputVu {
                 }
             },
         )
-        .w(px(90.))
+        .max_w(px(90.))
+        .flex_1()
+        .min_w_0()
         .h(pitch + px(METER_HEIGHT))
-        .flex_shrink_0()
     }
 }
 

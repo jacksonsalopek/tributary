@@ -1,11 +1,10 @@
 //! Compact capture indicators and per-source details for both device pickers.
-use super::{PlaybackControls, menu};
+use super::menu;
 use crate::{
-    column, controls, glyph, icons, palette, row,
-    service::{Command, State},
-    subdued,
+    column, controls, glyph, icons, palette, row, service::Command, subdued,
+    theme::metrics::CONTROL, volume::Volume,
 };
-use gpui::{Div, div, prelude::*, px, rgb};
+use gpui::{Div, div, prelude::*, px, relative, rgb};
 use tributary_sdk::mixer::{CaptureKind, MixerState};
 
 pub(super) fn indicator(mixer: &MixerState, compact: bool) -> Div {
@@ -34,41 +33,33 @@ pub(super) fn indicator(mixer: &MixerState, compact: bool) -> Div {
     })
 }
 
-pub(super) fn mute_all<V: PlaybackControls>(
-    state: &State,
-    mixer: &MixerState,
-    cx: &gpui::Context<V>,
-) -> Div {
+pub(super) fn mute_all<V: Volume>(view: &V, mixer: &MixerState, cx: &gpui::Context<V>) -> Div {
+    let state = view.playback_state();
     let muted = mixer
         .inputs
         .iter()
         .filter(|i| i.muted == Some(true))
         .count();
-    let count = mixer.inputs.len();
+    let (label, icon, command) = if muted == mixer.inputs.len() {
+        // Only unmute the inputs confirmed muted when the action was shown.
+        let keys = mixer.inputs.iter().map(|i| i.key.clone()).collect();
+        ("Unmute all", icons::INPUT, Command::UnmuteInputs(keys))
+    } else {
+        ("Mute all", icons::INPUT_MUTED, Command::MuteAllInputs)
+    };
     column()
         .gap_1()
-        .p_1()
         .child(
-            row()
-                .justify_between()
-                .child(subdued(format!("{muted} of {count} muted")).text_xs())
-                .child(
-                    controls::action("mute-all-inputs", cx, |v, _, _| {
-                        v.mixer_command(Command::MuteAllInputs);
-                    })
-                    .flex()
-                    .items_center()
-                    .h(crate::theme::metrics::CONTROL)
-                    .gap_2()
-                    .px_2()
-                    .rounded_md()
-                    .hover(|s| s.bg(rgb(palette().hover)))
-                    .child(glyph(icons::INPUT_MUTED))
-                    .child("Mute all inputs")
-                    .tooltip(controls::hint(
-                        "Mute every connected physical input, including hidden devices",
-                    )),
-                ),
+            menu::action_row("mute-all-inputs", label, cx, move |v, _, _| {
+                v.mixer_command(command.clone());
+            })
+            .child(glyph(icon))
+            .when(view.volume_drag().is_none(), |b| {
+                b.tooltip(controls::hint(format!(
+                    "{muted} of {} inputs muted",
+                    mixer.inputs.len()
+                )))
+            }),
         )
         .children(
             mixer
@@ -81,17 +72,28 @@ pub(super) fn mute_all<V: PlaybackControls>(
                         .endpoint(tributary_sdk::EndpointKind::Input, &input.key)
                         .map_or(input.key.as_str(), |ep| ep.name.as_str());
                     let name = state.endpoint_name(&input.key, hardware);
-                    subdued(format!("Mute unavailable · {name}")).text_xs()
+                    subdued(format!("Mute unavailable · {name}"))
+                        .px_2()
+                        .text_xs()
                 }),
         )
 }
 
-pub(super) fn details(state: &State, mixer: &MixerState) -> Div {
-    crate::column()
+pub(super) fn details(view: &impl Volume, mixer: &MixerState) -> Div {
+    let state = view.playback_state();
+    column()
         .gap_0()
         .child(menu::title("Active capture"))
-        .children(mixer.capture_links.iter().map(|link| {
+        .children(mixer.capture_links.iter().enumerate().map(|(index, link)| {
+            let muted = link.kind == CaptureKind::Input
+                && mixer
+                    .inputs
+                    .iter()
+                    .any(|mic| mic.key == link.source && mic.muted == Some(true));
+            let selected = link.kind == CaptureKind::Input
+                && mixer.selected_input.as_ref() == Some(&link.source);
             let (label, icon) = match link.kind {
+                CaptureKind::Input if muted => ("Mic", icons::INPUT_MUTED),
                 CaptureKind::Input => ("Mic", icons::INPUT),
                 CaptureKind::System => ("System", icons::SPEAKER),
                 CaptureKind::Virtual => ("Mix", icons::WIRING),
@@ -103,39 +105,35 @@ pub(super) fn details(state: &State, mixer: &MixerState) -> Div {
             } else {
                 name
             };
-            let color = rgb(palette().capture(link.kind));
+            let app = link.application.as_deref().unwrap_or("Unidentified app");
+            let source = format!("{label} · {name}");
             row()
+                .id(("capture", index))
+                .h(CONTROL)
                 .px_2()
-                .py_1()
-                .child(glyph(icon).text_color(color))
+                .when(view.volume_drag().is_none(), |r| {
+                    r.tooltip(controls::tooltip(
+                        format!("{app} · {source}"),
+                        muted.then_some("Muted"),
+                    ))
+                })
+                .child(glyph(icon).text_color(rgb(palette().capture(link.kind))))
                 .child(
-                    crate::column()
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .gap_0()
-                        .child(
-                            div().truncate().child(
-                                link.application
-                                    .as_deref()
-                                    .unwrap_or("Unidentified app")
-                                    .to_owned(),
-                            ),
-                        )
-                        .child(subdued(format!("{label} · {name}")).text_xs().truncate()),
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .child(app.to_owned()),
                 )
-                .when(
-                    mixer
-                        .inputs
-                        .iter()
-                        .any(|mic| mic.key == link.source && mic.muted == Some(true)),
-                    |r| {
-                        r.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette().meter_clip))
-                                .child("Muted"),
-                        )
-                    },
-                )
+                .when(!selected, |r| {
+                    r.child(
+                        subdued(source)
+                            .max_w(relative(0.5))
+                            .text_xs()
+                            .line_clamp(1)
+                            .text_ellipsis(),
+                    )
+                })
         }))
 }

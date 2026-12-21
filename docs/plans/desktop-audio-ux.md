@@ -118,7 +118,7 @@ Playback controls use the cubic scale supported by [WirePlumber's mixer API](htt
 
 - [x] Show native input gain and mute in both input pickers and a direct mute action in Quick Mixer.
 - [x] Add an opt-in peak and clipping meter and a three-second, in-memory recording test to both input pickers. Close the input before playback. Identify each muted hardware source separately from connected virtual mixes.
-- [x] Mute all currently connected physical inputs with one command, report unavailable controls and leave unmute scoped to the individual input.
+- [x] Mute all connected physical inputs, report unavailable controls and offer **Unmute all** in the picker once every input reports muted. Keep the global mute shortcut one-way.
 - [ ] Add push-to-talk. On lost key release or disconnection, return push-to-talk to its muted state.
 - [x] Show active capture clients and the sources they receive. Pair icons and labels with orange for microphone capture, purple for system audio capture, red for mute and gray for inactivity. Show capture and mute independently when both apply. Exclude Tributary's own metering taps and label unidentified clients. PipeWire activity shows observable connections and cannot establish system-wide permission enforcement.
 - [ ] Offer **Raw**, **Natural**, **Voice Isolation** and **Broadcast** presets. Expose noise suppression, echo cancellation with a playback reference, gate, compressor, voice EQ and optional sidetone. Keep an unprocessed path available and prevent monitoring feedback.
@@ -130,7 +130,7 @@ Design references include Apple's [Sound settings](https://support.apple.com/gui
 ## 4. Bluetooth, alerts and scenes
 
 - [ ] Show battery, codec and active headset profile when available. Explain a quality change when an app opens the headset microphone. Offer a separate microphone and restore high-quality playback when the last relevant capture ends. Respect [WirePlumber's Bluetooth and route policies](https://pipewire.pages.freedesktop.org/wireplumber/daemon/configuration/settings.html).
-- [x] Group identifiable notifications and event streams under **System Sounds** on request. Provide independent level, mute, output, preview and exclusion from application sources. Explain the limitations of mixed playback and whole-output recording.
+- [x] Group identifiable notifications and event streams under **System Sounds** by default, with an option to turn grouping off. Provide independent level, mute, output, preview and exclusion from application sources. Explain the limitations of mixed playback and whole-output recording.
 - [ ] Let users save named scenes, preview which settings will change, activate them manually or by shortcut, and undo the change. Add opt-in triggers for app launch, microphone capture, docking, headset connection and screen sharing where observable.
 
 | Example scene | Output | Input | App and alert behavior |

@@ -36,6 +36,11 @@ pub mod icons {
     pub const EXPAND: &str = "expand.svg";
     pub const DUPLICATE: &str = "duplicate.svg";
     pub const ANALYZER: &str = "analyzer.svg";
+    pub const CHANNEL_STEREO: &str = "channel-stereo.svg";
+    pub const CHANNEL_LEFT: &str = "channel-left.svg";
+    pub const CHANNEL_RIGHT: &str = "channel-right.svg";
+    pub const CHANNEL_MID: &str = "channel-mid.svg";
+    pub const CHANNEL_SIDE: &str = "channel-side.svg";
     pub const PHASE: &str = "phase.svg";
     pub const LATENCY_NONE: &str = "latency-none.svg";
     pub const LATENCY_LOW: &str = "latency-low.svg";

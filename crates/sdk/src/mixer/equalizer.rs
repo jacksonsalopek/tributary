@@ -78,7 +78,7 @@ impl EqChannel {
     pub const ALL: [Self; 5] = [Self::Linked, Self::Left, Self::Right, Self::Mid, Self::Side];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Linked => "Linked",
+            Self::Linked => "Stereo",
             Self::Left => "Left",
             Self::Right => "Right",
             Self::Mid => "Mid",

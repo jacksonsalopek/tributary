@@ -184,10 +184,13 @@ impl View {
                     |v, _, _| v.pane.eq_mut().expanded = true,
                 ))
             });
+        let narrow = self.pane.eq().narrow;
         let left = row()
             .gap_2()
+            .when(narrow, |r| r.w_full())
             .child(power)
-            .child(menu::divider())
+            .when(narrow, |r| r.child(div().flex_1()))
+            .when(!narrow, |r| r.child(menu::divider()))
             .child(history)
             .child(compare);
         row()
@@ -200,6 +203,8 @@ impl View {
             .child(
                 row()
                     .gap_2()
+                    .when(narrow, |r| r.w_full().gap_1().justify_between())
+                    .child(self.zoom_controls(output, cx))
                     .child(presets)
                     .child(menu::divider())
                     .child(tools),
@@ -409,6 +414,7 @@ impl View {
             format!("{:+.1} dB", eq.preamp_db),
             "Output preamp (−24 to +24 dB)",
             eq.preamp_db.to_string(),
+            None,
             cx,
             move |v, text| {
                 let Some(db) = text.parse::<f64>().ok().filter(|v| PREAMP.contains(v)) else {
@@ -450,6 +456,7 @@ impl View {
             .p_2()
             .gap_1()
             .child(row().justify_between().child("Preamp").child(preamp))
+            .child(self.output_limiter(&output.key, ceiling, cx))
             .child(
                 row()
                     .child(div().flex_1().child("Auto trim"))
@@ -463,18 +470,15 @@ impl View {
                     .justify_between()
                     .text_xs()
                     .pb_1()
-                    .child(subdued(if output.eq_sample_rate.is_some() {
-                        "Headroom"
-                    } else {
-                        "Headroom · preview"
-                    }))
+                    .id("headroom")
+                    .tooltip(hint("Estimated headroom after EQ and trim"))
+                    .child(subdued("Headroom"))
                     .child(subdued(if staging.headroom_db.abs() < 0.05 {
                         "0.0 dB".to_owned()
                     } else {
                         format!("{:+.1} dB", staging.headroom_db)
                     })),
             )
-            .child(self.output_limiter(&output.key, ceiling, cx))
             .child(crate::ui::separator(gpui::Axis::Horizontal))
             .child(self.loudness_button(&output.key, cx))
             .when(output.eq_sample_rate.is_some(), |c| {
@@ -607,6 +611,8 @@ impl View {
         }
         let right = row()
             .gap_1()
+            .flex_1()
+            .justify_end()
             .when(!directional || !self.pane.eq().compact, |r| {
                 r.child(self.pane.mix().output_vu.clone())
             })

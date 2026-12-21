@@ -85,7 +85,7 @@ impl View {
             return bar.child(subdued("Dynamics inactive in Linear Phase"));
         }
         if !supported {
-            return bar.child(subdued("Dynamics inactive · select a linked stereo bell"));
+            return bar.child(subdued("Dynamics inactive · select a stereo bell"));
         }
         for field in [
             Field::Threshold,

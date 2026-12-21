@@ -26,15 +26,15 @@ pub struct Config {
     pub endpoint_preferences: std::collections::BTreeMap<String, EndpointPreferences>,
     #[serde(default, skip_serializing_if = "VolumePreferences::is_default")]
     pub playback_volume: VolumePreferences,
-    #[serde(default, skip_serializing_if = "SystemSounds::is_default")]
+    #[serde(default)]
     pub system_sounds: SystemSounds,
     pub devices: Vec<Device>,
     pub preferences: Preferences,
 }
 
-/// Opt-in handling of streams that explicitly identify as notifications or events.
+/// Streams identified as notifications or events are grouped unless disabled.
 /// These defaults apply to a new stream once. Live controls remain independent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SystemSounds {
     pub grouped: bool,
@@ -45,9 +45,14 @@ pub struct SystemSounds {
     pub starting_percent: Option<u8>,
 }
 
-impl SystemSounds {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
+impl Default for SystemSounds {
+    fn default() -> Self {
+        Self {
+            grouped: true,
+            exclude_from_app_sources: false,
+            mute_new: false,
+            starting_percent: None,
+        }
     }
 }
 
@@ -761,15 +766,28 @@ mod desktop_tests {
     }
 
     #[test]
-    fn alerts_are_opt_in_and_only_the_reserved_role_accepts_a_destination() {
-        let mut cfg = Config::default();
-        assert!(
-            serde_json::to_value(&cfg)
+    fn system_sounds_default_to_grouped_and_preserve_explicit_opt_out() {
+        let mut payload = serde_json::to_value(Config::default()).unwrap();
+        assert_eq!(payload["system_sounds"]["grouped"], true);
+        payload.as_object_mut().unwrap().remove("system_sounds");
+        let mut cfg: Config = serde_json::from_value(payload).unwrap();
+        assert!(cfg.system_sounds.grouped);
+        assert!(!cfg.system_sounds.mute_new && !cfg.system_sounds.exclude_from_app_sources);
+        assert_eq!(cfg.system_sounds.starting_percent, None);
+        cfg.system_sounds.grouped = false;
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["system_sounds"]["grouped"], false);
+        assert_eq!(
+            serde_json::from_value::<Config>(saved)
                 .unwrap()
-                .get("system_sounds")
-                .is_none()
+                .system_sounds,
+            cfg.system_sounds
         );
-        cfg.system_sounds.grouped = true;
+    }
+
+    #[test]
+    fn alerts_only_accept_a_destination_for_the_reserved_role() {
+        let mut cfg = Config::default();
         cfg.system_sounds.starting_percent = Some(50);
         cfg.application_outputs
             .insert(crate::mixer::SYSTEM_SOUNDS.into(), "desk".into());

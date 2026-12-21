@@ -29,7 +29,7 @@ pub(crate) enum Menu {
 }
 
 pub(crate) struct Popup {
-    menu: Menu,
+    pub(super) menu: Menu,
     pub(super) focus: FocusHandle,
     trigger: Option<FocusHandle>,
     position: Option<Point<Pixels>>,
@@ -52,6 +52,9 @@ impl View {
     pub(crate) fn end_mixer_layout(&mut self) {
         // A stream or device can disappear without a click.
         self.end_popovers();
+        if !self.popup.as_ref().is_some_and(|p| p.menu == Menu::View) {
+            self.pane.eq_mut().range_drag = None;
+        }
         if self.popup.is_none() {
             self.reconcile_loudness(false);
         }
@@ -240,7 +243,7 @@ impl Menus for View {
         &self.focus
     }
     fn cancel_menu_drag(&mut self) -> bool {
-        self.cancel_balance() || self.cancel_volume()
+        self.cancel_balance() || self.cancel_volume() || self.cancel_range_drag()
     }
 }
 
@@ -328,19 +331,20 @@ pub(crate) fn title(label: &'static str) -> Div {
     subdued(label).text_xs().px_2().pt_1().pb_1()
 }
 
-// The menu may abbreviate a value (20 kHz), while the editor takes its native units (20000).
+// Keep units in the label and pass just the number to the editor.
 pub(crate) fn value(
     id: &'static str,
     label: String,
     title: &'static str,
     value: String,
+    hint: Option<&'static str>,
     cx: &Context<View>,
     apply: impl Fn(&mut View, String) -> bool + Clone + 'static,
 ) -> Stateful<Div> {
     controls::action(id, cx, move |v, w, cx| {
         v.text_dialog(title, &value, apply.clone(), w, cx);
     })
-    .tooltip(controls::hint(title))
+    .tooltip(controls::tooltip(title, hint))
     .flex()
     .items_center()
     .justify_center()
@@ -358,7 +362,16 @@ pub(crate) fn detail<V: Menus>(
     cx: &Context<V>,
     open: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> Stateful<Div> {
-    controls::action(id, cx, open)
+    action_row(id, label, cx, open).child(glyph(icons::CHEVRON_RIGHT))
+}
+
+pub(super) fn action_row<V: Menus>(
+    id: &'static str,
+    label: &'static str,
+    cx: &Context<V>,
+    apply: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    controls::action(id, cx, apply)
         .flex()
         .items_center()
         .justify_between()
@@ -367,7 +380,6 @@ pub(crate) fn detail<V: Menus>(
         .rounded_md()
         .hover(|s| s.bg(rgb(palette().hover)))
         .child(label)
-        .child(glyph(icons::CHEVRON_RIGHT))
 }
 
 pub(crate) fn choice<V: Menus>(

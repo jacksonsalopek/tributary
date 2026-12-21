@@ -39,6 +39,7 @@ pub(crate) enum Command {
     Gain(Playback, f32),
     Mute(Playback, bool),
     MuteAllInputs,
+    UnmuteInputs(Vec<String>),
     PauseOnUnplug(bool),
     Balance(Playback, f32),
     Route(String, Option<String>),
@@ -67,6 +68,9 @@ impl Command {
             Self::MuteAllInputs => {
                 "Some inputs may still be live. Check microphone mute in the input picker."
             }
+            Self::UnmuteInputs(_) => {
+                "Some inputs may still be muted. Check microphone mute in the input picker."
+            }
             Self::PauseOnUnplug(_) => {
                 "Pause on unplug didn’t change. Check the desktop audio settings."
             }
@@ -82,6 +86,16 @@ impl Command {
             Self::Gain(Stream(key), v) => proxy.set_stream_volume(key, (*v).into()).await?,
             Self::Gain(Input(key), v) => proxy.set_input_volume(key, (*v).into()).await?,
             Self::MuteAllInputs => proxy.mute_all_inputs().await?,
+            Self::UnmuteInputs(keys) => {
+                // Keep this one ordered action. A disconnected mic must not block the rest.
+                let mut result = Ok(());
+                for key in keys {
+                    if let Err(error) = proxy.set_input_mute(key, false).await {
+                        result = Err(error);
+                    }
+                }
+                result?;
+            }
             Self::PauseOnUnplug(enabled) => proxy.set_pause_on_unplug(*enabled).await?,
             Self::Mute(Input(key), v) => proxy.set_input_mute(key, *v).await?,
             Self::Balance(Input(_), _) => anyhow::bail!("Input balance is unavailable"),

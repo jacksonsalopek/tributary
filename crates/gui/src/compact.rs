@@ -77,7 +77,11 @@ impl Compact {
             || self.state.status.error != state.status.error
             || self.state.generation != state.generation
             || self.state.applying() != state.applying();
-        if self.volume.as_ref().is_some_and(|d| !d.available(&state)) {
+        if self
+            .volume
+            .as_ref()
+            .is_some_and(|d| !d.available(&state) || !d.input_selected(&state))
+        {
             self.volume = None;
         }
         if self.balance.as_ref().is_some_and(|d| !d.available(&state)) {
@@ -117,6 +121,12 @@ impl Compact {
             }))
     }
 
+    fn selected_input(&self) -> Option<&tributary_sdk::mixer::CaptureInput> {
+        let mixer = self.state.status.mixer.as_ref()?;
+        let selected = mixer.selected_input.as_ref()?;
+        mixer.inputs.iter().find(|mic| &mic.key == selected)
+    }
+
     // Reserve the first player row even when idle. Longer lists scroll in place.
     fn fit_panel(&mut self, window: &mut Window) {
         if self.model.is_none()
@@ -129,6 +139,7 @@ impl Compact {
         let apps = self.players.len();
         let rows = apps.saturating_sub(1).min(5)
             + usize::from(self.state.show_input_picker())
+            + usize::from(self.selected_input().is_some())
             + usize::from(self.entry.is_some())
             + usize::from(self.error.is_some());
         if self.extra_rows != rows {
@@ -156,7 +167,7 @@ impl Compact {
         column()
             .child(
                 row()
-                    .child(heading("Output"))
+                    .child(heading("Output").w(px(46.)).flex_shrink_0())
                     .child(self.device_picker(false, mixer, &status.endpoints, false, cx))
                     .child(div().flex_1())
                     .child(controls::connection_status(
@@ -189,33 +200,42 @@ impl Compact {
                 )
             })
             .when(self.state.show_input_picker(), |c| {
-                let source = mixer
-                    .inputs
-                    .iter()
-                    .find(|i| Some(&i.key) == mixer.selected_input.as_ref());
+                c.child(
+                    row()
+                        .child(heading("Input").w(px(46.)).flex_shrink_0())
+                        .child(self.device_picker(true, mixer, &status.endpoints, false, cx)),
+                )
+            })
+            .when_some(self.selected_input(), |c, mic| {
+                let hardware = status
+                    .endpoint(tributary_sdk::EndpointKind::Input, &mic.key)
+                    .map_or("Input", |ep| ep.name.as_str());
+                let name = self.state.endpoint_name(&mic.key, hardware);
                 c.child(
                     row()
                         .id("quick-input")
-                        .child(heading("Input"))
-                        .child(self.device_picker(true, mixer, &status.endpoints, false, cx))
-                        .child(div().flex_1())
-                        .when_some(
-                            source.and_then(|i| i.muted.map(|mute| (i, mute))),
-                            |r, (input, muted)| {
-                                let name = status
-                                    .endpoints
-                                    .iter()
-                                    .find(|e| e.node == input.key)
-                                    .map_or(input.key.as_str(), |e| &e.name);
-                                r.child(self.mute_button(
-                                    Playback::Input(input.key.clone()),
-                                    self.state.endpoint_name(&input.key, name),
-                                    muted,
-                                    MuteIcon::Microphone,
-                                    cx,
-                                ))
-                            },
-                        ),
+                        .when_some(mic.gain, |r, gain| {
+                            r.child(self.input_slider(mic, name, gain, cx))
+                        })
+                        .when(mic.gain.is_none(), |r| {
+                            r.child(
+                                subdued(if mic.muted.is_some() {
+                                    "Fixed level"
+                                } else {
+                                    "Read-only"
+                                })
+                                .flex_1(),
+                            )
+                        })
+                        .when_some(mic.muted, |r, muted| {
+                            r.child(self.mute_button(
+                                Playback::Input(mic.key.clone()),
+                                name,
+                                muted,
+                                MuteIcon::Microphone,
+                                cx,
+                            ))
+                        }),
                 )
             })
             .child(ui::separator(Axis::Horizontal))
@@ -291,6 +311,7 @@ impl Menus for Compact {
 }
 
 impl PlaybackControls for Compact {
+    const QUICK: bool = true;
     fn playback_state(&self) -> &crate::service::State {
         &self.state
     }

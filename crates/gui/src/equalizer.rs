@@ -44,11 +44,13 @@ pub(super) struct Editor {
     loudness: Option<loudness::Session>,
     audition: Option<audition::Listen>,
     ranges: HashMap<String, Viewport>,
+    pub(super) range_drag: Option<viewport::RangeDrag>,
     expanded: bool,
     entered_fullscreen: bool,
     graph_height: Option<Pixels>,
     graph_width: Pixels,
     compact: bool,
+    narrow: bool,
     drawing: Option<drawing::Drawing>,
     gain_cache: RefCell<Option<(Equalizer, u32, bool, GainStaging)>>,
     wheel: Option<(String, usize, Instant)>,
@@ -56,6 +58,10 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn toolbar_extra_height(&self) -> Pixels {
+        if self.narrow { px(34.) } else { px(0.) }
+    }
+
     pub(super) fn set_graph_size(&mut self, width: Pixels, height: Pixels) {
         self.graph_width = width;
         self.graph_height = Some(height);
@@ -168,6 +174,7 @@ impl Editor {
     }
 
     pub(super) fn target_changed(&mut self) {
+        self.range_drag = None;
         self.audition = None;
         self.drawing = None;
         // Keep the most recent preview actually heard on the old output.
@@ -380,8 +387,12 @@ impl View {
                 })
             })
             .flatten();
+        let limiter = target
+            .as_ref()
+            .zip(self.state.snapshot.as_ref())
+            .is_some_and(|(target, s)| s.config.limiter_ceiling(&target.output).is_some());
         self.pane.mix().output_levels.update(cx, |levels, cx| {
-            levels.follow(target.clone().filter(|t| t.rate.is_some()), cx)
+            levels.follow(target.clone().filter(|t| t.rate.is_some()), limiter, cx)
         });
         self.pane.mix().output_vu.update(cx, |vu, cx| {
             vu.follow(target.clone(), &self.pane.mix().output_spectrum, cx)

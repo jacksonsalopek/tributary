@@ -233,13 +233,7 @@ impl Target {
                             .find(|s| &s.key == key)?
                             .gain
                     }
-                    Playback::Input(key) => {
-                        mixer
-                            .inputs
-                            .iter()
-                            .find(|i| &i.key == key && mixer.selected_input.as_ref() == Some(key))?
-                            .gain?
-                    }
+                    Playback::Input(key) => mixer.inputs.iter().find(|i| &i.key == key)?.gain?,
                     Playback::Output(key) => {
                         mixer
                             .outputs
@@ -271,6 +265,17 @@ impl Drag {
             Some(_) if x == self.pressed => self.original,
             offset => self.track.gain(x - offset.unwrap_or_default()),
         };
+    }
+
+    pub(crate) fn input_selected(&self, state: &crate::service::State) -> bool {
+        match &self.target {
+            Target::Live(Playback::Input(key)) => state
+                .status
+                .mixer
+                .as_ref()
+                .is_some_and(|m| m.selected_input.as_ref() == Some(key)),
+            _ => true,
+        }
     }
 
     pub(crate) fn available(&self, state: &crate::service::State) -> bool {
@@ -551,6 +556,7 @@ pub(crate) trait Volume: PlaybackControls {
         let value = active.map_or(saved, |d| d.value);
         let dragging = active.is_some();
         let can_hover = self.volume_drag().is_none();
+        let input = matches!(target, Target::Live(Playback::Input(_)));
         let measured = Rc::new(Cell::new(None));
         let bounds_for_paint = measured.clone();
         let rail = canvas(
@@ -616,18 +622,22 @@ pub(crate) trait Volume: PlaybackControls {
                     .border_color(gpui::transparent_black())
                     .focus(move |s| s.border_color(rgb(colors.focus)))
                     .when(!vertical, |d| d.hover(move |s| s.bg(rgb(colors.hover))))
-                    .when(self.control_hints(), |d| {
-                        d.tooltip(tooltip(
-                            format!("{name} volume"),
-                            Some(if vertical {
-                                "Double-click to reset to 100% · Right-click for settings"
-                            } else if scale.maximum() < 1. {
-                                "Double-click to reset to the output limit"
-                            } else {
-                                "Double-click to reset to 100%"
-                            }),
-                        ))
-                    })
+                    .when(
+                        self.control_hints() || (input && !Self::QUICK && can_hover),
+                        |d| {
+                            let control = if input { "gain" } else { "volume" };
+                            d.tooltip(tooltip(
+                                format!("{name} {control}"),
+                                Some(if vertical {
+                                    "Double-click to reset to 100% · Right-click for settings"
+                                } else if scale.maximum() < 1. {
+                                    "Double-click to reset to the output limit"
+                                } else {
+                                    "Double-click to reset to 100%"
+                                }),
+                            ))
+                        },
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
@@ -709,6 +719,33 @@ pub(crate) trait Volume: PlaybackControls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_gain_follows_the_device_across_default_changes_and_removal() {
+        use tributary_sdk::mixer::{CaptureInput, MixerState};
+
+        let input = |key: &str, gain| CaptureInput {
+            key: key.into(),
+            gain,
+            muted: Some(false),
+        };
+        let target = Target::Live(Playback::Input("desk".into()));
+        let gain = |selected: &str, inputs| {
+            let mut state = crate::service::State::default();
+            std::sync::Arc::make_mut(&mut state.status).mixer = Some(MixerState {
+                inputs,
+                selected_input: Some(selected.into()),
+                ..Default::default()
+            });
+            target.gain(&state)
+        };
+        let desk = input("desk", Some(0.125));
+        let headset = input("headset", Some(1.));
+        assert_eq!(gain("desk", vec![desk.clone()]), Some(0.125));
+        assert_eq!(gain("headset", vec![headset.clone(), desk]), Some(0.125));
+        assert_eq!(gain("desk", vec![input("desk", None)]), None);
+        assert_eq!(gain("headset", vec![headset]), None);
+    }
 
     #[test]
     fn pointer_scale_preserves_range_and_has_an_exact_unity_detent() {

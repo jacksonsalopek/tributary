@@ -356,8 +356,9 @@ def check_system_sounds():
         source = call("source", device, "app", "name", "AlertProbe")
         call("control", device, source, "capture-mute", "false")
         config = json.loads(call("export"))
-        config["system_sounds"] = dict(grouped=True, exclude_from_app_sources=True,
-                                       starting_percent=50, mute_new=True)
+        assert config["system_sounds"]["grouped"], "Default notification grouping is off"
+        # A partial preference should also keep grouping enabled.
+        config["system_sounds"] = dict(exclude_from_app_sources=True, starting_percent=50, mute_new=True)
         config.setdefault("application_outputs", {})[alerts] = "spare"
         save(config)
         for role, signal in [("Music", left), ("Notification", right)]:

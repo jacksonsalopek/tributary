@@ -1,5 +1,9 @@
 use super::{View, column, controls, heading, icons, menu, row, subdued};
-use gpui::{Context, Div, KeyDownEvent, Window, prelude::*, px};
+use crate::dial::DragPointer;
+use gpui::{
+    Context, CursorStyle, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Window, canvas, prelude::*, px,
+};
 use tributary_sdk::mixer::PlaybackOutput;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,11 +29,29 @@ enum Edge {
     High,
 }
 
-fn frequency_label(hz: f64) -> String {
-    if hz >= 1000. {
-        format!("{} kHz", hz.round() / 1000.)
-    } else {
-        format!("{} Hz", (hz * 100.).round() / 100.)
+const SEMITONE: f64 = 1.059_463_094_359_295_3;
+
+pub(crate) struct RangeDrag {
+    key: String,
+    rate: u32,
+    edge: Edge,
+    start: Viewport,
+    preview: Viewport,
+    pointer: DragPointer,
+    pressed: Pixels,
+    moved: bool,
+    cancelled: bool,
+}
+
+impl RangeDrag {
+    fn update(&mut self, position: Point<Pixels>, fine: bool) {
+        let dx = self.pointer.advance(position, fine).x;
+        self.moved |= (position.x - self.pressed).abs() >= px(2.);
+        if self.moved && !self.cancelled {
+            self.preview = self
+                .start
+                .drag_edge(self.edge, f64::from(f32::from(dx)), self.rate);
+        }
     }
 }
 
@@ -88,9 +110,29 @@ impl Viewport {
         }
     }
 
+    fn drag_edge(mut self, edge: Edge, dx: f64, rate: u32) -> Self {
+        // Use the graph's logarithmic scale with enough travel near 20 Hz for whole-Hz steps.
+        let (value, min, max) = match edge {
+            Edge::Low => (&mut self.low, 20., (self.high / SEMITONE).floor()),
+            Edge::High => (
+                &mut self.high,
+                (self.low * SEMITONE).ceil(),
+                Self::upper(rate).floor(),
+            ),
+        };
+        if min <= max {
+            *value = ((*value + 120.) * 2f64.powf(dx / 100.) - 120.)
+                .round()
+                .clamp(min, max);
+        }
+        self
+    }
+
     fn set_range(&mut self, edge: Edge, text: &str, rate: u32) -> bool {
         // Each field also accepts a pasted pair so disjoint ranges can be set in one edit.
-        let mut fields = text.split_whitespace().map(|v| v.parse::<f64>());
+        let mut fields = text
+            .split_whitespace()
+            .map(|v| v.parse::<f64>().map(f64::round));
         let (low, high) = match (fields.next(), fields.next(), fields.next()) {
             (Some(Ok(low)), Some(Ok(high)), None) => (low, high),
             (Some(Ok(hz)), None, None) => match edge {
@@ -101,7 +143,7 @@ impl Viewport {
         };
         if low < 20.
             || high > Self::upper(rate)
-            || !(high / low >= 2f64.powf(1. / 12.) && low.is_finite() && high.is_finite())
+            || !(high / low >= SEMITONE && low.is_finite() && high.is_finite())
         {
             return false;
         }
@@ -113,8 +155,15 @@ impl Viewport {
 
 impl View {
     pub(super) fn graph_range(&self, key: &str, rate: u32) -> Viewport {
-        self.pane
-            .eq()
+        let editor = self.pane.eq();
+        if let Some(drag) = &editor.range_drag
+            && drag.key == key
+            && drag.rate == rate
+            && !drag.cancelled
+        {
+            return drag.preview;
+        }
+        editor
             .ranges
             .get(key)
             .copied()
@@ -197,12 +246,19 @@ impl View {
 
     pub(crate) fn expanded_eq(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         self.pane.eq_mut().compact = window.viewport_size().width < px(730.);
+        self.pane.eq_mut().narrow = window.viewport_size().width < px(630.);
         let mixer = self.state.status.mixer.as_ref()?;
         let output = mixer
             .outputs
             .iter()
             .find(|o| Some(&o.key) == mixer.selected_output.as_ref())?;
-        let range = self.graph_range(&output.key, output.eq_sample_rate.unwrap_or(48_000));
+        let rate = output.eq_sample_rate.unwrap_or(48_000);
+        if let Some(drag) = &mut self.pane.eq_mut().range_drag
+            && drag.rate != rate
+        {
+            drag.cancelled = true;
+        }
+        let range = self.graph_range(&output.key, rate);
         self.pane
             .mix()
             .output_spectrum
@@ -216,10 +272,10 @@ impl View {
             .as_ref()?
             .config
             .output_equalizer(&output.key);
-        let compact = self.pane.eq().compact;
+        let extra = self.pane.eq().toolbar_extra_height();
         self.pane.eq_mut().set_graph_size(
             window.viewport_size().width - px(18.),
-            (window.viewport_size().height - px(if compact { 188. } else { 148. })).max(px(260.)),
+            (window.viewport_size().height - px(148.) - extra).max(px(260.)),
         );
         let hints = self.show_workspace_hints();
         let header = row()
@@ -262,10 +318,10 @@ impl View {
         )
     }
 
-    pub(super) fn viewport_controls(&self, output: &PlaybackOutput, cx: &Context<Self>) -> Div {
+    pub(super) fn zoom_controls(&self, output: &PlaybackOutput, cx: &Context<Self>) -> Div {
         let key = output.key.clone();
         let rate = output.eq_sample_rate.unwrap_or(48_000);
-        let range = self.graph_range(&key, rate);
+        let hints = self.show_workspace_hints();
         let mut zoom = row().gap_0();
         for (id, icon, hint, factor) in [
             ("zoom-out", icons::ZOOM_OUT, "Zoom out (Ctrl+−)", 1.5),
@@ -276,24 +332,81 @@ impl View {
                 id,
                 icon,
                 hint,
-                true,
+                hints,
                 cx,
                 move |v, _, _| v.scale_graph(&key, rate, factor),
             ));
         }
-        let reset = key.clone();
-        zoom = zoom
-            .child(menu::divider().mx_1())
-            .child(controls::icon_button(
-                "reset-range",
-                icons::RESET,
-                "Reset graph (Ctrl+0)",
-                true,
-                cx,
-                move |v, _, _| {
-                    v.pane.eq_mut().ranges.remove(&reset);
-                },
-            ));
+        zoom.child(controls::icon_button(
+            "reset-range",
+            icons::RESET,
+            "Reset view",
+            hints,
+            cx,
+            move |v, _, _| {
+                v.pane.eq_mut().ranges.remove(&key);
+            },
+        ))
+    }
+
+    pub(crate) fn cancel_range_drag(&mut self) -> bool {
+        let Some(drag) = self
+            .pane
+            .eq_mut()
+            .range_drag
+            .as_mut()
+            .filter(|d| !d.cancelled)
+        else {
+            return false;
+        };
+        // Consume the pending release so it cannot open the exact-entry dialog.
+        drag.cancelled = true;
+        true
+    }
+
+    // The deferred menu occludes the graph. Track both sides of its edge, even on a quick click.
+    fn range_events(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moving = view.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() && e.pressed_button == Some(MouseButton::Left) {
+                        let _ = moving.update(cx, |v, cx| {
+                            if let Some(drag) = &mut v.pane.eq_mut().range_drag {
+                                drag.update(e.position, e.modifiers.control);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && e.button == MouseButton::Left {
+                        let _ = view.update(cx, |v, cx| {
+                            if let Some(mut drag) = v.pane.eq_mut().range_drag.take() {
+                                drag.update(e.position, e.modifiers.control);
+                                if drag.moved && !drag.cancelled {
+                                    v.pane.eq_mut().ranges.insert(drag.key, drag.preview);
+                                }
+                                if drag.moved || drag.cancelled {
+                                    cx.stop_propagation();
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+    }
+
+    pub(super) fn viewport_controls(&self, output: &PlaybackOutput, cx: &Context<Self>) -> Div {
+        let key = output.key.clone();
+        let rate = output.eq_sample_rate.unwrap_or(48_000);
+        let range = self.graph_range(&key, rate);
         let mut frequencies = row().gap_2();
         for (id, edge, title, hz) in [
             ("eq-low", Edge::Low, "Low frequency (Hz)", range.low),
@@ -303,11 +416,13 @@ impl View {
             if matches!(edge, Edge::High) {
                 frequencies = frequencies.child(subdued("–"));
             }
+            let target = key.clone();
             let field = menu::value(
                 id,
-                frequency_label(hz),
+                format!("{hz:.0} Hz"),
                 title,
-                format!("{hz:.2}"),
+                format!("{hz:.0}"),
+                Some("Drag left or right. Hold Ctrl for fine control. Click for exact entry."),
                 cx,
                 move |v, text| {
                     let mut next = v.graph_range(&key, rate);
@@ -323,7 +438,27 @@ impl View {
                     true
                 },
             );
-            frequencies = frequencies.child(field.flex_1());
+            frequencies = frequencies.child(
+                field
+                    .flex_1()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, _, _| {
+                            v.pane.eq_mut().range_drag = Some(RangeDrag {
+                                key: target.clone(),
+                                rate,
+                                edge,
+                                start: range,
+                                preview: range,
+                                pointer: DragPointer::new(e.position),
+                                pressed: e.position.x,
+                                moved: false,
+                                cancelled: false,
+                            });
+                        }),
+                    ),
+            );
         }
         let spans = menu::segments().children([6, 12, 18, 24, 36].into_iter().map(|db| {
             let key = key.clone();
@@ -344,44 +479,14 @@ impl View {
             )
             .flex_1()
         }));
-        let response = menu::value(
-            "eq-db-range",
-            format!("±{} dB", range.span_db),
-            "Response range (±1 to ±60 dB)",
-            range.span_db.to_string(),
-            cx,
-            move |v, text| {
-                let Some(span) = text.parse::<f64>().ok().filter(|v| (1. ..=60.).contains(v))
-                else {
-                    v.notice("Enter a response range from 1 to 60 dB.", None);
-                    return false;
-                };
-                v.pane
-                    .eq_mut()
-                    .ranges
-                    .entry(key.clone())
-                    .or_default()
-                    .span_db = span;
-                true
-            },
-        );
         column()
             .w(px(270.))
             .gap_1()
             .p_2()
-            .child(
-                row()
-                    .justify_between()
-                    .child(subdued("Frequency").text_xs())
-                    .child(zoom),
-            )
+            .child(self.range_events(cx))
+            .child(subdued("Frequency range").text_xs())
             .child(frequencies)
-            .child(
-                row()
-                    .justify_between()
-                    .child(subdued("Response").text_xs())
-                    .child(response),
-            )
+            .child(subdued("Response range (dB)").text_xs())
             .child(spans)
     }
 }
@@ -410,13 +515,29 @@ mod tests {
         assert_eq!(
             range,
             Viewport {
-                low: 32.5,
+                low: 33.,
                 high: 8000.,
                 span_db: 12.
             }
         );
-        assert_eq!(frequency_label(range.low), "32.5 Hz");
-        assert_eq!(frequency_label(range.high), "8 kHz");
+    }
+
+    #[test]
+    fn frequency_drag_uses_whole_hz_and_respects_both_edges() {
+        let full = Viewport::default();
+        let low = full.drag_edge(Edge::Low, 100., 48_000);
+        assert_eq!(low.low, 160.);
+        assert_eq!(low.high, full.high);
+        let high = low.drag_edge(Edge::High, -37., 48_000);
+        assert!(high.high < low.high && high.high.fract() == 0.);
+        assert_eq!(high.low, low.low);
+        assert_eq!(high.drag_edge(Edge::High, 1000., 22050).high, 10804.);
+        assert_eq!(high.drag_edge(Edge::Low, -1000., 48000).low, 20.);
+        for (edge, dx) in [(Edge::Low, 2000.), (Edge::High, -2000.)] {
+            let limited = high.drag_edge(edge, dx, 48000);
+            assert!(limited.high / limited.low >= SEMITONE);
+            assert_eq!(limited.span_db, full.span_db);
+        }
     }
 
     #[test]

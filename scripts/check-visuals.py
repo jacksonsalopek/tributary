@@ -144,7 +144,7 @@ def main():
 
         # Compare only the graph above the popovers, independent of focus and hover.
         def graph():
-            region = f"{560*scale}x{290*scale}+{52*scale}+{104*scale}"
+            region = f"{620*scale}x{290*scale}+{52*scale}+{104*scale}"
             return subprocess.check_output(["import", "-window", win, "-crop", region,
                                             "-depth", "8", "rgb:-"], timeout=5)
 
@@ -156,19 +156,41 @@ def main():
         editor["key"]("Return")
         until("Keyboard channel selection failed", lambda: graph() == left)
         editor["key"]("Escape")
-        capture("eq-view", win, 820, 690, (166, 615, 1))
-        device_click(341, 467)
+        device_click(493, 79)
         until("Zoom in did not change the graph", lambda: graph() != left)
-        device_click(309, 467)
+        device_click(463, 79)
         until("Zoom out did not restore the graph", lambda: graph() == left)
-        device_click(187, 500)
+        capture("eq-view", win, 820, 690, (166, 615, 1))
+
+        def drag_frequency(start, end, cancel=False):
+            run("xdotool", "mousemove", "--window", win, start*scale, 510*scale,
+                "mousedown", 1, "mousemove", "--window", win, end*scale, 510*scale)
+            try:
+                until("No drag preview", lambda: graph() != left)
+                if cancel:
+                    editor["key"]("Escape")
+            finally:
+                run("xdotool", "mouseup", 1)
+            time.sleep(.2)
+
+        drag_frequency(190, 255, cancel=True)
+        until("Frequency drag did not cancel", lambda: graph() == left)
+        drag_frequency(350, 315)
+        assert graph() != left, "High frequency did not stick"
+        device_click(523, 79)
+        until("Reset did not restore the graph", lambda: graph() == left)
+        device_click(166, 615)
+        device_click(187, 510)
         run("xdotool", "type", "120")
         editor["key"]("Return")
         until("Exact low frequency did not change the graph", lambda: graph() != left)
-        device_click(166, 615)
-        device_click(379, 467)
+        device_click(523, 79)
         until("Reset did not restore the graph", lambda: graph() == left)
-        editor["key"]("Escape")
+        device_click(166, 615)
+        device_click(165, 567)
+        until("Response preset did not change the graph", lambda: graph() != left)
+        device_click(523, 79)
+        until("Reset did not restore both axes", lambda: graph() == left)
         capture("mixer-output", win, 820, 690, (127, 23, 1))
         editor["key"]("Escape")
         capture("eq-processing", win, 820, 690, (250, 615, 1))
@@ -182,7 +204,11 @@ def main():
             raise AssertionError("The settings click did not open a dialog")
         capture("volume-settings", win, 820, 690, (471, 253, 1))
         original = json.loads(call("export"))
+        assert original["system_sounds"]["grouped"], "System Sounds should default to on"
+        device_click(596, 386)
+        until("System Sounds opt-out was lost", lambda: not json.loads(call("export"))["system_sounds"]["grouped"])
         device_click(596, 506)
+        until("System Sounds did not turn back on", lambda: json.loads(call("export"))["system_sounds"]["grouped"])
         device_click(410, 469)
         device_click(596, 559)
         def grouped():
@@ -400,41 +426,43 @@ def main():
             return next((i for i in m.get("inputs", []) if i["key"] == m["selected_input"]), {})
 
         until("Missing microphone", lambda: mic().get("muted") is False)
-        capture("quick-input", quick, 460, 324)
-        capture("quick-input-controls", quick, 460, 324, (107, 116, 1))
-        click_quick(219, 155)
+        run("xdotool", "mousemove", "--window", quick, 10, 10)
+        capture("quick-input", quick, 460, 362)
+        capture("quick-input-controls", quick, 460, 362, (107, 116, 1))
+        editor["key"]("Escape")
+        click_quick(191, 154)
         time.sleep(.3)
         until("Input gain did not reach 50%", lambda: abs(mic()["gain"] - .125) < .004)
         editor["key"]("Right")
         until("Input keyboard adjustment failed", lambda: abs(mic()["gain"] - .51**3) < .004)
         time.sleep(.5)
-        run("xdotool", "mousemove", "--window", quick, 165*scale, 155*scale, "mousedown", 1)
+        run("xdotool", "mousemove", "--window", quick, 97*scale, 154*scale, "mousedown", 1)
         try:
             until("Input drag did not start", lambda: .005 < mic()["gain"] < .013)
             # Let the confirmed low gain reach the GUI before the next motion.
             time.sleep(.25)
-            run("xdotool", "mousemove", "--window", quick, 274*scale, 155*scale)
+            run("xdotool", "mousemove", "--window", quick, 285*scale, 154*scale)
             until("Input readback interrupted the drag", lambda: .49 < mic()["gain"] < .54)
             editor["key"]("Escape")
         finally:
             run("xdotool", "mouseup", 1)
         until("Input cancellation failed", lambda: abs(mic()["gain"] - .51**3) < .004)
-        click_quick(350, 185)
-        until("Input picker mute failed", lambda: mic().get("muted"))
+        click_quick(420, 154)
+        until("Inline microphone mute failed", lambda: mic().get("muted"))
         assert matches_volume(100) and not status()["mixer"]["outputs"][0]["muted"]
-        editor["key"]("Escape")
-        capture("quick-input-muted", quick, 460, 324)
+        run("xdotool", "mousemove", "--window", quick, 10, 10)
+        capture("quick-input-muted", quick, 460, 362)
         with ExitStack() as capture_clients:
             for name, node, props in [("Call", "test-mic", ""), ("Recorder", output, "stream.capture.sink=true")]:
                 capture_clients.enter_context(audio["running"](["pw-cat", "--record", "--target", node,
                     *audio["PCM"], "--properties", f"{{ application.name={name} node.name={name} {props} }}",
                     "-"], stdout=subprocess.DEVNULL))
             until("Capture activity missing", lambda: len(status()["mixer"].get("capture_links", [])) == 2)
-            capture("quick-capture", quick, 460, 324, (107, 116, 1))
+            capture("quick-capture", quick, 460, 362, (107, 116, 1))
             editor["key"]("Escape")
             assert mic()["muted"]
         until("Capture activity remained", lambda: not status()["mixer"].get("capture_links"))
-        click_quick(420, 116)
+        click_quick(420, 154)
         until("Inline microphone unmute failed", lambda: mic().get("muted") is False)
         def mic_node(name):
             return any(n["type"] == "PipeWire:Interface:Node"
@@ -443,25 +471,25 @@ def main():
         click_quick(106, 116)
         time.sleep(.3)
         assert not mic_node("test"), "Opening the input picker activated the microphone"
-        click_quick(209, 225)
+        click_quick(209, 195)
         until("Microphone meter did not start", lambda: mic_node("test"))
         editor["key"]("Escape")
         until("Meter remained active on Escape", lambda: not mic_node("test"))
         click_quick(106, 116)
         time.sleep(.3)
-        click_quick(209, 225)
+        click_quick(209, 195)
         until("Microphone meter did not restart", lambda: mic_node("test"))
         time.sleep(.5)
         run("xdotool", "mousemove", 2550, 1550)
         run("import", "-window", quick, directory / "live-microphone.png")
         assert any(link["source"] == "test-mic" for link in status_mixer()["capture_links"])
         assert not mic_node("preview")
-        click_quick(212, 172)
+        click_quick(212, 243)
         until("Recording did not release its input", lambda: not mic_node("test"))
         assert not mic_node("preview"), "Microphone test played without a request"
         time.sleep(.4)
         run("import", "-window", quick, directory / "mic-ready.png")
-        click_quick(214, 235)
+        click_quick(214, 220)
         until("Playback stream missing", lambda: mic_node("preview"))
         assert not mic_node("test")
         peaks = audio["record_stereo_peak"](output, physical_ports=True)
@@ -469,13 +497,13 @@ def main():
         assert all(.12 < level < .15 for level in peaks), peaks
         until("Preview did not drain", lambda: not mic_node("preview"))
         time.sleep(.4)
-        click_quick(214, 235)
+        click_quick(214, 220)
         until("Could not replay the clip", lambda: mic_node("preview"))
         editor["key"]("Escape")
         until("Playback stayed active after cancellation", lambda: not mic_node("preview"))
         click_quick(106, 116)
         time.sleep(.3)
-        click_quick(209, 225)
+        click_quick(209, 195)
         until("Microphone test unavailable after replay", lambda: mic_node("test"))
         editor["key"]("Escape")
         until("Test microphone still active after closing", lambda: not mic_node("test"))
@@ -518,7 +546,7 @@ def main():
         editor["key"]("Escape")
         capture("mixer-routing", mixer_win, 820, 690, (233, 23, 1))
         previous = call("export")
-        run("xdotool", "mousemove", "--window", mixer_win, 320*scale, 170*scale, "click", 1)
+        run("xdotool", "mousemove", "--window", mixer_win, 320*scale, 136*scale, "click", 1)
         time.sleep(.25)
         capture("interface-input", win, 1180, 760)
         assert (directory / "interface-input.png").read_bytes() != (directory / "interface-linked.png").read_bytes()
@@ -529,26 +557,142 @@ def main():
             'media.class=Audio/Source audio.position=[ FL FR ] device.id=9004 object.linger=true }')
         until("Second mic missing", lambda: len(status_mixer().get("inputs", [])) == 2)
         capture("mixer-inputs", mixer_win, 820, 690, (233, 23, 1))
-        # Row mute must not switch the selected device or mute another input.
+        # Gain and mute on the second row must leave the default microphone alone.
         selected = status_mixer()["selected_input"]
         other = next(i["key"] for i in status_mixer()["inputs"] if i["key"] != selected)
+        original = mic()["gain"]
+
+        def other_gain(percent):
+            m = status_mixer()
+            gains = {i["key"]: i["gain"] for i in m["inputs"]}
+            return (m["selected_input"] == selected and gains[selected] == original
+                    and abs(gains[other] - (percent / 100)**3) < .004)
+
+        run("xdotool", "mousemove", "--window", mixer_win, 381*scale, 96*scale, "click", 1)
+        until("Gain changed the wrong input", lambda: other_gain(50))
+        editor["key"]("Right")
+        until("Keyboard changed the wrong input", lambda: other_gain(51))
+        editor["double_click"](mixer_win, 420*scale, 96*scale)
+        until("Input gain did not return to unity", lambda: other_gain(100))
+
         def only_other_muted():
             m = status_mixer()
             return m["selected_input"] == selected and {i["key"]: i["muted"] for i in m["inputs"]} == {
                 selected: False, other: True}
-        run("xdotool", "mousemove", "--window", mixer_win, 460*scale, 123*scale, "click", 1)
+        run("xdotool", "mousemove", "--window", mixer_win, 512*scale, 96*scale, "click", 1)
         until("Mute changed the wrong device", only_other_muted)
         editor["key"]("space")
         until("Keyboard unmute failed", lambda: all(i["muted"] is False for i in status_mixer()["inputs"]))
         assert status_mixer()["selected_input"] == selected
         # Moving straight out of the window can leave a delayed tooltip
         # over the microphone rows. Move across a neutral spot first.
-        run("xdotool", "mousemove", "--window", mixer_win, 406*scale, 159*scale,
+        run("xdotool", "mousemove", "--window", mixer_win, 406*scale, 132*scale,
             "click", 1, "mousemove", "--window", mixer_win, 10, 10)
         until("Mute all missed a microphone", lambda:
               len(status_mixer()["inputs"]) == 2 and all(i["muted"] for i in status_mixer()["inputs"]))
         capture("mixer-muted-inputs", mixer_win, 820, 690)
+        editor["key"]("space")
+        until("Unmute all missed a microphone", lambda: all(i["muted"] is False for i in status_mixer()["inputs"]))
+        assert other_gain(100), "Unmute all changed gain or selection"
+        time.sleep(.3)
+        editor["key"]("space")
+        until("Mute all did not return", lambda: all(i["muted"] for i in status_mixer()["inputs"]))
+
+        def check_scroll(name, x, y):
+            # Compare the name itself after the initial hover highlight has settled.
+            region = f"{48*scale}x{14*scale}+{(x-24)*scale}+{(y-7)*scale}"
+            def label():
+                return subprocess.check_output(["import", "-window", mixer_win, "-crop", region,
+                                                "-depth", "8", "rgb:-"], timeout=5)
+            run("xdotool", "mousemove", "--window", mixer_win, x*scale, y*scale)
+            time.sleep(.25)
+            start = label()
+            time.sleep(1)
+            run("import", "-window", mixer_win, directory / f"live-{name}-scroll.png")
+            assert label() != start, f"Long {name} name did not scroll on hover"
+            if name == "input":
+                previous = label()
+                def at_end():
+                    nonlocal previous
+                    time.sleep(.25)
+                    frame = label()
+                    paused = frame == previous and frame != start
+                    previous = frame
+                    return paused
+                until("No pause at the end of the device name", at_end)
+                time.sleep(.9)
+                assert previous == label(), "Device name reversed too soon"
+                run("import", "-window", mixer_win, directory / "live-input-end.png")
+                until("Device name did not scroll back", lambda: previous != label())
+            run("xdotool", "mousemove", "--window", mixer_win, 10, 10)
+
+        # Long labels and dB readouts must leave both gain and mute reachable.
+        config = json.loads(call("export"))
+        editor["configuration"](dict(config, playback_volume={"decibels": True},
+            endpoint_preferences={selected: {"alias": "Conference room desk microphone"}}))
+        capture("mixer-inputs-narrow", mixer_win, 480, 690)
+        capture("mixer-inputs-minimum", mixer_win, 360, 690)
+        check_scroll("input", 50, 62)
+        run("xdotool", "mousemove", "--window", mixer_win, 195*scale, 96*scale, "click", 1)
+        until("Narrow dB slider missed the headset", lambda: other_gain(50))
+        run("xdotool", "mousemove", "--window", mixer_win, 338*scale, 96*scale, "click", 1)
+        until("Narrow mute missed the headset", lambda: mic()["muted"] and
+              any(i["key"] == other and not i["muted"] for i in status_mixer()["inputs"]))
         editor["key"]("Escape")
+        editor["configuration"](dict(config, endpoint_preferences={
+            output: {"alias": "Conference room speakers and headphone amplifier"}}))
+        capture("mixer-long-output", mixer_win, 360, 690)
+        check_scroll("output-header", 137, 23)
+        run("xdotool", "mousemove", "--window", mixer_win, 127*scale, 23*scale,
+            "click", 1, "mousemove", "--window", mixer_win, 10, 10)
+        capture("mixer-long-output-menu", mixer_win, 360, 690)
+        check_scroll("output", 144, 93)
+        editor["key"]("Escape")
+        # Exercise the live measurement rows last. The DSP can stay connected
+        # in pass-through after a limiter is removed.
+        editor["configuration"](dict(config, output_limiters={output: -1.}))
+        until("Limiter did not engage", lambda: any(o["key"] == output and o.get("eq_sample_rate")
+              for o in status_mixer()["outputs"]))
+        capture("output-levels", mixer_win, 820, 690, (705, 615, 1))
+        editor["key"]("Escape")
+        # A flat curve has no saved override. Restoring defaults removes the entry.
+        flat_config = json.loads(call("export"))
+
+        def selected_band():
+            eq = json.loads(call("export")).get("output_equalizers", {}).get(output)
+            return eq["bands"][1] if eq else {}
+
+        def click_band(x, y):
+            run("xdotool", "mousemove", "--window", mixer_win, x*scale, y*scale,
+                "click", 1, "mousemove", "--window", mixer_win, 10, 10)
+            time.sleep(.25)
+
+        capture("band", mixer_win, 820, 690, (382, 347, 1))
+        run("xdotool", "mousemove", "--window", mixer_win, 145*scale, 561*scale)
+        time.sleep(.8)
+        capture("band-shape-hint", mixer_win, 820, 690, hover=(145, 561))
+        capture("band-shape", mixer_win, 820, 690, (145, 561, 1))
+        click_band(200, 303)
+        until("Shape menu did not select Low shelf", lambda: selected_band().get("shape") == "low_shelf")
+        editor["key"]("ctrl+z")
+        until("Shape undo failed", lambda: json.loads(call("export")) == flat_config)
+        capture("band-channel", mixer_win, 820, 690, (560, 561, 1))
+        click_band(608, 427)
+        until("Channel menu did not select Left", lambda: selected_band().get("channel") == "left")
+        click_band(560, 561)
+        click_band(608, 396)
+        until("Stereo did not restore linked processing", lambda: json.loads(call("export")) == flat_config)
+        click_band(107, 487)
+        until("Power did not bypass band 2", lambda: selected_band().get("enabled") is False)
+        capture("band-bypassed", mixer_win, 820, 690)
+        click_band(107, 487)
+        until("Power did not restore band 2", lambda: json.loads(call("export")) == flat_config)
+        capture("band-enabled", mixer_win, 820, 690)
+        capture("band-narrow", mixer_win, 480, 690)
+        capture("band-minimum", mixer_win, 360, 690)
+        capture("band-closed", mixer_win, 820, 690, (582, 487, 1))
+        editor["configuration"](config)
+        until("Limiter config did not restore", lambda: json.loads(call("export")) == config)
         call("next-output")
         until("Missing multichannel output", lambda: status_mixer()["selected_output"] == "test-io")
         capture("analyzer-surround", mixer_win, 820, 690, (76, 615, 1))

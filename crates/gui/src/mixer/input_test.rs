@@ -1,7 +1,8 @@
 //! Explicit, panel-scoped microphone test. PCM stays on a worker thread.
 //! Close capture before enabling playback so a test cannot feed back.
-use super::{PlaybackControls, column, controls, heading, palette, row, subdued};
+use super::{column, controls, heading, palette, row, subdued};
 use crate::service::State;
+use crate::volume::Volume;
 use anyhow::{Result, ensure};
 use gpui::{
     Context, Div, Entity, FocusHandle, Render, Task, Window, div, prelude::*, px, relative, rgb,
@@ -41,8 +42,8 @@ impl Session {
     }
 }
 
-pub(super) fn panel<V: PlaybackControls>(view: &V, input: &str, cx: &Context<V>) -> Div {
-    let mut panel = column().gap_1().p_1();
+pub(super) fn panel<V: Volume>(view: &V, input: &str, cx: &Context<V>) -> Div {
+    let panel = column().gap_1();
     if let Some(session) = view.popup().and_then(|p| p.test.as_ref()) {
         return panel.child(session.meter.clone()).child(
             controls::button("end-test", "End test and discard", cx, |v, w, _| {
@@ -59,10 +60,10 @@ pub(super) fn panel<V: PlaybackControls>(view: &V, input: &str, cx: &Context<V>)
         return div();
     };
     if !(1..=8).contains(&ep.channels) || ep.channels != ep.channel_positions.len() {
-        return panel.child(subdued("Test available for 1–8 named channels").text_xs());
+        return panel.child(super::menu::title("Test available for 1–8 named channels"));
     }
     let key = input.to_owned();
-    panel = panel.child(
+    panel.child(
         super::menu::detail("test-input", "Test microphone", cx, move |v, w, cx| {
             let state = v.playback_state();
             let Some(mixer) = &state.status.mixer else {
@@ -106,11 +107,12 @@ pub(super) fn panel<V: PlaybackControls>(view: &V, input: &str, cx: &Context<V>)
                 });
             }
         })
-        .tooltip(controls::hint(
-            "Start a live level meter and optional local recording",
-        )),
-    );
-    panel
+        .when(view.volume_drag().is_none(), |b| {
+            b.tooltip(controls::hint(
+                "Check the selected input level or record a local clip",
+            ))
+        }),
+    )
 }
 
 enum Reading {
@@ -291,24 +293,37 @@ fn run(
 
 impl Render for Meter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut panel = column().gap_1().px_1();
+        let mut panel = column().gap_1();
         let output = self.output.as_deref();
         match &self.reading {
-            Reading::Opening => panel.child(subdued("Opening microphone…")),
-            Reading::Failed(message) => panel.child(subdued(message.clone()).text_xs()),
-            Reading::Playing => panel.child(heading("Playing test…")),
+            Reading::Opening => panel.child(subdued("Opening microphone…").px_2()),
+            Reading::Failed(message) => panel.child(subdued(message.clone()).text_xs().px_2()),
+            Reading::Playing => panel.child(heading("Playing test…").px_2()),
             Reading::Ready { clipped, gap } => panel
                 .child(
-                    subdued(if *clipped && *gap {
-                        "Recorded · Clipped with gaps"
-                    } else if *gap {
-                        "Recorded · Audio had gaps"
-                    } else if *clipped {
-                        "Recorded · Clipped"
-                    } else {
-                        "Recorded · 3 s"
-                    })
-                    .text_xs(),
+                    row()
+                        .px_2()
+                        .text_xs()
+                        .child(
+                            subdued(if *clipped && *gap {
+                                "Clipped with gaps"
+                            } else if *gap {
+                                "Audio had gaps"
+                            } else if *clipped {
+                                "Clipped"
+                            } else {
+                                "Recorded · 3 s"
+                            })
+                            .flex_shrink_0(),
+                        )
+                        .child(
+                            subdued(format!("Through {}", output.unwrap_or_default()))
+                                .flex_1()
+                                .min_w_0()
+                                .text_right()
+                                .line_clamp(1)
+                                .text_ellipsis(),
+                        ),
                 )
                 .child(
                     controls::button("play-test", "Play recording", cx, |v, w, _| {
@@ -316,11 +331,6 @@ impl Render for Meter {
                         let _ = v.commands.try_send(Action::Play);
                     })
                     .text_center(),
-                )
-                .child(
-                    subdued(format!("Through {}", output.unwrap_or_default()))
-                        .text_xs()
-                        .truncate(),
                 ),
             Reading::Live {
                 peak,
@@ -341,6 +351,7 @@ impl Render for Meter {
                 panel = panel
                     .child(
                         row()
+                            .px_2()
                             .justify_between()
                             .child(
                                 heading(if *clipped { "Clipped" } else { "Input peak" })
@@ -362,26 +373,29 @@ impl Render for Meter {
                             ),
                     );
                 if let Some(seconds) = remaining {
-                    panel.child(heading(format!("Recording · {seconds} s")))
+                    panel.child(heading(format!("Recording · {seconds} s")).px_2())
                 } else if output.is_some() {
-                    panel
-                        .child(
-                            controls::button("record-test", "Record 3 seconds", cx, |v, w, _| {
-                                w.focus(&v.focus);
-                                let _ = v.commands.try_send(Action::Record);
-                            })
-                            .text_center(),
-                        )
-                        .child(
-                            subdued(if self.channels > 2 {
-                                "Local only · Records channels 1 and 2"
+                    panel.child(
+                        controls::button("record-test", "Record 3 seconds", cx, |v, w, _| {
+                            w.focus(&v.focus);
+                            let _ = v.commands.try_send(Action::Record);
+                        })
+                        .text_center()
+                        .tooltip(controls::tooltip(
+                            if self.channels > 2 {
+                                "Record channels 1 and 2 locally"
                             } else {
-                                "Local only · Deleted when the test ends"
-                            })
-                            .text_xs(),
-                        )
+                                "Record locally"
+                            },
+                            Some("The clip is discarded when the test ends"),
+                        )),
+                    )
                 } else {
-                    panel.child(subdued("Choose an output to record a test.").text_xs())
+                    panel.child(
+                        subdued("Choose an output to record a test.")
+                            .text_xs()
+                            .px_2(),
+                    )
                 }
             }
         }
