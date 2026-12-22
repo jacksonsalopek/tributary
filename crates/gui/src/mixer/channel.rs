@@ -229,7 +229,7 @@ impl ChannelMenu for View {
                 .as_ref()
                 .and_then(|m| m.applications.iter().position(|a| a.key == key))
         {
-            self.pane.mix().console_scroll.scroll_to_item(index + 1);
+            self.pane.mix_mut().console_scroll.reveal(index + 1);
         }
     }
 }

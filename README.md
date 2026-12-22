@@ -101,9 +101,17 @@ Use `tributaryctl help` for channel, source, monitor, and wire commands. PipeWir
 
 ## Mixing applications
 
-The mixer shows PipeWire playback apps and open desktop apps. An open app without a playback stream appears as **Idle**. Its controls become available when it starts a controllable stream. **Read-only** means PipeWire reports a stream without writable volume. Desktop discovery uses X11 window classes or the Wayland foreign toplevel list. On desktops that withhold that list, the mixer still shows playback streams.
+Mixer and Quick Mixer show the same PipeWire playback apps and open desktop apps. An open app without a playback stream appears as **Idle**. Its controls become available when it starts a controllable stream. **Read-only** means PipeWire reports a stream without writable volume. Desktop discovery uses X11 window classes or the Wayland foreign toplevel list. On desktops that withhold that list, both mixers still show playback streams.
 
-In **Settings → General**, enable [**Keep faders beside EQ**](docs/screenshots/mixer-compact.png) and click **Save** to keep the EQ and channels in one row as apps open. In [narrow windows](docs/screenshots/mixer-compact-menu.png), the arrows move above the fader. The default layout moves the faders below the EQ when space is limited. Scroll over the faders with the wheel, swipe horizontally, or use the arrows to reach more channels.
+In **Add Source**, **Running Applications** appears directly below **Input Devices**. It includes playback streams and open windows that match installed apps. Other apps appear under **Installed Applications**. Both lists update while you search.
+
+For a Steam game, search by its playback name (such as `MOUSE.exe`) or the title of a matching Steam shortcut. If a game pauses playback when you switch windows but keeps its `.exe` audio client connected, you can add it while it’s **Idle**. The source connects when playback resumes.
+
+Games that share a Wine or Proton launcher get separate controls and capture rules when they report different application names. An existing source saved for the shared launcher still matches all its streams. To capture just one game, replace that source with the game’s own entry.
+
+In **Settings → General**, enable [**Keep faders beside EQ**](docs/screenshots/mixer-compact.png) and click **Save** to keep the EQ and channels in one row as apps open. The default layout moves the faders below the EQ when space is limited.
+
+When more apps are open than fit, use the wheel over the faders, swipe on a trackpad or drag the scrollbar. The arrows move one channel at a time. Click the track to move a page. With the scrollbar focused, use Left and Right, Page Up and Page Down, or Home and End. In [narrow windows](docs/screenshots/mixer-compact-menu.png) with one inline fader, the scrollbar sits above it.
 
 Drag the divider between the EQ and the faders to give either side more room. Mixer remembers the fader width beside the graph and the fader height below it separately. With the divider focused, use the arrow keys to adjust it. Press Escape to cancel a drag or double-click the divider to reset the current layout.
 

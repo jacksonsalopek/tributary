@@ -1,5 +1,5 @@
 """Compare a deterministic, silent session to a separate capture on the same host."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import ctypes.util
 import json
 import math
@@ -63,6 +63,178 @@ def status_mixer():
     return json.loads(call("status"))["mixer"]
 
 
+@contextmanager
+def idle_game():
+    # Keep a client connected without creating a playback or recording node.
+    with tempfile.TemporaryDirectory() as config:
+        dropin = Path(config) / "pipewire/client.conf.d"
+        dropin.mkdir(parents=True)
+        (dropin / "game.conf").write_text("context.properties = { application.name = MOUSE.exe }")
+        with audio["running"](["pw-metadata", "-m"], stdout=subprocess.DEVNULL,
+                              env=dict(os.environ, XDG_CONFIG_HOME=config)):
+            yield
+
+
+def check_new_playback(win, scale, directory, device, silence):
+    # Open and filter Add Source before playback starts. Both games run under
+    # the same launcher and compatibility layer.
+    def click(window, x, y):
+        run("xdotool", "windowraise", window, "windowfocus", window,
+            "mousemove", "--window", window, x*scale, y*scale, "click", 1)
+
+    def play(name):
+        return audio["running"](["pw-cat", "--playback", *audio["PCM"],
+            "--properties", f"{{ node.name={name} application.name={name} "
+            "application.process.binary=wine64-preloader }", "-"], stdin=silence)
+
+    def selected():
+        mix = next(d for d in json.loads(call("export"))["devices"] if d["id"] == device)
+        return next((s for s in mix["sources"] if s["kind"]["type"] == "application"), None)
+
+    def captured_game():
+        state = json.loads(call("status"))
+        captured = {a["name"] for a in state["mixer"]["applications"]
+                    if any(s.get("capture_muted") for s in a["streams"])}
+        return f"{device}/{source['id']}" in state["live_routes"] and captured == {"MOUSE.exe"}
+
+    click(win, 274, 121)
+    run("xdotool", "type", "--delay", 40, "mouse.exe")
+    with play("Other.exe"), play("MOUSE.exe"):
+        until("Games missing from PipeWire endpoints", lambda: {"Other.exe", "MOUSE.exe"} <= {
+            e["name"] for e in json.loads(call("status"))["endpoints"]})
+        until("Games grouped behind one fader", lambda: {"Other.exe", "MOUSE.exe"} <= {
+            a["name"] for a in status_mixer()["applications"]})
+        mixer = editor["window"]()
+        # Exercise the first of the three visible faders, then return to
+        # the still-filtered source picker without reopening it.
+        def muted():
+            return {a["name"] for a in status_mixer()["applications"]
+                    if any(s["muted"] for s in a["streams"])}
+
+        time.sleep(.35)
+        run("import", "-window", win, directory / "live-new-source.png")
+        run("import", "-window", mixer, directory / "live-new-mixer.png")
+        click(mixer, 553, 573)
+        until("Mute did not isolate the selected game", lambda: muted() == {"MOUSE.exe"})
+        click(mixer, 553, 573)
+        until("Game stayed muted", lambda: not muted())
+        click(win, 190, 405)
+
+        source = until("Open picker missed the new application", selected)
+        assert source["kind"]["property"] == "name" and source["kind"]["value"] == "MOUSE.exe", source
+        until("Only the selected game should be captured and redirected", captured_game)
+        call("remove-route", device, source["id"])
+    until("Closed games remained in Mixer", lambda: len(status_mixer()["applications"]) == 1)
+
+    # Alt-tabbing can leave just the audio client. A source chosen then must
+    # wait for a stream and reconnect when the game resumes.
+    click(win, 274, 121)
+    run("xdotool", "type", "--delay", 40, "mouse.exe")
+    with idle_game():
+        until("Idle game missing", lambda: "MOUSE.exe" in status_mixer().get("idle_applications", []))
+        time.sleep(.35)
+        run("import", "-window", win, directory / "live-idle-source.png")
+        # Clear the filter and pick the first running app immediately below
+        # the single input. Installed apps must not displace the idle game.
+        editor["key"]("ctrl+a")
+        editor["key"]("BackSpace")
+        run("import", "-window", win, directory / "live-source-sections.png")
+        click(win, 190, 373)
+        source = until("Idle game missing from Add Source", selected)
+        assert source["kind"]["value"] == "MOUSE.exe", source
+        assert f"{device}/{source['id']}" not in json.loads(call("status"))["live_routes"]
+        with play("MOUSE.exe"):
+            until("Game did not reconnect after idle selection", captured_game)
+            assert "MOUSE.exe" not in status_mixer().get("idle_applications", [])
+        until("Game did not return to idle", lambda: "MOUSE.exe" in status_mixer().get("idle_applications", []))
+        call("remove-route", device, source["id"])
+    until("Disconnected game remained idle", lambda: "MOUSE.exe" not in status_mixer().get("idle_applications", []))
+
+
+def check_app_scrolling(win, scale, silence, capture, config):
+    # Distinct initials make it possible to follow the first and last strips.
+    with ExitStack() as players:
+        for letter in "ABCDEFGHIJK":
+            name = f"{letter}Player"
+            players.enter_context(audio["running"](["pw-cat", "--playback", "--target", output,
+                *audio["PCM"], "--properties",
+                f"{{ application.id={name} application.name={name} node.name={name} }}", "-"],
+                stdin=silence))
+        until("Mixer did not fill with players", lambda: len(status_mixer()["applications"]) == 12)
+        for mode in ("stacked", "inline"):
+            if mode == "inline":
+                config["preferences"]["inline_faders"] = True
+                editor["configuration"](config)
+            for width in (820, 740, 480):
+                capture(f"mixer-scroll-{mode}-{width}", win, width, 690)
+                if mode == "inline" and width == 820:
+                    exercise_scrollbar(win, scale)
+    until("Extra players did not exit", lambda: len(status_mixer()["applications"]) == 1)
+    config["preferences"]["inline_faders"] = False
+    editor["configuration"](config)
+
+
+def exercise_scrollbar(win, scale):
+    # Compare the app icons, not just the scrollbar position. A, B and C
+    # start in view. The last window should contain J, K and Player.
+    def mouse(x, y, *actions):
+        run("xdotool", "mousemove", "--window", win, x*scale, y*scale, *actions)
+
+    def icon(x):
+        area = f"{16*scale}x{16*scale}+{(x-8)*scale}+{541*scale}"
+        return subprocess.check_output(["import", "-window", win, "-crop", area,
+                                        "-depth", "8", "rgb:-"], timeout=5)
+
+    a, b, c = [icon(x) for x in (553, 637, 721)]
+    assert len({a, b, c}) == 3, "Expected three distinct visible faders"
+
+    def first(expected, action):
+        until(f"First app incorrect after {action}", lambda: icon(553) == expected)
+
+    mouse(610, 460, "click", 5)
+    first(b, "wheel step")
+    mouse(765, 390, "keydown", "Shift", "click", 5, "keyup", "Shift")
+    first(c, "Shift-wheel over the ruler")
+    mouse(525, 583, "click", 1)
+    first(b, "back button")
+    mouse(580, 583, "mousedown", 1)
+    try:
+        mouse(797, 455)
+        until("Dragging outside track left first fader unchanged", lambda: icon(553) != b)
+        editor["key"]("Escape")
+    finally:
+        run("xdotool", "mouseup", 1)
+    first(b, "cancelled drag")
+    mouse(580, 583, "mousedown", 1)
+    try:
+        mouse(797, 455)
+    finally:
+        run("xdotool", "mouseup", 1)
+    editor["key"]("Home")
+    first(a, "Home")
+    editor["key"]("Right")
+    first(b, "Right")
+    mouse(710, 583, "click", 1)
+    until("Track click did not page forward", lambda: icon(553) != b)
+    editor["key"]("Page_Up")
+    first(b, "Page Up")
+    editor["key"]("End")
+    assert all(abs(app["gain"]-1.) < .001 and not any(s["muted"] for s in app["streams"])
+               for app in status_mixer()["applications"]), "Scrolling changed playback"
+
+    def muted():
+        return {a["name"] for a in status_mixer()["applications"] if any(s["muted"] for s in a["streams"])}
+
+    mouse(721, 549, "click", 1)
+    until("Last fader did not control Player alone", lambda: muted() == {"Player"})
+    mouse(721, 549, "click", 1)
+    until("Last fader stayed muted", lambda: not muted())
+    mouse(570, 583, "click", 1)
+    editor["key"]("Home")
+    first(a, "return to start")
+    print("Mixer wheel, thumb, paging, cancellation and keyboard navigation passed", flush=True)
+
+
 def main():
     directory = Path(os.environ["TRIBUTARY_CAPTURE_DIR"])
     reference = os.getenv("TRIBUTARY_REFERENCE_DIR")
@@ -75,8 +247,9 @@ def main():
     directory.mkdir(parents=True)
     differences = []
 
-    def capture(name, win, width, height, click=None, hover=None):
-        run("xdotool", "windowmove", win, 0, 0, "windowsize", win, width*scale, height*scale,
+    def capture(name, win, width, height, click=None, hover=None, resize=True):
+        size = ["windowsize", win, width*scale, height*scale] if resize else []
+        run("xdotool", "windowmove", win, 0, 0, *size,
             "windowraise", win, "windowfocus", win)
         if click:
             x, y, button = click
@@ -119,6 +292,9 @@ def main():
     def status():
         return json.loads(call("status"))
 
+    def panel_height(height):
+        return f"HEIGHT={height*scale}" in run("xdotool", "getwindowgeometry", "--shell", quick)
+
     prefs = Path(os.environ["XDG_CONFIG_HOME"]) / "tributary/appearance.json"
     theme = os.getenv("TRIBUTARY_VISUAL_THEME", "dark")
     prefs.write_text(json.dumps(dict(system=False, mode="light" if theme == "light" else "dark",
@@ -134,9 +310,40 @@ def main():
             "--properties", "{ application.id=Player application.name=Player node.name=Player }", "-"],
             stdin=silence))
         until("Missing player", lambda: status()["mixer"]["applications"])
+        # The gallery is a separate X11 client without an audio session.
+        with audio["running"](["target/debug/tributary", "--gallery"]):
+            gallery = until("Missing gallery window", lambda: editor["window"]("Gallery"))
+            run("xdotool", "set_window", "--class", "org.example.Notebook", gallery)
+            with audio["running"](["target/debug/tributary", "--quick-mixer"]) as standalone:
+                quick = until("Missing standalone Quick Mixer", lambda: editor["window"]("Quick Mixer"))
+                run("xdotool", "windowmove", quick, 0, 0, "windowraise", quick, "windowfocus", quick)
+                until("Standalone Quick Mixer missed the idle app", lambda: panel_height(286))
+                capture("quick-standalone", quick, 460, 286)
+                # Use a synthetic node without writable channel volumes.
+                run("pw-cli", "create-node", "spa-node-factory",
+                    "{ factory.name=support.node.driver node.name=test-readonly application.name=Radio "
+                    "media.class=Stream/Output/Audio node.autoconnect=false object.linger=true }")
+                def readonly_node():
+                    return next((n["id"] for n in audio["graph"]() if n["type"] == "PipeWire:Interface:Node"
+                                 and audio["properties"](n).get("node.name") == "test-readonly"), None)
+                node = until("Missing read-only fixture", readonly_node)
+                until("Quick Mixer missed the read-only app", lambda: panel_height(324))
+                assert len(status_mixer()["applications"]) == 1
+                capture("quick-read-only", quick, 460, 324)
+                run("pw-cli", "destroy", node)
+                until("Quick Mixer kept a closed read-only app", lambda: panel_height(286))
+                with idle_game():
+                    until("Missing idle game client", lambda: "MOUSE.exe" in status_mixer().get("idle_applications", []))
+                    until("Quick Mixer missed the idle game", lambda: panel_height(324))
+                    run("import", "-window", quick, directory / "live-idle-game.png")
+                until("Quick Mixer kept a closed game", lambda: panel_height(286))
+                editor["key"]("Escape")
+                assert standalone.wait(timeout=5) == 0
         stack.enter_context(audio["running"](["target/debug/tributary", "--mixer"]))
         win = until("Missing Mixer", editor["window"])
         capture("mixer", win, 820, 690)
+        check_app_scrolling(win, scale, silence, capture, json.loads(call("export")))
+        run("xdotool", "windowsize", win, 820*scale, 690*scale)
         def device_click(x, y):
             run("xdotool", "mousemove", "--window", win, x*scale, y*scale,
                 "click", 1, "mousemove", "--window", win, 10, 10)
@@ -302,6 +509,31 @@ def main():
         run("target/debug/tributary", "--quick-mixer")
         quick = until("Missing Quick Mixer", lambda: editor["window"]("Quick Mixer"))
         capture("quick", quick, 460, 248)
+        run("target/debug/tributary", "--quick-mixer")
+        assert editor["window"]("Quick Mixer") == quick
+        # Give the private Mixer window a second app's desktop identity. The
+        # open panel should grow, and the same idle app should have a strip.
+        run("xdotool", "set_window", "--class", "org.example.Notebook", win)
+        until("Quick Mixer missed the idle app", lambda: panel_height(286))
+        capture("quick-idle", quick, 460, 286)
+        assert (directory / "quick-idle.png").read_bytes() == (directory / "quick-standalone.png").read_bytes()
+        capture("quick-idle-narrow", quick, 360, 286)
+        capture("mixer-idle", win, 820, 690)
+        until("Quick Mixer remained open", lambda: not editor["window"]("Quick Mixer"))
+        run("target/debug/tributary", "--quick-mixer")
+        quick = until("Quick Mixer did not reopen", lambda: editor["window"]("Quick Mixer"))
+        run("xdotool", "windowmove", quick, 0, 0, "windowraise", quick, "windowfocus", quick)
+        until("Quick Mixer lost the existing idle app", lambda: panel_height(286))
+        with audio["running"](["pw-cat", "--playback", "--target", output, *audio["PCM"],
+            "--properties", "{ application.id=org.example.Notebook application.name=Notebook node.name=Notebook }", "-"],
+            stdin=silence):
+            until("Notebook playback missing", lambda: len(status_mixer()["applications"]) == 2)
+            capture("quick-playing", quick, 460, 286, resize=False)
+            assert (directory / "quick-idle.png").read_bytes() != (directory / "quick-playing.png").read_bytes()
+            assert panel_height(286), "Quick Mixer duplicated the playing app"
+        until("Notebook playback remained", lambda: len(status_mixer()["applications"]) == 1)
+        run("xdotool", "set_window", "--class", "audio.fluid.Tributary", win)
+        until("Quick Mixer kept a closed app", lambda: panel_height(248))
         capture("quick-menu", quick, 460, 248, (418, 156, 1))
         editor["key"]("Escape")
         def click_quick(x, y):
@@ -386,8 +618,7 @@ def main():
         until("App destination did not persist", lambda:
               json.loads(call("export")).get("application_outputs", {}).get(player) == output)
         choose(75)
-        until("Panel did not expand for the stream", lambda:
-              f"HEIGHT={286*scale}" in run("xdotool", "getwindowgeometry", "--shell", quick))
+        until("Panel did not expand for the stream", lambda: panel_height(286))
         capture("quick-stream", quick, 460, 286)
         click_quick(379, 194)
         until("Stream mute failed", muted)
@@ -524,6 +755,7 @@ def main():
         win = until("Missing Routing", lambda: editor["window"]("Routing"))
         capture("routing", win, 1180, 760)
         capture("patchbay", win, 480, 690)
+        check_new_playback(win, scale, directory, device, silence)
         run("pw-cli", "create-node", "adapter",
             '{ factory.name=support.null-audio-sink node.name=test-io node.description="Console" '
             'media.class=Audio/Sink audio.position=[ FL FR RL RR ] audio.channels=4 device.id=9003 '

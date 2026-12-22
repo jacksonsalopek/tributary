@@ -60,6 +60,10 @@ pub struct MixerState {
     #[serde(default)]
     pub can_set_pause_on_unplug: bool,
     pub applications: Vec<PlaybackApp>,
+    /// Connected audio clients identifiable by application.name with no
+    /// playback stream. These names have no live controls or ports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle_applications: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +249,21 @@ mod tests {
         for gain in [0.00001, 0.314159, 1.01, MAX_PLAYBACK_GAIN] {
             assert!((desktop_gain(desktop_percent(gain)) - gain).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn idle_application_names_are_optional_and_separate_from_playback() {
+        let mut mixer: MixerState =
+            serde_json::from_str(r#"{"outputs":[],"applications":[]}"#).unwrap();
+        assert!(mixer.idle_applications.is_empty());
+        mixer.idle_applications.push("Game.exe".into());
+        let mut json = serde_json::to_value(&mixer).unwrap();
+        assert_eq!(
+            serde_json::from_value::<MixerState>(json.clone()).unwrap(),
+            mixer
+        );
+        json["idle_applications"] = serde_json::json!([42]);
+        assert!(serde_json::from_value::<MixerState>(json).is_err());
     }
 
     #[test]

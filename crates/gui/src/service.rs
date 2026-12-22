@@ -40,6 +40,13 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn idle_applications(&self) -> &[String] {
+        self.status
+            .mixer
+            .as_ref()
+            .map_or(&[], |m| &m.idle_applications)
+    }
+
     pub fn show_input_picker(&self) -> bool {
         self.status.mixer.as_ref().is_some_and(|m| {
             !m.capture_links.is_empty()

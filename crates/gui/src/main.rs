@@ -17,6 +17,7 @@ mod portal;
 mod service;
 mod shortcuts;
 mod sidebar;
+mod steam;
 mod theme;
 mod ui;
 mod volume;
@@ -62,11 +63,42 @@ type Edit = Rc<dyn Fn(&mut View, &mut Window, &mut Context<View>) -> bool>;
 type TextEdit = Rc<dyn Fn(&mut View, String) -> bool>;
 struct Choice {
     name: String,
-    app: Option<app_icons::Identity>,
+    app: Option<app_picker::Application>,
     edit: Edit,
 }
 
-type Sections = Vec<(&'static str, Vec<Choice>)>;
+enum Sections {
+    Fixed(Vec<(&'static str, Vec<Choice>)>),
+    Sources {
+        pass_thru: Vec<Choice>,
+        inputs: Vec<Choice>,
+        upstream: Vec<Choice>,
+        apps: app_picker::Applications,
+    },
+}
+
+impl Sections {
+    fn groups(&self) -> Vec<(&'static str, &[Choice])> {
+        match self {
+            Self::Fixed(groups) => groups
+                .iter()
+                .map(|(name, entries)| (*name, entries.as_slice()))
+                .collect(),
+            Self::Sources {
+                pass_thru,
+                inputs,
+                upstream,
+                apps,
+            } => vec![
+                ("Pass-Thru", pass_thru),
+                ("Input Devices", inputs),
+                ("Running Applications", &apps.running),
+                ("Virtual Devices", upstream),
+                ("Installed Applications", &apps.installed),
+            ],
+        }
+    }
+}
 
 enum Dialog {
     Text {
@@ -162,10 +194,21 @@ impl View {
         let new = &state.status;
         // Keep both views on the same snapshot without rebuilding the
         // patchbay on every desktop fader or dynamic EQ measurement.
+        let endpoints_changed = !Arc::ptr_eq(old, new)
+            && (old.endpoints != new.endpoints
+                || self.state.idle_applications() != state.idle_applications());
+        if endpoints_changed
+            && let Some(Dialog::Picker {
+                sections: Sections::Sources { apps, .. },
+                ..
+            }) = &mut self.dialog
+        {
+            apps.refresh(&state, cx);
+        }
         let status_changed = !Arc::ptr_eq(old, new)
             && (old.connected != new.connected
                 || old.error != new.error
-                || old.endpoints != new.endpoints
+                || endpoints_changed
                 || match self.pane.kind() {
                     Workspace::Routing => old.live_routes != new.live_routes,
                     Workspace::Mixer => {
@@ -565,12 +608,16 @@ impl View {
     }
     fn monitor_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let choices = self.hardware_choices(id, EndpointKind::Output);
-        self.picker("Add Monitor", vec![("Output Devices", choices)], window, cx);
+        self.picker(
+            "Add Monitor",
+            Sections::Fixed(vec![("Output Devices", choices)]),
+            window,
+            cx,
+        );
     }
 
     fn source_picker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let hardware = self.hardware_choices(id, EndpointKind::Input);
-        let apps = app_picker::choices(id, &self.state.status.endpoints);
         let upstream = self
             .state
             .snapshot
@@ -596,20 +643,17 @@ impl View {
             .unwrap_or_default();
         self.picker(
             "Add Source",
-            vec![
-                (
-                    "Pass-Thru",
-                    vec![source_choice(
-                        id,
-                        "Pass-Thru".into(),
-                        SourceKind::PassThru,
-                        64,
-                    )],
-                ),
-                ("Input Devices", hardware),
-                ("Virtual Devices", upstream),
-                ("Applications", apps),
-            ],
+            Sections::Sources {
+                pass_thru: vec![source_choice(
+                    id,
+                    "Pass-Thru".into(),
+                    SourceKind::PassThru,
+                    64,
+                )],
+                inputs: hardware,
+                upstream,
+                apps: app_picker::Applications::new(id, &self.state, cx),
+            },
             window,
             cx,
         );
@@ -619,18 +663,19 @@ impl View {
 fn source_choice(id: &str, name: String, kind: SourceKind, count: usize) -> Choice {
     let id = id.to_owned();
     Choice {
-        app: app_icons::Identity::source(&kind, &name),
+        app: None,
         name: name.clone(),
-        edit: Rc::new(move |view, _, _| {
+        edit: Rc::new(move |view, _, cx| {
+            let label = if matches!(kind, SourceKind::Application { .. }) {
+                steam::title(&name, cx)
+            } else {
+                &name
+            };
             view.try_commit(
                 |config| {
                     let mix = config.device_mut(&id).ok_or("The mix is unavailable.")?;
-                    mix.sources.push(Source::new(
-                        name.clone(),
-                        kind.clone(),
-                        count,
-                        mix.channels.len(),
-                    ));
+                    mix.sources
+                        .push(Source::new(label, kind.clone(), count, mix.channels.len()));
                     Ok(())
                 },
                 None,
@@ -907,6 +952,9 @@ impl gpui::Render for View {
             .text_sm()
             .track_focus(&self.focus)
             .when(mixer, |root|root
+            .on_mouse_move(cx.listener(Self::move_channel_scroll))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_channel_scroll))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_channel_scroll))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_mixer_split))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_mixer_split))
             .on_mouse_move(cx.listener(Self::move_eq))
@@ -1051,7 +1099,7 @@ impl View {
 
     fn cancel_drag(&mut self) -> bool {
         let resized = match &mut self.pane {
-            Pane::Mixer(m) => m.mixer_split.cancel(),
+            Pane::Mixer(m) => m.console_scroll.cancel() || m.mixer_split.cancel(),
             Pane::Routing(r) => r.sidebar.cancel_resize(),
         };
         resized
@@ -1947,21 +1995,36 @@ impl View {
                     .max_h(px(360.))
                     .overflow_y_scroll();
                 let mut any = false;
-                for (index, (section, entries)) in sections.iter().enumerate() {
+                for (index, (section, entries)) in sections.groups().into_iter().enumerate() {
                     let filtered: Vec<_> = entries
                         .iter()
                         .enumerate()
-                        .filter(|(_, choice)| choice.name.to_lowercase().contains(&query))
+                        .filter_map(|(index, choice)| {
+                            let name = choice.name.as_str();
+                            let label = if choice.app.is_some() {
+                                steam::title(name, cx)
+                            } else {
+                                name
+                            };
+                            (query.is_empty()
+                                || label.to_lowercase().contains(&query)
+                                || (name != label && name.to_lowercase().contains(&query)))
+                            .then_some((index, choice, label))
+                        })
                         .collect();
                     if filtered.is_empty() {
                         continue;
                     }
                     any = true;
                     // The pass-through group contains just its namesake choice.
-                    let show_heading = entries.len() != 1 || entries[0].name != *section;
-                    let choices = filtered.into_iter().map(|(index, choice)| {
+                    let show_heading = section != "Pass-Thru";
+                    let choices = filtered.into_iter().map(|(index, choice, label)| {
                         let edit = choice.edit.clone();
-                        controls::action(("choice", index), cx, move |view, window, cx| {
+                        let id: gpui::ElementId = match &choice.app {
+                            Some(app) => app.id.clone().into(),
+                            None => ("choice", index).into(),
+                        };
+                        controls::action(id, cx, move |view, window, cx| {
                             if view.state.snapshot.as_ref().map(|_| view.state.generation)
                                 != Some(revision)
                             {
@@ -1983,9 +2046,16 @@ impl View {
                         .items_center()
                         .hover(|style| style.bg(rgb(palette().control)))
                         .when_some(choice.app.as_ref(), |row, app| {
-                            row.gap_2().child(app.icon(true))
+                            row.gap_2().child(app.identity.icon(!app.idle))
                         })
-                        .child(div().min_w_0().truncate().child(choice.name.clone()))
+                        .child(div().min_w_0().truncate().child(label.to_owned()))
+                        .when(
+                            choice.app.as_ref().is_some_and(|app| app.idle),
+                            |row| {
+                                row.child(div().flex_1())
+                                    .child(subdued("Idle").flex_shrink_0().text_xs())
+                            },
+                        )
                     });
                     list = list.child(
                         column()
@@ -1994,7 +2064,7 @@ impl View {
                             .flex_shrink_0()
                             .when(show_heading, |group| {
                                 group.child(
-                                    heading(*section)
+                                    heading(section)
                                         .text_xs()
                                         .text_color(rgb(palette().muted))
                                         .px_2()

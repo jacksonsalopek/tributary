@@ -5,6 +5,8 @@ pub(crate) mod balance;
 use balance::BalanceControl;
 pub(super) use balance::BalanceDrag;
 mod console;
+mod scroll;
+pub(super) use scroll::ConsoleScroll;
 mod split;
 pub(super) use split::MixerSplit;
 pub(super) mod menu;
@@ -104,13 +106,9 @@ impl View {
             .gap_2()
             .overflow_y_scroll();
         let mut master = bar(Edge::Top);
-        if let Some((mixer, config)) = self
-            .state
-            .status
-            .mixer
-            .as_ref()
-            .zip(self.state.snapshot.as_ref().map(|s| &s.config))
-        {
+        let status = self.state.status.clone();
+        let config = self.state.snapshot.as_ref().map(|s| s.config.clone());
+        if let Some((mixer, config)) = status.mixer.as_ref().zip(config.as_deref()) {
             if mixer.outputs.is_empty() {
                 body = body.child(subdued(
                     "Connect speakers or headphones to choose an output.",

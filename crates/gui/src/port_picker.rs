@@ -1,6 +1,6 @@
 //! Select hardware channels before committing a new source or monitor.
 //! Channel mapping remains editable through the usual patchbay cables.
-use super::{Choice, View};
+use super::{Choice, Sections, View};
 use gpui::{Context, Window};
 use std::rc::Rc;
 use tributary_sdk::{
@@ -149,7 +149,7 @@ impl Destination {
             } else {
                 format!("{mix} → {name}")
             },
-            sections,
+            Sections::Fixed(sections),
             win,
             cx,
         );
@@ -204,7 +204,7 @@ impl View {
                 .collect();
             self.picker(
                 "Choose a mix",
-                vec![("Virtual devices", choices)],
+                Sections::Fixed(vec![("Virtual devices", choices)]),
                 window,
                 cx,
             );

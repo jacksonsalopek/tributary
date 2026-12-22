@@ -534,6 +534,9 @@ impl Graph {
         if self.group_alerts.get() && self.is_alert(props) {
             return mixer::SYSTEM_SOUNDS.into();
         }
+        if let Some(name) = self.hosted_app_name(props) {
+            return format!("application.name:{name}");
+        }
         for key in [
             "application.flatpak.id",
             "application.id",
@@ -707,6 +710,7 @@ impl Graph {
             can_select_input: metadata.writable,
             outputs,
             applications,
+            idle_applications: self.index().idle_applications.clone(),
         }
     }
 
@@ -855,6 +859,67 @@ pub(super) fn display_name<'a>(props: &'a Properties, fallback: &'a str) -> &'a 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tributary_sdk::model::AppProperty;
+
+    #[test]
+    fn games_use_their_own_names_for_mixing_and_capture() {
+        let mut graph = Graph::default();
+        graph.clients.insert(
+            7,
+            Properties::from([(
+                "application.process.binary".into(),
+                "wine64-preloader".into(),
+            )]),
+        );
+        for (id, name) in [(10, "MOUSE.exe"), (11, "Other.exe"), (12, "MOUSE.exe")] {
+            graph.nodes.insert(
+                id,
+                Properties::from([
+                    ("media.class".into(), "Stream/Output/Audio".into()),
+                    ("node.name".into(), name.into()),
+                    ("application.name".into(), name.into()),
+                    ("client.id".into(), "7".into()),
+                ]),
+            );
+        }
+        assert_eq!(
+            graph.app_key(&graph.nodes[&10]),
+            "application.name:MOUSE.exe"
+        );
+        assert_ne!(
+            graph.app_key(&graph.nodes[&10]),
+            graph.app_key(&graph.nodes[&11])
+        );
+        let endpoint = &graph.endpoints()[0];
+        assert_eq!(endpoint.property, Some(AppProperty::Name));
+        assert_eq!(endpoint.value.as_deref(), Some("MOUSE.exe"));
+        assert_eq!(
+            graph.matching_streams(AppProperty::Name, "MOUSE.exe"),
+            &[10, 12]
+        );
+        assert_eq!(
+            graph.matching_streams(AppProperty::Binary, "wine64-preloader"),
+            &[10, 11, 12]
+        );
+
+        let client = graph.clients.get_mut(&7).unwrap();
+        client.insert(
+            "application.flatpak.id".into(),
+            "com.valvesoftware.Steam".into(),
+        );
+        client.insert("application.id".into(), "org.valvesoftware.steam".into());
+        assert_eq!(
+            graph.app_key(&graph.nodes[&10]),
+            "application.name:MOUSE.exe"
+        );
+        assert_eq!(graph.endpoints()[0].application_id, None);
+        let mut steam = graph.nodes[&10].clone();
+        steam.insert("application.name".into(), "Steam".into());
+        assert_eq!(
+            graph.app_key(&steam),
+            "application.flatpak.id:com.valvesoftware.Steam"
+        );
+    }
 
     #[test]
     fn app_identity_changes_only_for_explicit_opted_in_alert_roles() {

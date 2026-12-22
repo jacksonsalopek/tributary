@@ -5,6 +5,7 @@ use crate::{
         BalanceDrag, ChannelMenu, MuteIcon, PlaybackControls,
         balance::{self, BalanceControl},
         menu::{Menu, Menus, Popup},
+        running::{self, Channel, Desktop},
     },
     palette, row,
     service::{Command, Model, Playback, State},
@@ -23,6 +24,7 @@ pub(crate) const BASE_HEIGHT: f32 = 248.;
 pub(crate) struct Compact {
     extra_rows: usize,
     players: players::Players,
+    desktop: Option<Entity<Desktop>>,
     pub state: State,
     pub focus: FocusHandle,
     popup: Option<Popup>,
@@ -40,6 +42,7 @@ impl Compact {
         Self {
             extra_rows: 0,
             players: Default::default(),
+            desktop: None,
             state,
             focus: cx.focus_handle(),
             popup: None,
@@ -58,6 +61,7 @@ impl Compact {
         let state = model.attach(cx.weak_entity(), Self::receive);
         let mut panel = Self::new(state, cx);
         panel.model = Some(model);
+        panel.desktop = Some(Desktop::subscribe(cx));
         cx.observe_window_activation(window, |v, w, _| {
             if !w.is_window_active() {
                 v.cancel_volume();
@@ -151,7 +155,7 @@ impl Compact {
         }
     }
 
-    fn playback(&self, cx: &Context<Self>) -> Div {
+    fn playback(&self, rows: Vec<Option<Channel<'_>>>, cx: &Context<Self>) -> Div {
         let status = &self.state.status;
         let Some(mixer) = status.mixer.as_ref() else {
             return subdued(if self.state.reconnecting {
@@ -240,10 +244,10 @@ impl Compact {
             })
             .child(ui::separator(Axis::Horizontal))
             .child(heading("Applications"))
-            .when(mixer.applications.is_empty(), |c| {
-                c.child(subdued("No apps playing"))
+            .when(rows.is_empty(), |c| {
+                c.child(subdued("No open apps or playback"))
             })
-            .child(self.player_list(mixer, cx))
+            .child(self.player_list(rows, mixer, cx))
             .when_some(self.entry.as_ref(), |c, (_, input)| {
                 c.child(
                     row()
@@ -378,13 +382,20 @@ impl Volume for Compact {
 
 impl gpui::Render for Compact {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.volume.is_none() && self.balance.is_none() {
-            self.players.refresh(&self.state);
-        }
-        self.fit_panel(window);
         self.reconcile_input_test();
         self.begin_popovers();
-        let body = self.playback(cx);
+        let desktop = self
+            .desktop
+            .as_ref()
+            .map_or(&[][..], |d| d.read(cx).apps.as_slice());
+        let rows = self.players.refresh(
+            &self.state,
+            desktop,
+            cx.try_global(),
+            self.volume.is_some() || self.balance.is_some(),
+        );
+        let body = self.playback(rows, cx);
+        self.fit_panel(window);
         self.end_popovers();
         let root = column()
             .size_full()

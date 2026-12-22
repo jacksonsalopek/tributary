@@ -4,47 +4,57 @@ use super::*;
 use crate::mixer::menu;
 use std::collections::HashMap;
 use tributary_sdk::{
-    mixer::{MixerState, PlaybackApp, PlaybackStream, persistent_app_key},
+    mixer::{MixerState, PlaybackApp, persistent_app_key},
     model::Config,
 };
 
 #[derive(Default)]
 pub(super) struct Players {
-    order: Vec<Playback>,
+    order: Vec<String>,
     expanded: Option<String>,
     scroll: gpui::ScrollHandle,
 }
 
 impl Players {
-    pub(super) fn refresh(&mut self, state: &State) {
-        self.order.clear();
+    pub(super) fn refresh<'a>(
+        &mut self,
+        state: &'a State,
+        desktop: &'a [running::App],
+        games: Option<&crate::steam::Games>,
+        dragging: bool,
+    ) -> Vec<Option<Channel<'a>>> {
         let Some(mixer) = &state.status.mixer else {
-            return;
+            self.order.clear();
+            return Vec::new();
         };
-        let pinned = |key: &str| {
-            state
-                .snapshot
-                .as_ref()
-                .is_some_and(|d| d.config.pinned_applications.contains(key))
-        };
-        let mut expanded = false;
-        for priority in [true, false] {
-            for app in mixer
-                .applications
-                .iter()
-                .filter(|a| pinned(&a.key) == priority)
-            {
-                self.order.push(Playback::Application(app.key.clone()));
-                if self.expanded.as_ref() == Some(&app.key) {
-                    expanded = true;
-                    self.order
-                        .extend(app.streams.iter().map(|s| Playback::Stream(s.key.clone())));
-                }
-            }
+        let pinned = state
+            .snapshot
+            .as_ref()
+            .map(|d| &d.config.pinned_applications);
+        let channels = running::channels(
+            mixer,
+            &state.status.endpoints,
+            desktop,
+            games,
+            self.expanded.as_deref(),
+            pinned,
+        );
+        if dragging {
+            // Keep gaps for vanished rows until release. A newly playing app
+            // must never replace a control under the pressed pointer.
+            let mut current: HashMap<_, _> = channels.into_iter().map(|c| (c.id(), c)).collect();
+            return self.order.iter().map(|id| current.remove(id)).collect();
         }
-        if !expanded {
+        self.order.clear();
+        self.order.extend(channels.iter().map(Channel::id));
+        if self
+            .expanded
+            .as_ref()
+            .is_some_and(|key| !mixer.applications.iter().any(|a| &a.key == key))
+        {
             self.expanded = None;
         }
+        channels.into_iter().map(Some).collect()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -52,27 +62,13 @@ impl Players {
     }
 }
 
-enum Player<'a> {
-    App(&'a PlaybackApp),
-    Stream(usize, &'a PlaybackStream),
-}
-
 impl Compact {
     pub(super) fn player_list(
         &self,
+        rows: Vec<Option<Channel<'_>>>,
         mixer: &MixerState,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let apps: HashMap<_, _> = mixer.applications.iter().map(|a| (&a.key, a)).collect();
-        let streams: HashMap<_, _> = self
-            .players
-            .expanded
-            .as_ref()
-            .and_then(|k| apps.get(k))
-            .into_iter()
-            .flat_map(|a| a.streams.iter().enumerate())
-            .map(|(i, s)| (&s.key, (i, s)))
-            .collect();
         let top = (-self.players.scroll.offset().y / px(38.)).floor() as usize;
         let first = top.min(self.players.len().saturating_sub(6));
         let visible = first.saturating_sub(2)..first + 9;
@@ -81,49 +77,49 @@ impl Compact {
             .id("quick-players")
             .overflow_y_scroll()
             .track_scroll(&self.players.scroll)
-            .children(self.players.order.iter().enumerate().map(|(i, target)| {
-                // While dragging, keep empty slots where earlier players have
-                // disappeared. Never put a new control under a pressed pointer.
-                let player = if visible.contains(&i) {
-                    match target {
-                        Playback::Application(key) => apps.get(key).map(|a| Player::App(a)),
-                        Playback::Stream(key) => {
-                            streams.get(key).map(|(i, s)| Player::Stream(*i, s))
-                        }
-                        Playback::Output(_) | Playback::Input(_) => None,
-                    }
-                } else {
-                    None
-                };
+            .children(rows.into_iter().enumerate().map(|(i, channel)| {
                 let slot = div().h(crate::theme::metrics::CONTROL).flex_shrink_0();
-                slot.when_some(player, |d, player| {
-                    d.child(self.player_row(player, target, mixer, cx))
+                slot.when_some(channel.filter(|_| visible.contains(&i)), |d, channel| {
+                    d.child(self.player_row(channel, mixer, cx))
                 })
             }))
     }
 
     fn player_row(
         &self,
-        player: Player<'_>,
-        target: &Playback,
+        player: Channel<'_>,
         mixer: &MixerState,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let (key, name, muted, slider) = match player {
-            Player::App(a) => (
-                &a.key,
-                a.name.clone(),
+        let id = gpui::SharedString::from(player.id());
+        let unavailable = |name: &str, status: &'static str| {
+            row()
+                .id(id.clone())
+                .h_full()
+                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                .child(subdued(status).flex_shrink_0().text_xs())
+        };
+        let (target, name, muted, slider) = match player {
+            Channel::Idle { name, .. } => {
+                return unavailable(crate::steam::title(name, cx), "Idle");
+            }
+            Channel::ReadOnly(e) => {
+                return unavailable(crate::steam::title(&e.name, cx), "Read-only");
+            }
+            Channel::App(a, _) => (
+                Playback::Application(a.key.clone()),
+                crate::steam::title(&a.name, cx).to_owned(),
                 a.muted(),
                 self.app_slider(a, Axis::Horizontal, cx),
             ),
-            Player::Stream(i, s) => {
+            Channel::Stream(i, s) => {
                 let title = if s.name.is_empty() || s.name == "-" {
                     format!("Stream {}", i + 1)
                 } else {
                     s.name.clone()
                 };
                 (
-                    &s.key,
+                    Playback::Stream(s.key.clone()),
                     title,
                     s.muted,
                     self.stream_slider(s, Axis::Horizontal, cx),
@@ -131,8 +127,8 @@ impl Compact {
             }
         };
         row()
-            .id(gpui::SharedString::from(key.clone()))
-            .when(matches!(player, Player::Stream(..)), |r| {
+            .id(id)
+            .when(matches!(player, Channel::Stream(..)), |r| {
                 r.bg(rgb(palette().card)).rounded_md()
             })
             .child(
@@ -140,7 +136,7 @@ impl Compact {
                     .w(px(100.))
                     .min_w_0()
                     .truncate()
-                    .when(matches!(player, Player::Stream(..)), |d| d.pl_2())
+                    .when(matches!(player, Channel::Stream(..)), |d| d.pl_2())
                     .child(name.clone()),
             )
             .child(slider)
@@ -157,10 +153,11 @@ impl Compact {
                     })
                 },
                 || match player {
-                    Player::Stream(_, stream) => {
+                    Channel::Stream(_, stream) => {
                         self.stream_settings(stream, mixer, cx).w(px(252.))
                     }
-                    Player::App(app) => self.quick_app_menu(app, mixer, cx),
+                    Channel::App(app, _) => self.quick_app_menu(app, mixer, cx),
+                    Channel::Idle { .. } | Channel::ReadOnly(_) => unreachable!(),
                 },
             ))
     }
@@ -235,13 +232,7 @@ impl ChannelMenu for Compact {
 
     fn expand_app(&mut self, key: &str, expanded: bool) {
         self.players.expanded = expanded.then(|| key.to_owned());
-        if expanded
-            && let Some(i) = self
-                .players
-                .order
-                .iter()
-                .position(|t| matches!(t,Playback::Application(k) if k == key))
-        {
+        if expanded && let Some(i) = self.players.order.iter().position(|id| id == key) {
             self.players.scroll.scroll_to_item(i + 1);
         }
     }

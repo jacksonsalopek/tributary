@@ -14,10 +14,9 @@ pub(super) enum Pane {
 }
 
 pub(super) struct Mixing {
-    pub(super) console_scroll: gpui::ScrollHandle,
+    pub(super) console_scroll: mixer::ConsoleScroll,
     pub(super) mixer_split: mixer::MixerSplit,
-    pub(super) running_apps: Vec<mixer::running::App>,
-    _running_task: gpui::Task<()>,
+    pub(super) desktop: Entity<mixer::running::Desktop>,
     pub(super) expanded_playback_app: Option<String>,
     pub(super) eq: equalizer::Editor,
     pub(super) eq_curves: Entity<equalizer::CurveLayer>,
@@ -42,33 +41,11 @@ impl Pane {
     pub fn new(kind: Workspace, cx: &mut Context<View>) -> Self {
         match kind {
             Workspace::Mixer => {
-                let running_task = {
-                    let (sender, receiver) = async_channel::bounded(1);
-                    let running = cx.background_spawn(mixer::running::watch(
-                        sender,
-                        cx.compositor_name() == "Wayland",
-                    ));
-                    cx.spawn(async move |view, cx| {
-                        let _running = running;
-                        while let Ok(apps) = receiver.recv().await {
-                            if view
-                                .update(cx, |this, cx| {
-                                    this.pane.mix_mut().running_apps = apps;
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    })
-                };
                 let output_levels = cx.new(|_| equalizer::LevelPanel::default());
                 Self::Mixer(Box::new(Mixing {
-                    console_scroll: gpui::ScrollHandle::new(),
+                    console_scroll: Default::default(),
                     mixer_split: mixer::MixerSplit::new(cx),
-                    running_apps: Vec::new(),
-                    _running_task: running_task,
+                    desktop: mixer::running::Desktop::subscribe(cx),
                     expanded_playback_app: None,
                     eq: Default::default(),
                     eq_curves: cx.new(|_| Default::default()),
@@ -112,7 +89,9 @@ impl Pane {
 
     pub fn dragging(&self) -> bool {
         match self {
-            Self::Mixer(m) => m.eq.dragging() || m.mixer_split.resizing(),
+            Self::Mixer(m) => {
+                m.eq.dragging() || m.mixer_split.resizing() || m.console_scroll.dragging()
+            }
             Self::Routing(r) => r.sidebar.resizing(),
         }
     }

@@ -1,19 +1,18 @@
 use super::split::Limits;
 use super::*;
 use crate::theme::metrics::CONTROL;
-use crate::{EndpointKind, app_icons::Identity, volume::fader};
+use crate::{app_icons::Identity, volume::fader};
 use gpui::Axis;
-use std::collections::{HashMap, HashSet};
+use running::Channel;
 use tributary_sdk::{
     mixer::{MixerState, PlaybackApp, PlaybackStream},
     model::Config,
 };
 
 // Leave 15 px on either side of the 54 px handle.
-const STRIP: f32 = 84.;
+pub(super) const STRIP: f32 = 84.;
 const SCALE: f32 = 44.;
 pub(super) const FOOTER: f32 = 38.;
-const ARROW: f32 = 28.;
 
 pub(super) struct Layout {
     pub graph_width: Pixels,
@@ -33,9 +32,8 @@ impl Layout {
         // In automatic mode keep the EQ full-width on small windows.
         let beside =
             count > 0 && (inline || (natural <= inner * 0.47 && inner - natural >= px(600.)));
-        // Put navigation above the fader and omit the ruler when there
-        // isn't space for side buttons. Preserve the smallest EQ layout.
-        let minimum = natural.min(px(SCALE + STRIP + 2. * ARROW));
+        // Omit the ruler in the single-strip layout to preserve the smallest EQ.
+        let minimum = natural.min(px(SCALE + STRIP));
         if beside && inner < px(360.) + minimum {
             let graph_width = (inner - px(STRIP)).max(px(334.));
             let height = available.max(px(240.));
@@ -50,14 +48,8 @@ impl Layout {
             };
         }
         let target = (inner * 0.47).max(minimum).min(inner - px(360.));
-        let slots = ((target - px(SCALE + 2. * ARROW)) / px(STRIP))
-            .floor()
-            .max(1.);
-        let bank = if natural <= target {
-            natural
-        } else {
-            px(SCALE + 2. * ARROW + slots * STRIP)
-        };
+        let slots = ((target - px(SCALE)) / px(STRIP)).floor().max(1.);
+        let bank = natural.min(px(SCALE + slots * STRIP));
         let (graph_width, graph_height, width, height) = if beside {
             let h = available.max(px(240.));
             (inner - bank, h, bank, h)
@@ -160,23 +152,15 @@ fn strip(fader: Div, icon: impl IntoElement) -> Div {
         )
 }
 
-enum Channel<'a> {
-    App(&'a PlaybackApp),
-    Stream(usize, &'a PlaybackStream),
-    ReadOnly(&'a tributary_sdk::Endpoint),
-    Idle(&'a running::App),
-}
-
 fn visible_channels(
     count: usize,
     visible: usize,
     offset: Pixels,
     step: Pixels,
 ) -> std::ops::Range<usize> {
-    // Keep neighbors ready for wheel motion and expansion. Clamp to the
-    // remaining bank when a large group disappears while scrolled right.
-    let first = ((-offset / step).floor() as usize).min(count.saturating_sub(visible));
-    first.saturating_sub(2)..(first + visible + 3).min(count)
+    // Only the strips intersecting the viewport belong in the tab order.
+    let first = (offset / step).min(count.saturating_sub(visible) as f32);
+    first.floor() as usize..(first.ceil() as usize + visible).min(count)
 }
 
 impl View {
@@ -234,10 +218,11 @@ impl View {
     ) -> Div {
         let expanded = self.pane.mix().expanded_playback_app.as_ref() == Some(&app.key);
         let target = Playback::Application(app.key.clone());
-        let icon = self.channel_icon(&app.name, icon.mixer_icon(true), &target, app.muted(), cx);
+        let name = crate::steam::title(&app.name, cx);
+        let icon = self.channel_icon(name, icon.mixer_icon(true), &target, app.muted(), cx);
         let strip = strip(self.app_slider(app, Axis::Vertical, cx), icon)
             .when(expanded, |s| s.bg(rgb(palette().card)));
-        self.channel_menu(&app.name, target, strip, cx, || {
+        self.channel_menu(name, target, strip, cx, || {
             self.app_settings(app, expanded, output, mixer, cx)
         })
     }
@@ -274,36 +259,8 @@ impl View {
         strip(fader::idle(self.state.volume_preferences(), status), icon)
     }
 
-    fn scroll_button(
-        &self,
-        forward: bool,
-        step: Pixels,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let (id, icon, hint) = if forward {
-            ("next-apps", icons::CHEVRON_RIGHT, "Next channels")
-        } else {
-            ("previous-apps", icons::CHEVRON_LEFT, "Previous channels")
-        };
-        icon_button(
-            id,
-            icon,
-            hint,
-            self.show_workspace_hints(),
-            cx,
-            move |v, _, _| {
-                let mut pos = v.pane.mix().console_scroll.offset();
-                pos.x = (pos.x + if forward { -step } else { step })
-                    .clamp(-v.pane.mix().console_scroll.max_offset().width, px(0.));
-                v.pane.mix().console_scroll.set_offset(pos);
-            },
-        )
-        .w(px(ARROW))
-        .h_full()
-    }
-
     pub(super) fn console(
-        &self,
+        &mut self,
         mixer: &MixerState,
         config: &Config,
         width: Pixels,
@@ -311,41 +268,14 @@ impl View {
         has_graph: bool,
         cx: &Context<Self>,
     ) -> (Layout, Div) {
-        let mut channels = Vec::new();
-        let mut represented = HashSet::new();
-        let mut playing = running::Playing::default();
-        let mut by_name = HashMap::new();
-        for app in &mixer.applications {
-            represented.insert(app.name.to_lowercase());
-            playing.application(app);
-            channels.push(Channel::App(app));
-            if self.pane.mix().expanded_playback_app.as_ref() == Some(&app.key) {
-                channels.extend(
-                    app.streams
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| Channel::Stream(i, s)),
-                );
-            }
-        }
-        for e in self
-            .state
-            .status
-            .endpoints
-            .iter()
-            .filter(|e| e.kind == EndpointKind::Application)
-        {
-            by_name.entry(e.name.as_str()).or_insert(e);
-            playing.endpoint(e);
-            if represented.insert(e.name.to_lowercase()) {
-                channels.push(Channel::ReadOnly(e));
-            }
-        }
-        for app in &self.pane.mix().running_apps {
-            if !playing.contains(app) {
-                channels.push(Channel::Idle(app));
-            }
-        }
+        let channels = running::channels(
+            mixer,
+            &self.state.status.endpoints,
+            &self.pane.mix().desktop.read(cx).apps,
+            cx.try_global(),
+            self.pane.mix().expanded_playback_app.as_deref(),
+            None,
+        );
         let count = channels.len();
         let mut layout = Layout::new(width, height, count, config.preferences.inline_faders);
         if has_graph {
@@ -363,6 +293,7 @@ impl View {
             .flex_shrink_0()
             .bg(rgb(palette().panel));
         if count == 0 {
+            self.pane.mix_mut().console_scroll.layout(&[], 1);
             return (
                 layout,
                 bank.justify_center()
@@ -372,62 +303,60 @@ impl View {
         // Keep whole channels visible. On the smallest displays the handle
         // itself supplies the scale.
         let compact = layout.beside && layout.width == px(STRIP);
-        let scale = !compact && (layout.width >= px(2. * (STRIP + ARROW) + SCALE) || layout.beside);
+        let scale = !compact && (layout.width >= px(2. * STRIP + SCALE) || layout.beside);
         let span = layout.width - px(if scale { SCALE } else { 0. });
         let overflow = span < px(STRIP * count as f32);
-        let side_arrows = overflow && !compact;
-        let available = span - px(if side_arrows { ARROW * 2. } else { 0. });
         let step = px(STRIP);
-        let visible = (available / step).floor().max(1.);
-        let range = visible_channels(
-            count,
-            visible as usize,
-            self.pane.mix().console_scroll.offset().x,
-            step,
-        );
-        let strips = channels.into_iter().enumerate().map(|(i, channel)| {
-            // Preserve each child's bounds for scroll_to_item, without building
-            // off-screen faders, icons, tooltips, and keyboard handlers.
-            if !range.contains(&i) {
-                return div().w(step).h_full().flex_shrink_0().into_any_element();
-            }
-            let strip = match channel {
-                Channel::App(app) => {
-                    let endpoint = by_name.get(app.name.as_str()).copied();
-                    let icon = Identity::playback(&app.name, endpoint);
-                    let output = config.application_outputs.get(&app.key).map(String::as_str);
-                    self.app_strip(app, icon, output, mixer, cx)
-                        .id(SharedString::from(app.key.clone()))
-                }
-                Channel::Stream(index, s) => self
-                    .stream_strip(s, index, mixer, cx)
-                    .id(SharedString::from(s.key.clone())),
-                Channel::ReadOnly(e) => self
-                    .idle_strip(&e.name, Identity::playback(&e.name, Some(e)), "Read-only")
-                    .id(SharedString::from(format!("endpoint-{}", e.node))),
-                Channel::Idle(app) => {
-                    let mut icon = Identity::playback(&app.name, None);
-                    icon.set_hints(Some(app.id.clone()), None);
-                    self.idle_strip(&app.name, icon, "Idle")
-                        .id(SharedString::from(format!("idle-{}", app.id)))
-                }
-            };
-            strip
-                .w(step)
-                .when(i > 0, |s| {
-                    // Keep every channel's center on the same pixel grid.
-                    s.relative().child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .h_full()
-                            .w(px(1.))
-                            .bg(gpui::Hsla::from(rgb(palette().border)).opacity(0.5)),
-                    )
-                })
-                .into_any_element()
-        });
+        let visible = (span / step).floor().max(1.) as usize;
+        let offset = self
+            .pane
+            .mix_mut()
+            .console_scroll
+            .layout(&channels, visible);
+        let range = visible_channels(count, visible, offset, step);
+        let start = step * range.start as f32 - offset;
+        let strips = channels
+            .into_iter()
+            .enumerate()
+            .take(range.end)
+            .skip(range.start)
+            .map(|(i, channel)| {
+                let id = SharedString::from(channel.id());
+                let strip = match channel {
+                    Channel::App(app, endpoint) => {
+                        let icon = Identity::playback(&app.name, endpoint);
+                        let output = config.application_outputs.get(&app.key).map(String::as_str);
+                        self.app_strip(app, icon, output, mixer, cx)
+                    }
+                    Channel::Stream(index, s) => self.stream_strip(s, index, mixer, cx),
+                    Channel::ReadOnly(e) => self.idle_strip(
+                        crate::steam::title(&e.name, cx),
+                        Identity::playback(&e.name, Some(e)),
+                        "Read-only",
+                    ),
+                    Channel::Idle { id, name } => {
+                        let mut icon = Identity::playback(name, None);
+                        icon.set_hints(Some(id.to_owned()), None);
+                        self.idle_strip(crate::steam::title(name, cx), icon, "Idle")
+                    }
+                };
+                strip
+                    .id(id)
+                    .w(step)
+                    .when(i > 0, |s| {
+                        // Keep every channel's center on the same pixel grid.
+                        s.relative().child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .h_full()
+                                .w(px(1.))
+                                .bg(gpui::Hsla::from(rgb(palette().border)).opacity(0.5)),
+                        )
+                    })
+                    .into_any_element()
+            });
         let ruler = || {
             div()
                 .w(px(SCALE))
@@ -438,71 +367,44 @@ impl View {
                 .child(fader::scale(layout.beside, config.playback_volume))
         };
         let bank = bank
-            .when(side_arrows, |r| {
-                r.child(self.scroll_button(false, step, cx).flex_grow())
-            })
+            .when(overflow, |r| r.justify_center())
             .when(scale && !layout.beside, |r| r.child(ruler()))
             .child(
                 row()
                     .id("console")
                     .gap_0()
-                    .when(side_arrows, |r| r.w(step * visible).flex_shrink_0())
-                    .when(!side_arrows, |r| r.flex_1())
+                    .w(step * visible as f32)
                     .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.pane.mix().console_scroll)
-                    .map(|mut r| {
-                        r.style().restrict_scroll_to_axis = Some(true);
-                        r
-                    })
-                    .when(overflow, |r| {
-                        r.on_scroll_wheel(cx.listener(
-                            |v, event: &gpui::ScrollWheelEvent, _, cx| {
-                                let delta = event.delta.pixel_delta(px(20.));
-                                // Native horizontal gestures are handled by GPUI.
-                                // A vertical mouse wheel should also page through apps.
-                                if delta.x == px(0.) {
-                                    let scroll = &v.pane.mix().console_scroll;
-                                    let mut pos = scroll.offset();
-                                    let amount = if event.delta.precise() {
-                                        delta.y
-                                    } else {
-                                        px(STRIP * f32::from(delta.y).signum())
-                                    };
-                                    let next =
-                                        (pos.x + amount).clamp(-scroll.max_offset().width, px(0.));
-                                    if next == pos.x {
-                                        return;
-                                    }
-                                    pos.x = next;
-                                    scroll.set_offset(pos);
-                                    cx.notify();
-                                }
-                                cx.stop_propagation();
-                            },
-                        ))
-                    })
-                    .children(strips),
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(
+                        row()
+                            .relative()
+                            .left(start)
+                            .gap_0()
+                            .h_full()
+                            .flex_shrink_0()
+                            .children(strips),
+                    ),
             )
-            .when(scale && layout.beside, |r| r.child(ruler()))
-            .when(side_arrows, |r| {
-                r.child(self.scroll_button(true, step, cx).flex_grow())
-            });
-        let bank = if overflow && compact {
-            column()
+            .when(scale && layout.beside, |r| r.child(ruler()));
+        let bank = if overflow {
+            let bar = self.channel_scrollbar(layout.width, cx);
+            let bank = bank.h(layout.height - px(scroll::BAR));
+            let group = column()
+                .id("channel-bank")
                 .gap_0()
                 .flex_shrink_0()
                 .w(layout.width)
                 .h(layout.height)
-                .child(
-                    row()
-                        .h(px(28.))
-                        .flex_shrink_0()
-                        .justify_around()
-                        .child(self.scroll_button(false, step, cx))
-                        .child(self.scroll_button(true, step, cx)),
-                )
-                .child(bank.h(layout.height - px(28.)))
+                .bg(rgb(palette().panel))
+                .on_scroll_wheel(cx.listener(Self::scroll_channels));
+            let group = if compact {
+                group.child(bar).child(bank)
+            } else {
+                group.child(bank).child(bar)
+            };
+            div().flex_shrink_0().child(group)
         } else {
             bank
         };
@@ -516,10 +418,10 @@ mod tests {
 
     #[test]
     fn large_banks_build_only_nearby_faders_and_clamp_after_removal() {
-        assert_eq!(visible_channels(500, 4, px(0.), px(150.)), 0..7);
-        assert_eq!(visible_channels(500, 4, px(-1501.), px(150.)), 8..17);
-        assert_eq!(visible_channels(8, 4, px(-1501.), px(150.)), 2..8);
-        assert_eq!(visible_channels(1, 1, px(0.), px(150.)), 0..1);
+        assert_eq!(visible_channels(500, 4, px(0.), px(84.)), 0..4);
+        assert_eq!(visible_channels(500, 4, px(841.), px(84.)), 10..15);
+        assert_eq!(visible_channels(8, 4, px(841.), px(84.)), 4..8);
+        assert_eq!(visible_channels(1, 1, px(0.), px(84.)), 0..1);
     }
 
     #[test]
@@ -527,7 +429,7 @@ mod tests {
         for width in [360., 480., 540., 620., 820., 1200., 1920.] {
             let l = Layout::new(px(width), px(690.), 128, true);
             assert!(l.beside && l.graph_width >= px(334.));
-            assert!(l.width == px(STRIP) || l.width >= px(SCALE + STRIP + 2. * ARROW));
+            assert!(l.width == px(STRIP) || l.width >= px(SCALE + STRIP));
             assert_eq!(l.scroll_row, l.graph_width + l.width > px(width - 26.));
         }
     }
@@ -539,12 +441,12 @@ mod tests {
         assert!(!narrow.scroll_row);
 
         let regular = Layout::new(px(740.), px(690.), 12, true);
-        let channels = regular.width - px(SCALE + 2. * ARROW);
-        assert_eq!(channels, narrow.width * 2.);
+        let channels = regular.width - px(SCALE);
+        assert_eq!(channels, narrow.width * 3.);
         assert!(!regular.scroll_row);
 
         let desktop = Layout::new(px(820.), px(690.), 12, true);
-        assert_eq!(desktop.width - px(SCALE + 2. * ARROW), narrow.width * 3.);
+        assert_eq!(desktop.width - px(SCALE), narrow.width * 3.);
 
         // Extra room belongs to the EQ when there is only one channel.
         let wide = Layout::new(px(1200.), px(690.), 1, true);

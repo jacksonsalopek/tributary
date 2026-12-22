@@ -233,6 +233,7 @@ struct GraphIndex {
     names: HashMap<String, u32>,
     ports: HashMap<u32, PortBank>,
     applications: HashMap<&'static str, HashMap<String, Vec<u32>>>,
+    idle_applications: Vec<String>,
 }
 
 #[derive(Default)]
@@ -268,6 +269,23 @@ impl Graph {
                     }
                 }
             }
+            // Proton can close playback on focus loss but keep the audio
+            // client open. Only expose executable names, not every helper,
+            // session manager or capture client as a possible source.
+            let playing = index.applications.get(AppProperty::Name.key());
+            index.idle_applications = self
+                .clients
+                .values()
+                .map(|client| prop(client, "application.name"))
+                .filter(|name| {
+                    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                        !stem.trim().is_empty() && ext.eq_ignore_ascii_case("exe")
+                    }) && !playing.is_some_and(|apps| apps.contains_key(*name))
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             for (&id, props) in &self.ports {
                 let Some(node) = number(props, "node.id") else {
                     continue;
@@ -327,6 +345,24 @@ impl Graph {
             .map_or("", |client| prop(client, key))
     }
 
+    // Wine and Proton give unrelated games the same process binary. Some
+    // clients also inherit Steam's desktop or Flatpak ID. Use the actual
+    // application name for both the fader and new capture rules. The index
+    // still matches existing explicit binary and Flatpak rules unchanged.
+    fn hosted_app_name<'a>(&'a self, props: &'a Properties) -> Option<&'a str> {
+        let name = self.application(props, AppProperty::Name);
+        if name.trim().is_empty() || is_steam(name) {
+            return None;
+        }
+        let binary = self.application(props, AppProperty::Binary);
+        (matches!(
+            binary,
+            "wine" | "wine64" | "wine-preloader" | "wine64-preloader"
+        ) || is_steam(self.application(props, AppProperty::Flatpak))
+            || is_steam(self.app_property(props, "application.id")))
+        .then_some(name)
+    }
+
     fn endpoints(&self) -> Vec<Endpoint> {
         let mut endpoints: Vec<_> = self
             .nodes
@@ -360,14 +396,19 @@ impl Graph {
                         }
                     }
                 };
-                let (property, value) =
+                let hosted =
+                    kind == EndpointKind::Application && self.hosted_app_name(props).is_some();
+                let (property, value) = if hosted {
+                    (Some(AppProperty::Name), Some(name.to_owned()))
+                } else {
                     [AppProperty::Flatpak, AppProperty::Binary, AppProperty::Name]
                         .into_iter()
                         .find_map(|property| {
                             let value = self.application(props, property);
                             (!value.is_empty()).then(|| (Some(property), Some(value.to_owned())))
                         })
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                };
                 let ports = self.ports(id, direction);
                 let channels = if ports.is_empty() {
                     number(props, "audio.channels").unwrap_or_default().min(64) as usize
@@ -412,8 +453,10 @@ impl Graph {
                 }
                 let hint = |key| {
                     let value = self.app_property(props, key);
-                    (kind == EndpointKind::Application && !value.is_empty())
-                        .then(|| value.to_owned())
+                    (kind == EndpointKind::Application
+                        && !value.is_empty()
+                        && !(hosted && is_steam(value)))
+                    .then(|| value.to_owned())
                 };
                 Some(Endpoint {
                     application_id: hint("application.id"),
@@ -476,6 +519,12 @@ fn would_cycle(source: u32, destination: u32, edges: &HashMap<u32, HashSet<u32>>
         }
     }
     false
+}
+
+fn is_steam(id: &str) -> bool {
+    id.eq_ignore_ascii_case("steam")
+        || id.eq_ignore_ascii_case("com.valvesoftware.Steam")
+        || id.eq_ignore_ascii_case("org.valvesoftware.Steam")
 }
 
 fn prop<'a>(props: &'a Properties, key: &str) -> &'a str {
@@ -1538,6 +1587,30 @@ fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_game_clients_never_create_playback_ports_or_duplicate_a_stream() {
+        let mut graph = Graph::default();
+        for (id, name) in [(1, "WirePlumber"), (2, "MOUSE.exe"), (3, "MOUSE.exe")] {
+            graph.clients.insert(
+                id,
+                Properties::from([("application.name".into(), name.into())]),
+            );
+        }
+        assert!(graph.endpoints().is_empty());
+        assert_eq!(graph.index().idle_applications, ["MOUSE.exe"]);
+        graph.nodes.insert(
+            4,
+            Properties::from([
+                ("node.name".into(), "Game".into()),
+                ("media.class".into(), "Stream/Output/Audio".into()),
+                ("client.id".into(), "2".into()),
+            ]),
+        );
+        graph.index.take();
+        assert!(graph.index().idle_applications.is_empty());
+        assert_eq!(graph.endpoints()[0].name, "MOUSE.exe");
+    }
 
     #[test]
     fn index_preserves_stream_order_and_client_fallback_across_reuse() {

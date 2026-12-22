@@ -92,6 +92,11 @@ pub(crate) fn scale(on_right: bool, prefs: VolumePreferences) -> Div {
                     if percent > 100. && percent < maximum && track.length < px(154.) {
                         continue;
                     }
+                    // At the shortest stacked split the scrollbar leaves
+                    // too little height for all four quarter-scale labels.
+                    if track.length < px(72.) && maximum > 100. && matches!(percent, 25. | 75.) {
+                        continue;
+                    }
                     label(
                         format!("{percent:.0}%"),
                         point(

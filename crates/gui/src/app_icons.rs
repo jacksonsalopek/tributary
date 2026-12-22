@@ -88,8 +88,15 @@ pub struct ApplicationIcon {
 }
 
 impl RenderOnce for ApplicationIcon {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pixels = (ICON_SIZE * window.scale_factor()).round().clamp(1., 256.) as u16;
+        if let Some(games) = cx.try_global::<crate::steam::Games>()
+            && let Some(game) = games
+                .find(&self.identity.rule)
+                .or_else(|| games.find(&self.identity.name))
+        {
+            self.identity.advertised_icon = Some(game.icon.clone());
+        }
         let revision = cx.global::<DesktopCatalog>().revision;
         let artwork = window
             .use_asset::<IconAsset>(&(self.identity, pixels, revision), cx)
@@ -149,13 +156,19 @@ pub fn start(cx: &mut App) {
     cx.set_global(DesktopCatalog::default());
     let monitor = gio::AppInfoMonitor::get();
     let (signal, changed) = async_channel::bounded(1);
+    let _ = signal.try_send(());
     monitor.connect_changed(move |_| {
         let _ = signal.try_send(());
     });
     cx.spawn(async move |cx| {
         let _monitor = monitor;
         while changed.recv().await.is_ok() {
+            let games = cx
+                .background_executor()
+                .spawn(async { crate::steam::Games::load() })
+                .await;
             cx.update(|cx| {
+                cx.set_global(games);
                 let catalog = cx.global_mut::<DesktopCatalog>();
                 catalog.catalog = Arc::default();
                 catalog.revision += 1;
@@ -251,7 +264,11 @@ impl Catalog {
         let roots = [gio::glib::user_data_dir()]
             .into_iter()
             .chain(gio::glib::system_data_dirs())
-            .chain(["/run/host/user-share".into(), "/run/host/share".into()]);
+            .chain([
+                "/run/host/user-share".into(),
+                "/run/host/share".into(),
+                crate::steam::flatpak_data(),
+            ]);
         let exported = exported_icon_dirs(roots, &theme);
         Self {
             apps,

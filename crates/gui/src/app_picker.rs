@@ -1,12 +1,17 @@
 //! Join active PipeWire streams with the installed application list.
-use super::{Choice, app_icons, source_choice};
+use super::{
+    Choice, Dialog, Sections, View, app_icons, mixer::running::Desktop, service::State,
+    source_choice,
+};
 use gio::prelude::*;
+use gpui::{Context, Entity, Subscription};
 use std::collections::{HashMap, HashSet};
 use tributary_sdk::{
     Endpoint, EndpointKind,
     model::{AppProperty, SourceKind},
 };
 
+#[derive(Clone)]
 struct Candidate {
     name: String,
     display_name: String,
@@ -95,14 +100,17 @@ impl Candidate {
     }
 }
 
-fn reconcile(mut running: Vec<Candidate>, installed: Vec<Candidate>) -> Vec<Candidate> {
+fn reconcile(
+    mut running: Vec<Candidate>,
+    installed: &[Candidate],
+) -> (Vec<Candidate>, Vec<Candidate>) {
     // One live source captures all matching streams. Keep its actual rule and widest channel bank.
     running.sort_by_key(|app| std::cmp::Reverse(app.channels));
     let mut claimed = HashSet::new();
     let mut streams = HashSet::new();
     let mut rows = Vec::new();
     for mut app in running {
-        if let Some(i) = app.matching_desktop(&installed) {
+        if let Some(i) = app.matching_desktop(installed) {
             if !claimed.insert(i) {
                 continue;
             }
@@ -117,57 +125,153 @@ fn reconcile(mut running: Vec<Candidate>, installed: Vec<Candidate>) -> Vec<Cand
         }
         rows.push(app);
     }
-    rows.extend(
-        installed
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, app)| (!claimed.contains(&i)).then_some(app)),
-    );
-    rows.sort_by_cached_key(|app| (app.display_name.to_lowercase(), app.desktop_id.clone()));
-    rows
+    let remaining = installed
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !claimed.contains(i))
+        .map(|(_, app)| app.clone())
+        .collect();
+    (rows, remaining)
 }
 
-pub fn choices(device: &str, endpoints: &[Endpoint]) -> Vec<Choice> {
-    let installed = gio::AppInfo::all()
-        .into_iter()
-        .filter_map(Candidate::installed)
+pub(super) struct Application {
+    pub id: gpui::SharedString,
+    pub identity: app_icons::Identity,
+    pub idle: bool,
+}
+
+pub(super) struct Applications {
+    device: String,
+    catalog: Vec<Candidate>,
+    desktop: Entity<Desktop>,
+    _watch: Subscription,
+    pub running: Vec<Choice>,
+    pub installed: Vec<Choice>,
+}
+
+impl Applications {
+    pub fn new(device: &str, state: &State, cx: &mut Context<View>) -> Self {
+        let desktop = Desktop::shared(cx);
+        let watch = cx.observe(&desktop, |view, _, cx| {
+            if let Some(Dialog::Picker {
+                sections: Sections::Sources { apps, .. },
+                ..
+            }) = &mut view.dialog
+            {
+                apps.refresh(&view.state, cx);
+                cx.notify();
+            }
+        });
+        // Enumerate and sort desktop files only once while this picker is open.
+        let mut catalog: Vec<_> = gio::AppInfo::all()
+            .into_iter()
+            .filter_map(Candidate::installed)
+            .collect();
+        catalog.sort_by_cached_key(|app| (app.display_name.to_lowercase(), app.desktop_id.clone()));
+        let mut apps = Self {
+            device: device.into(),
+            catalog,
+            desktop,
+            _watch: watch,
+            running: Vec::new(),
+            installed: Vec::new(),
+        };
+        apps.refresh(state, cx);
+        apps
+    }
+
+    pub fn refresh(&mut self, state: &State, cx: &gpui::App) {
+        let open = self
+            .desktop
+            .read(cx)
+            .apps
+            .iter()
+            .map(|app| app.id.as_str())
+            .collect();
+        (self.running, self.installed) = choices(&self.device, state, &self.catalog, &open);
+    }
+}
+
+fn choices(
+    device: &str,
+    state: &State,
+    catalog: &[Candidate],
+    open: &HashSet<&str>,
+) -> (Vec<Choice>, Vec<Choice>) {
+    let idle = state.idle_applications();
+    let running = state
+        .status
+        .endpoints
+        .iter()
+        .filter_map(Candidate::running)
+        .chain(idle.iter().map(|name| Candidate {
+            name: name.clone(),
+            display_name: name.clone(),
+            desktop_id: None,
+            icon: None,
+            property: AppProperty::Name,
+            value: name.clone(),
+            channels: 2,
+        }))
         .collect();
-    let running = endpoints.iter().filter_map(Candidate::running).collect();
-    let apps = reconcile(running, installed);
+    let (running, installed) = reconcile(running, catalog);
     let mut counts = HashMap::new();
-    for app in &apps {
+    for app in running.iter().chain(&installed) {
         *counts.entry(app.display_name.to_lowercase()).or_insert(0) += 1;
     }
-    apps.into_iter()
+    let choice = |app: Candidate, idle: bool| {
+        let duplicate = counts[&app.display_name.to_lowercase()] > 1;
+        let label = duplicate.then(|| {
+            let detail = match app.desktop_id.as_deref() {
+                Some(id) => id.trim_end_matches(".desktop"),
+                None if app.property == AppProperty::Name => "Active stream",
+                None => &app.value,
+            };
+            format!("{} · {detail}", app.display_name)
+        });
+        // Keep focus and pending clicks on the same rule when the list reorders.
+        let id = format!("{:?}", (app.property, &app.value, &app.desktop_id));
+        let kind = SourceKind::Application {
+            property: app.property,
+            value: app.value,
+            mute_when_capturing: true,
+        };
+        let mut identity = app_icons::Identity::source(&kind, &app.display_name).unwrap();
+        identity.set_hints(app.desktop_id, app.icon);
+        let mut choice = source_choice(device, app.display_name, kind, app.channels);
+        choice.app = Some(Application {
+            id: id.into(),
+            identity,
+            idle,
+        });
+        if let Some(label) = label {
+            choice.name = label;
+        }
+        choice
+    };
+    let mut running: Vec<_> = running
+        .into_iter()
         .map(|app| {
-            let duplicate = counts[&app.display_name.to_lowercase()] > 1;
-            let label = duplicate.then(|| {
-                let detail = match app.desktop_id.as_deref() {
-                    Some(id) => id.trim_end_matches(".desktop"),
-                    None if app.property == AppProperty::Name => "Active stream",
-                    None => &app.value,
-                };
-                format!("{} · {detail}", app.display_name)
-            });
-            let mut choice = source_choice(
-                device,
-                app.display_name,
-                SourceKind::Application {
-                    property: app.property,
-                    value: app.value,
-                    mute_when_capturing: true,
-                },
-                app.channels,
-            );
-            if let Some(identity) = &mut choice.app {
-                identity.set_hints(app.desktop_id, app.icon);
-            }
-            if let Some(label) = label {
-                choice.name = label;
-            }
-            choice
+            let is_idle = idle.contains(&app.name);
+            choice(app, is_idle)
         })
-        .collect()
+        .collect();
+    // Window IDs can move an existing desktop rule into the running group.
+    // Only PipeWire supplies new capture rules or replaces a desktop rule.
+    let mut remaining = Vec::new();
+    for app in installed {
+        if app
+            .desktop_id
+            .as_deref()
+            .is_some_and(|id| open.contains(id.trim_end_matches(".desktop")))
+        {
+            running.push(choice(app, true));
+        } else {
+            remaining.push(choice(app, false));
+        }
+    }
+    running.sort_by_cached_key(|row| row.name.to_lowercase());
+    (running, remaining)
 }
 
 #[cfg(test)]
@@ -200,10 +304,11 @@ mod tests {
 
     #[test]
     fn installed_app_and_live_name_stream_share_one_source_using_the_live_capture_rule() {
-        let rows = reconcile(
+        let (rows, installed) = reconcile(
             vec![stream("Waterfox", 1), stream("Waterfox", 6)],
-            vec![desktop("waterfox.desktop", "Waterfox", "waterfox-g")],
+            &[desktop("waterfox.desktop", "Waterfox", "waterfox-g")],
         );
+        assert!(installed.is_empty());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].desktop_id.as_deref(), Some("waterfox.desktop"));
         assert_eq!(rows[0].channels, 6);
@@ -212,40 +317,66 @@ mod tests {
     }
 
     #[test]
+    fn open_windows_and_idle_games_move_between_groups_without_duplicate_rules() {
+        use std::sync::Arc;
+        use tributary_sdk::mixer::MixerState;
+
+        let catalog = [
+            desktop("editor.desktop", "Editor", "editor"),
+            desktop("game.desktop", "MOUSE.exe", "mouse"),
+            desktop("player.desktop", "Player", "player"),
+        ];
+        let mut state = State::default();
+        Arc::make_mut(&mut state.status).mixer = Some(MixerState {
+            idle_applications: vec!["MOUSE.exe".into(), "Another.exe".into()],
+            ..Default::default()
+        });
+        let open = HashSet::from(["editor", "game", "unknown"]);
+        let (running, installed) = choices("mix", &state, &catalog, &open);
+        let names = |rows: &[Choice]| rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&running), ["Another.exe", "Editor", "MOUSE.exe"]);
+        assert!(running.iter().all(|row| row.app.as_ref().unwrap().idle));
+        assert_eq!(names(&installed), ["Player"]);
+
+        let (closed, restored) = choices("mix", &State::default(), &catalog, &HashSet::new());
+        assert!(closed.is_empty());
+        assert_eq!(names(&restored), ["Editor", "MOUSE.exe", "Player"]);
+        assert!(restored.iter().all(|row| !row.app.as_ref().unwrap().idle));
+        assert_eq!(
+            running[1].app.as_ref().unwrap().id,
+            restored[0].app.as_ref().unwrap().id
+        );
+    }
+
+    #[test]
     fn same_name_apps_stay_distinct_and_only_the_exact_running_desktop_is_replaced() {
-        let installed = || {
-            vec![
-                desktop("org.example.one.desktop", "Recorder", "one"),
-                desktop("org.example.two.desktop", "Recorder", "two"),
-            ]
-        };
+        let catalog = [
+            desktop("org.example.one.desktop", "Recorder", "one"),
+            desktop("org.example.two.desktop", "Recorder", "two"),
+        ];
         let mut active = stream("Recorder", 4);
         active.desktop_id = Some("org.example.two".into());
-        let rows = reconcile(vec![active], installed());
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].value, "one");
-        assert_eq!(rows[1].property, AppProperty::Name);
-        assert_eq!(rows[1].channels, 4);
-        let rows = reconcile(vec![stream("Recorder", 4)], installed());
+        let (running, installed) = reconcile(vec![active], &catalog);
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].value, "one");
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].property, AppProperty::Name);
+        assert_eq!(running[0].channels, 4);
+        let (running, installed) = reconcile(vec![stream("Recorder", 4)], &catalog);
         assert_eq!(
-            rows.len(),
-            3,
+            (running.len(), installed.len()),
+            (1, 2),
             "an ambiguous stream cannot identify either installed app"
         );
         let mut unknown = stream("Recorder", 2);
         unknown.desktop_id = Some("org.example.three".into());
-        assert_eq!(reconcile(vec![unknown], installed()).len(), 3);
+        let (running, installed) = reconcile(vec![unknown], &catalog);
+        assert_eq!((running.len(), installed.len()), (1, 2));
         let mut flatpak = stream("Recorder", 2);
         flatpak.property = AppProperty::Flatpak;
         flatpak.value = "org.example.third".into();
-        assert_eq!(
-            reconcile(
-                vec![flatpak],
-                vec![desktop("one.desktop", "Recorder", "one")]
-            )
-            .len(),
-            2
-        );
+        let (running, installed) = reconcile(vec![flatpak], &catalog[..1]);
+        assert_eq!((running.len(), installed.len()), (1, 1));
     }
 
     #[test]
@@ -260,9 +391,7 @@ mod tests {
         let entry = gio::DesktopAppInfo::from_keyfile(&keyfile).unwrap();
         let candidate = Candidate::installed(entry.upcast()).unwrap();
         assert_eq!(candidate.property, AppProperty::Name);
-        assert_eq!(
-            reconcile(vec![stream("Desk Recorder", 2)], vec![candidate]).len(),
-            1
-        );
+        let (running, installed) = reconcile(vec![stream("Desk Recorder", 2)], &[candidate]);
+        assert_eq!((running.len(), installed.len()), (1, 0));
     }
 }

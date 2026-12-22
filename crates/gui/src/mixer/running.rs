@@ -3,17 +3,155 @@
 use crate::{APP_ID, app_icons};
 use async_channel::Sender;
 use gio::prelude::*;
+use gpui::{AppContext, Context, Entity, Global, Task, WeakEntity};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::Duration,
 };
-use tributary_sdk::{Endpoint, EndpointKind, mixer::PlaybackApp};
+use tributary_sdk::{
+    Endpoint, EndpointKind,
+    mixer::{MixerState, PlaybackApp, PlaybackStream},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct App {
     pub id: String,
     pub name: String,
     aliases: Vec<String>,
+}
+
+// Share one desktop subscription across both mixers and Add Source.
+struct SharedDesktop(WeakEntity<Desktop>);
+impl Global for SharedDesktop {}
+
+pub(crate) struct Desktop {
+    pub apps: Vec<App>,
+    _watch: Task<()>,
+}
+
+impl Desktop {
+    pub fn shared<V: 'static>(cx: &mut Context<V>) -> Entity<Self> {
+        cx.try_global::<SharedDesktop>()
+            .and_then(|shared| shared.0.upgrade())
+            .unwrap_or_else(|| {
+                let desktop = cx.new(Self::new);
+                cx.set_global(SharedDesktop(desktop.downgrade()));
+                desktop
+            })
+    }
+
+    pub fn subscribe<V: 'static>(cx: &mut Context<V>) -> Entity<Self> {
+        let desktop = Self::shared(cx);
+        cx.observe(&desktop, |_, _, cx| cx.notify()).detach();
+        desktop
+    }
+
+    fn new(cx: &mut Context<Self>) -> Self {
+        let (sender, receiver) = async_channel::bounded(1);
+        let running = cx.background_spawn(watch(sender, cx.compositor_name() == "Wayland"));
+        let task = cx.spawn(async move |desktop, cx| {
+            let _running = running;
+            while let Ok(apps) = receiver.recv().await {
+                if desktop
+                    .update(cx, |this, cx| {
+                        this.apps = apps;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            apps: Vec::new(),
+            _watch: task,
+        }
+    }
+}
+
+pub(crate) enum Channel<'a> {
+    App(&'a PlaybackApp, Option<&'a Endpoint>),
+    Stream(usize, &'a PlaybackStream),
+    ReadOnly(&'a Endpoint),
+    Idle { id: &'a str, name: &'a str },
+}
+
+impl Channel<'_> {
+    pub fn id(&self) -> String {
+        match self {
+            Self::App(app, _) => app.key.clone(),
+            Self::Stream(_, stream) => stream.key.clone(),
+            Self::ReadOnly(endpoint) => format!("endpoint-{}", endpoint.node),
+            Self::Idle { id, .. } => format!("idle-{id}"),
+        }
+    }
+}
+
+/// Both mixers use the same membership and precedence. Pinning in Quick
+/// Mixer and expanding a stream group only affect that window's ordering.
+pub(crate) fn channels<'a>(
+    mixer: &'a MixerState,
+    endpoints: &'a [Endpoint],
+    desktop: &'a [App],
+    games: Option<&crate::steam::Games>,
+    expanded: Option<&str>,
+    pinned: Option<&BTreeSet<String>>,
+) -> Vec<Channel<'a>> {
+    let mut playing = Playing::default();
+    let mut represented = HashSet::new();
+    let mut by_name = HashMap::new();
+    for e in endpoints
+        .iter()
+        .filter(|e| e.kind == EndpointKind::Application)
+    {
+        by_name.entry(e.name.as_str()).or_insert(e);
+        playing.endpoint(e);
+        if let Some(game) = games.and_then(|g| g.find(&e.name)) {
+            playing.insert(&game.class);
+        }
+    }
+    let mut apps: Vec<_> = mixer.applications.iter().collect();
+    if let Some(pinned) = pinned.filter(|keys| !keys.is_empty()) {
+        apps.sort_by_key(|app| !pinned.contains(&app.key));
+    }
+    let mut channels = Vec::new();
+    for app in apps {
+        represented.insert(app.name.to_lowercase());
+        playing.application(app);
+        channels.push(Channel::App(app, by_name.get(app.name.as_str()).copied()));
+        if expanded == Some(&app.key) {
+            channels.extend(
+                app.streams
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Channel::Stream(i, s)),
+            );
+        }
+    }
+    for e in endpoints {
+        if e.kind == EndpointKind::Application && represented.insert(e.name.to_lowercase()) {
+            channels.push(Channel::ReadOnly(e));
+        }
+    }
+    for name in &mixer.idle_applications {
+        if represented.insert(name.to_lowercase()) {
+            playing.insert(name);
+            if let Some(game) = games.and_then(|g| g.find(name)) {
+                playing.insert(&game.class);
+            }
+            channels.push(Channel::Idle { id: name, name });
+        }
+    }
+    for app in desktop {
+        if !playing.contains(app) {
+            channels.push(Channel::Idle {
+                id: &app.id,
+                name: &app.name,
+            });
+        }
+    }
+    channels
 }
 
 fn normalize(id: &str) -> String {
@@ -23,7 +161,7 @@ fn normalize(id: &str) -> String {
 // Build this once per bank, instead of normalizing every pair of desktop
 // windows and audio streams during each fader redraw.
 #[derive(Default)]
-pub(super) struct Playing(HashSet<String>);
+struct Playing(HashSet<String>);
 
 impl Playing {
     fn insert(&mut self, name: &str) {
@@ -33,23 +171,21 @@ impl Playing {
         }
     }
 
-    pub(super) fn application(&mut self, app: &PlaybackApp) {
+    fn application(&mut self, app: &PlaybackApp) {
         self.insert(&app.name);
         if let Some((_, id)) = app.key.split_once(':') {
             self.insert(id);
         }
     }
 
-    pub(super) fn endpoint(&mut self, e: &Endpoint) {
-        if e.kind == EndpointKind::Application {
-            self.insert(&e.name);
-            for id in [&e.application_id, &e.value].into_iter().flatten() {
-                self.insert(id);
-            }
+    fn endpoint(&mut self, e: &Endpoint) {
+        self.insert(&e.name);
+        for id in [&e.application_id, &e.value].into_iter().flatten() {
+            self.insert(id);
         }
     }
 
-    pub(super) fn contains(&self, app: &App) -> bool {
+    fn contains(&self, app: &App) -> bool {
         self.0.contains(&normalize(&app.id))
             || self.0.contains(&normalize(&app.name))
             || app.aliases.iter().any(|id| self.0.contains(id))
@@ -101,7 +237,11 @@ impl Catalog {
                 continue;
             }
             let app = self.0.get(&key).cloned().unwrap_or_else(|| {
-                let label = id.rsplit('.').next().unwrap_or(&id);
+                let label = if crate::steam::is_executable(&id) {
+                    &id
+                } else {
+                    id.rsplit('.').next().unwrap_or(&id)
+                };
                 App {
                     name: label.to_owned(),
                     id,
@@ -118,7 +258,7 @@ impl Catalog {
     }
 }
 
-pub(crate) async fn watch(sender: Sender<Vec<App>>, wayland: bool) {
+async fn watch(sender: Sender<Vec<App>>, wayland: bool) {
     let catalog = Catalog::load();
     // Some compositors do not expose other windows. Live PipeWire streams
     // remain independently available through the audio service.
@@ -266,6 +406,106 @@ mod wayland {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unregistered_windows_keep_the_executable_name_until_playback_starts() {
+        let windows = Catalog::default().resolve(["Other.exe".into(), "MOUSE.exe".into()]);
+        assert_eq!(windows[0].name, "MOUSE.exe");
+        assert_eq!(windows[1].name, "Other.exe");
+        let idle = MixerState {
+            idle_applications: vec!["MOUSE.exe".into()],
+            ..Default::default()
+        };
+        assert_eq!(channels(&idle, &[], &[], None, None, None).len(), 1);
+        assert_eq!(channels(&idle, &[], &windows, None, None, None).len(), 2);
+        let mixer = MixerState {
+            applications: vec![PlaybackApp {
+                key: "application.name:MOUSE.exe".into(),
+                name: "MOUSE.exe".into(),
+                gain: 1.,
+                streams: vec![],
+            }],
+            ..Default::default()
+        };
+        let rows = channels(&mixer, &[], &windows, None, None, None);
+        assert!(matches!(
+            &rows[..],
+            [
+                Channel::App(..),
+                Channel::Idle {
+                    name: "Other.exe",
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn both_mixers_include_each_playing_read_only_and_idle_app_once() {
+        let app = |name: &str| PlaybackApp {
+            key: format!("application.id:{name}"),
+            name: name.into(),
+            gain: 1.,
+            streams: vec![],
+        };
+        let mixer = MixerState {
+            applications: vec![app("Browser"), app("Music")],
+            ..Default::default()
+        };
+        let endpoint = |name: &str, id: &str| Endpoint {
+            name: name.into(),
+            node: format!("{id}-node"),
+            application_id: Some(id.into()),
+            kind: EndpointKind::Application,
+            channels: 2,
+            channel_positions: vec![],
+            channel_names: vec![],
+            icon_name: None,
+            property: None,
+            value: None,
+        };
+        let endpoints = [
+            endpoint("Music", "org.example.Player"),
+            endpoint("Podcast", "org.example.Radio"),
+            endpoint("PODCAST", "org.example.Radio2"),
+            Endpoint {
+                kind: EndpointKind::Output,
+                ..endpoint("Speakers", "sink")
+            },
+        ];
+        let desktop = Catalog::default().resolve([
+            "Browser.desktop".into(),
+            "org.example.Player".into(),
+            "org.example.Radio".into(),
+            "org.example.Radio2".into(),
+            "Notebook".into(),
+        ]);
+        let pins = BTreeSet::from([
+            mixer.applications[1].key.clone(),
+            "application.id:Closed".into(),
+        ]);
+        let full = channels(&mixer, &endpoints, &desktop, None, None, None);
+        let quick = channels(&mixer, &endpoints, &desktop, None, None, Some(&pins));
+        for (rows, music) in [(&full, 1), (&quick, 0)] {
+            assert_eq!(rows.len(), 4);
+            assert!(
+                matches!(rows[music], Channel::App(a, Some(e)) if a.name == "Music" && e == &endpoints[0])
+            );
+            assert!(matches!(rows[1 - music], Channel::App(a, None) if a.name == "Browser"));
+            assert!(matches!(rows[2], Channel::ReadOnly(e) if e == &endpoints[1]));
+            assert!(matches!(
+                rows[3],
+                Channel::Idle {
+                    name: "Notebook",
+                    ..
+                }
+            ));
+        }
+        let silent = MixerState::default();
+        let idle = channels(&silent, &[], &desktop, None, None, None);
+        assert_eq!(idle.len(), desktop.len());
+        assert!(idle.iter().all(|row| matches!(row, Channel::Idle { .. })));
+    }
 
     #[test]
     fn only_open_apps_are_included_and_duplicate_windows_merge() {
