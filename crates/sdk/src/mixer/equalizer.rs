@@ -180,7 +180,7 @@ impl EqBand {
                 && d.range_db != 0.
         })
     }
-    /// Original RBJ response. For configured outputs use `eq.design.coefficients(band, rate)`.
+    /// Original RBJ response. For configured outputs use `eq.coefficients(band, rate)`.
     pub fn coefficients(&self, rate: u32) -> Biquad {
         let (s, c) = (TAU * (self.frequency / f64::from(rate)).min(0.49)).sin_cos();
         let alpha = s / (2. * self.q);
@@ -296,16 +296,23 @@ pub enum EqDesign {
 }
 
 impl EqDesign {
-    /// The same normalized coefficients drive the renderer, estimator, fitter and DSP.
+    /// Default coefficients for this design without an oversampling override.
     pub fn coefficients(self, band: &EqBand, rate: u32) -> Biquad {
+        self.coefficients_at(band, rate, self.processing_rate(rate))
+    }
+
+    fn coefficients_at(self, band: &EqBand, rate: u32, processing_rate: u32) -> Biquad {
+        // A saved pivot above the device's usable range stays at the same
+        // audible frequency when the internal rate changes.
+        let band = EqBand {
+            frequency: band.frequency.min(0.49 * f64::from(rate)),
+            ..*band
+        };
         match self {
-            Self::Classic => band.coefficients(rate),
-            Self::Matched | Self::Linear | Self::LinearHigh => matched::coefficients(band, rate),
-            Self::Natural => EqBand {
-                frequency: band.frequency.min(0.49 * f64::from(rate)),
-                ..*band
+            Self::Classic | Self::Natural => band.coefficients(processing_rate),
+            Self::Matched | Self::Linear | Self::LinearHigh => {
+                matched::coefficients(&band, processing_rate)
             }
-            .coefficients(self.processing_rate(rate)),
         }
     }
 
@@ -317,10 +324,56 @@ impl EqDesign {
     }
 }
 
+/// Internal sample-rate multiplier, serialized as the integer factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+#[repr(u32)]
+pub enum Oversampling {
+    X1 = 1,
+    X2 = 2,
+    X4 = 4,
+    X8 = 8,
+}
+
+impl Oversampling {
+    pub const ALL: [Self; 4] = [Self::X1, Self::X2, Self::X4, Self::X8];
+
+    /// Interpolation plus decimation delay in graph frames. Each successive
+    /// half-band pair runs at twice the input rate of the previous pair.
+    pub fn latency_frames(self) -> usize {
+        match self {
+            Self::X1 => 0,
+            Self::X2 => 80,
+            Self::X4 => 80 + 8,
+            Self::X8 => 80 + 8 + 4,
+        }
+    }
+}
+
+impl TryFrom<u32> for Oversampling {
+    type Error = &'static str;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|&f| f as u32 == value)
+            .ok_or("Choose an oversampling factor of 1, 2, 4 or 8")
+    }
+}
+
+impl From<Oversampling> for u32 {
+    fn from(value: Oversampling) -> Self {
+        value as u32
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Equalizer {
     #[serde(default)]
     pub design: EqDesign,
+    /// Absent keeps the design default (Natural Phase 4×, otherwise 1×).
+    /// Linear Phase retains this preference but always convolves at 1×.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oversampling: Option<Oversampling>,
     pub enabled: bool,
     pub bands: Vec<EqBand>,
     #[serde(default)]
@@ -334,7 +387,8 @@ pub struct Equalizer {
 pub struct StereoResponse {
     filters: Vec<(f64, EqChannel, Biquad)>,
     rate: u32,
-    design: EqDesign,
+    processing_rate: u32,
+    delay: usize,
     linear: Option<phase::Linear>,
 }
 
@@ -351,10 +405,7 @@ impl StereoResponse {
         let nyquist = f64::from(rate) / 2.;
         let amplitude = |hz| {
             if linked {
-                let z = Complex64::from_polar(
-                    1.,
-                    -TAU * hz / f64::from(response.design.processing_rate(rate)),
-                );
+                let z = Complex64::from_polar(1., -TAU * hz / f64::from(response.processing_rate));
                 return response
                     .filters
                     .iter()
@@ -420,7 +471,7 @@ impl StereoResponse {
         } else {
             self.matrix(hz)
         };
-        let delay = self.design.latency_frames();
+        let delay = self.delay;
         if delay != 0 {
             let phase = Complex64::from_polar(1., -TAU * cycles * delay as f64);
             for element in matrix.iter_mut().flatten() {
@@ -434,10 +485,7 @@ impl StereoResponse {
         let one = Complex64::new(1., 0.);
         let zero = Complex64::new(0., 0.);
         let mut matrix = [[one, zero], [zero, one]];
-        let z = Complex64::from_polar(
-            1.,
-            -TAU * hz / f64::from(self.design.processing_rate(self.rate).max(1)),
-        );
+        let z = Complex64::from_polar(1., -TAU * hz / f64::from(self.processing_rate.max(1)));
         for (_, channel, filter) in &self.filters {
             let h = filter.at_z(z);
             let [left, right] = &mut matrix;
@@ -487,6 +535,7 @@ impl From<EqPreset> for Equalizer {
         Self {
             // Presets stored by name predate selectable designs.
             design: EqDesign::Classic,
+            oversampling: None,
             enabled: true,
             preamp_db: 0.,
             auto_headroom: false,
@@ -499,6 +548,34 @@ impl From<EqPreset> for Equalizer {
     }
 }
 impl Equalizer {
+    /// Load preset bands while retaining the output's processing choices.
+    pub fn preset(&self, preset: EqPreset) -> Self {
+        Self {
+            oversampling: self.oversampling,
+            ..self.design.preset(preset)
+        }
+    }
+
+    pub fn effective_oversampling(&self) -> Oversampling {
+        self.design.oversampling(self.oversampling)
+    }
+
+    /// Rate in Hz for coefficients, response evaluation and dynamic detectors.
+    pub fn processing_rate(&self, rate: u32) -> u32 {
+        rate.saturating_mul(self.effective_oversampling() as u32)
+    }
+
+    /// Total processing delay in graph frames, including bypass.
+    pub fn latency_frames(&self) -> usize {
+        self.design.delay(self.oversampling)
+    }
+
+    /// Coefficients for the selected processing rate, given the device rate in Hz.
+    pub fn coefficients(&self, band: &EqBand, rate: u32) -> Biquad {
+        self.design
+            .coefficients_at(band, rate, self.processing_rate(rate))
+    }
+
     pub fn active(&self) -> bool {
         self.active_for_layout(true)
     }
@@ -510,7 +587,7 @@ impl Equalizer {
 
     /// Delayed modes retain their timing through Flat and bypass.
     pub fn needs_processor(&self, stereo: bool) -> bool {
-        self.design.latency_frames() != 0 || self.active_for_layout(stereo)
+        self.latency_frames() != 0 || self.active_for_layout(stereo)
     }
 
     pub fn stereo_response(&self, rate: u32, stereo: bool) -> StereoResponse {
@@ -528,14 +605,15 @@ impl Equalizer {
                 (
                     b.frequency.min(0.49 * f64::from(rate)),
                     b.channel,
-                    self.design.coefficients(b, rate),
+                    self.coefficients(b, rate),
                 )
             })
             .collect();
         let mut response = StereoResponse {
             filters,
             rate,
-            design: self.design,
+            processing_rate: self.processing_rate(rate),
+            delay: self.latency_frames(),
             linear: None,
         };
         response.linear = self
@@ -647,7 +725,7 @@ mod tests {
 
     #[test]
     fn filter_poles_stay_stable_at_parameter_limits() {
-        for rate in [44_100, 48_000, 96_000, 192_000] {
+        for rate in [44_100, 48_000, 96_000, 192_000, 384_000, 768_000, 1_536_000] {
             for shape in FilterShape::ALL {
                 for frequency in [20., 20_000.] {
                     for gain in [-18., 18.] {
@@ -656,12 +734,15 @@ mod tests {
                                 q,
                                 ..EqBand::new(shape, frequency, gain)
                             };
-                            let f = b.coefficients(rate);
-                            // Second-order Jury stability conditions for a monic denominator.
-                            assert!(
-                                1. + f.a1 + f.a2 > 0. && 1. - f.a1 + f.a2 > 0. && f.a2.abs() < 1.
-                            );
-                            assert!(f.response_db(frequency, rate).is_finite());
+                            for f in [b.coefficients(rate), matched::coefficients(&b, rate)] {
+                                // Second-order Jury stability conditions for a monic denominator.
+                                assert!(
+                                    1. + f.a1 + f.a2 > 0.
+                                        && 1. - f.a1 + f.a2 > 0.
+                                        && f.a2.abs() < 1.
+                                );
+                                assert!(f.response_db(frequency, rate).is_finite());
+                            }
                         }
                     }
                 }
@@ -717,11 +798,76 @@ mod tests {
     }
 
     #[test]
+    fn oversampling_round_trips_and_defaults_preserve_saved_designs() {
+        for (name, factor, delay) in [
+            ("classic", 1, 0),
+            ("matched", 1, 0),
+            ("natural", 4, 88),
+            ("linear", 1, 2304),
+            ("linear_high", 1, 8448),
+        ] {
+            let mut payload = serde_json::json!({"enabled": false, "bands": [], "design": name});
+            let original: Equalizer = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(original.processing_rate(48_000), 48_000 * factor);
+            assert_eq!(original.latency_frames(), delay);
+            assert!(
+                serde_json::to_value(&original)
+                    .unwrap()
+                    .get("oversampling")
+                    .is_none()
+            );
+            for (factor, frames) in [(1, 0), (2, 80), (4, 88), (8, 92)] {
+                payload["oversampling"] = factor.into();
+                let eq: Equalizer = serde_json::from_value(payload.clone()).unwrap();
+                let saved = serde_json::to_value(&eq).unwrap();
+                assert_eq!(saved["oversampling"], factor);
+                assert_eq!(serde_json::from_value::<Equalizer>(saved).unwrap(), eq);
+                let linear = eq.design.linear_len().is_some();
+                assert_eq!(
+                    eq.processing_rate(48_000),
+                    if linear { 48_000 } else { 48_000 * factor }
+                );
+                assert_eq!(eq.latency_frames(), if linear { delay } else { frames });
+                assert_eq!(eq.needs_processor(true), eq.latency_frames() != 0);
+                assert_eq!(eq.preset(EqPreset::Warm).oversampling, eq.oversampling);
+            }
+            for bad in [0, 3, 16, -1] {
+                payload["oversampling"] = bad.into();
+                assert!(serde_json::from_value::<Equalizer>(payload.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn oversampled_response_uses_internal_rate_and_graph_delay() {
+        let band = EqBand::new(FilterShape::Bell, 15_000., 6.);
+        for factor in Oversampling::ALL {
+            let eq = Equalizer {
+                design: EqDesign::Classic,
+                oversampling: Some(factor),
+                bands: vec![band],
+                auto_headroom: true,
+                ..Default::default()
+            };
+            let hz = 20_000.;
+            let rate = 48_000 * factor as u32;
+            let delay =
+                Complex64::from_polar(1., -TAU * hz * factor.latency_frames() as f64 / 48_000.);
+            let expected = band.coefficients(rate).response(hz, rate) * delay;
+            assert!((eq.stereo_response(48_000, true).at(hz)[0][0] - expected).norm() < 1e-9);
+            assert!((eq.gain_staging(48_000).compensation_db + 6.).abs() < 1e-8);
+            let voice = eq.stereo_response(16_000, true).at(7840.)[0][0];
+            assert!((20. * voice.norm().log10() - 6.).abs() < 1e-8);
+        }
+    }
+
+    #[test]
     fn preamp_and_static_compensation_follow_the_complete_active_curve() {
         let legacy: Equalizer = serde_json::from_str(r#"{"enabled":true,"bands":[]}"#).unwrap();
         assert_eq!((legacy.preamp_db, legacy.auto_headroom), (0., false));
         let mut eq = Equalizer {
             design: EqDesign::Matched,
+            oversampling: None,
             preamp_db: 3.,
             auto_headroom: true,
             bands: vec![],

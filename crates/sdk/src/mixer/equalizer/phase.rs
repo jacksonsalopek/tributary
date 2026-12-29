@@ -1,6 +1,6 @@
 //! Control-thread filter design. No transforms or kernel construction in the editor's
 //! paint loop or in the playback callback. The engine partitions the finished taps.
-use super::{Biquad, EqBand, EqChannel, EqDesign, FilterShape};
+use super::{Biquad, EqBand, EqChannel, EqDesign, FilterShape, Oversampling};
 use num_complex::Complex64;
 use std::f64::consts::{PI, TAU};
 
@@ -16,23 +16,30 @@ impl EqDesign {
         }
     }
 
-    /// Intentional latency at the graph rate, including FIR input staging.
-    pub fn latency_frames(self) -> usize {
-        if self == Self::Natural {
-            // Two half-band stages, one pass each for interpolation and decimation.
-            80 + 8
-        } else {
-            self.linear_len().map_or(0, |n| n / 2 + FIR_HOP)
+    /// Effective biquad multiplier for a saved preference or the design default.
+    pub fn oversampling(self, preference: Option<Oversampling>) -> Oversampling {
+        match self {
+            Self::Linear | Self::LinearHigh => Oversampling::X1,
+            Self::Natural => preference.unwrap_or(Oversampling::X4),
+            Self::Matched | Self::Classic => preference.unwrap_or(Oversampling::X1),
         }
     }
 
-    /// Rate used by the biquads in this design, in Hz.
+    /// Default latency in graph frames, including FIR input staging.
+    pub fn latency_frames(self) -> usize {
+        self.delay(None)
+    }
+
+    pub(super) fn delay(self, preference: Option<Oversampling>) -> usize {
+        self.linear_len().map_or_else(
+            || self.oversampling(preference).latency_frames(),
+            |n| n / 2 + FIR_HOP,
+        )
+    }
+
+    /// Default rate used by the biquads in this design, in Hz.
     pub fn processing_rate(self, rate: u32) -> u32 {
-        if self == Self::Natural {
-            rate.saturating_mul(4)
-        } else {
-            rate
-        }
+        rate.saturating_mul(self.oversampling(None) as u32)
     }
 
     pub fn label(self) -> &'static str {

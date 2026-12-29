@@ -51,7 +51,9 @@ The GPUI editor, CLI, and Rust SDK use the `audio.fluid.Tributary1` session D-Bu
 
 ## Native build
 
-You need Rust 1.92 or later, a C compiler and Clang, pkg-config, GLib and GIO, Fontconfig, libxkbcommon with X11 support, PipeWire, and WirePlumber 0.5 with smart filter policy for output EQ. The editor uses Vulkan and runs on Wayland or X11.
+You need Rust 1.92 or later, Zig 0.17.1, a C compiler and Clang, pkg-config, GLib and GIO, Fontconfig, libxkbcommon with X11 support, PipeWire, and WirePlumber 0.5 with smart filter policy for output EQ. The editor uses Vulkan and runs on Wayland or X11.
+
+Cargo builds the native audio libraries with Zig and derives the PipeWire bindings from the installed headers. Set `ZIG` to an alternate compiler path if needed. The Zig code at the Rust and PipeWire boundaries keeps runtime checks in every profile. The DSP core uses `safe` in development and `fast` in release builds. Use `TRIBUTARY_ZIG_MODE=safe cargo build --locked --release` for a checked release build. See the [DSP measurements](docs/audits/output-eq.md#zig-port) for the tradeoffs.
 
 Run `make install-user` to build and install Tributary for your account. Search for **Tributary** in your app launcher or run `~/.local/bin/tributary` for Routing and `~/.local/bin/tributary --mixer` for Mixer. The audio service starts on demand. You can close both windows without interrupting your routes.
 
@@ -135,7 +137,7 @@ Double-click the graph to add a band, drag a handle to tune it, and scroll over 
 
 An output supports 24 causal EQ bands. For stereo outputs, use the overlapping circles on the right to select Stereo, Left, Right, Mid or Side. During an audition, click the headphones beside this selector to stop listening. The response graph shows the direct and cross-channel paths for the selected input. Other layouts process linked bands across all channels. The active output retains its own EQ when the default device changes.
 
-Click the [waveform icon beside **View**](docs/screenshots/mixer-processing.png) to choose EQ processing for this output. The stopwatch fills as the EQ adds more delay. Hover over a mode for its latency rating. The examples below cover the filter delay alone. Total latency also depends on your audio system.
+Click the [waveform icon beside **View**](docs/screenshots/mixer-processing.png) to choose EQ processing for this output. The stopwatch fills as the EQ adds more delay. Hover over a mode for its latency rating. The examples below show the filter delay at the default oversampling settings. Total latency also depends on your audio system.
 
 | Processing | Added delay at 48 kHz | When to use it |
 | --- | ---: | --- |
@@ -145,9 +147,11 @@ Click the [waveform icon beside **View**](docs/screenshots/mixer-processing.png)
 | Linear Phase | 48 ms | Give all frequencies the same delay. |
 | Linear Phase · High | 176 ms | Use a longer filter to improve resolution for narrow bass adjustments. |
 
-Linear Phase can cause ringing before sharp transients. The combined curve shows how closely the chosen resolution can reproduce your settings. Dynamics and all-pass bands stay saved and resume when you leave Linear Phase. Changing delay briefly fades playback through silence. Bypass keeps the selected delay for comparisons. Choose Matched or Classic to remove the delay.
+Use **Oversampling** in the same menu to run Matched, Classic or Natural Phase at **1×**, **2×**, **4×** or **8×** the device rate. Higher factors use more CPU and can change the treble response. At 48 kHz the added delays are 0, 1.67, 1.83 and 1.92 ms respectively. The selected multiplier follows the output across presets and design changes. Both Linear Phase modes always run at 1× and retain your previous choice for when you switch back.
 
-Switching modes keeps your bands, preamp and trim settings. Undo works across modes. The CLI command is `tributaryctl eq-design "$OUTPUT" natural`. Other choices are `matched`, `classic`, `linear` and `linear-high`.
+Linear Phase can cause ringing before sharp transients. The combined curve shows how closely the chosen resolution can reproduce your settings. Dynamics and all-pass bands stay saved and resume when you leave Linear Phase. Changing delay briefly fades playback through silence. Bypass keeps the selected delay for comparisons. For zero added delay, choose Matched, Classic or Natural Phase at 1×.
+
+Switching modes keeps your bands, preamp and trim settings. Undo works across modes. The CLI command is `tributaryctl eq-design "$OUTPUT" natural`. Other choices are `matched`, `classic`, `linear` and `linear-high`. Use `tributaryctl eq-oversampling "$OUTPUT" 2` to set 2× or replace `2` with `default` to restore each design’s original rate.
 
 Use **A** and **B** to compare whole EQs, **Ctrl+D** to duplicate a band, **Ctrl+Z** to undo and **Ctrl+Shift+Z** to redo. Use Ctrl+Left or Ctrl+Right to step through bands. Shift-click band handles to select a group. Ctrl+A selects all. Drag or use the arrow keys to adjust the selection together. Alt locks a drag to one axis. Each drag is one undo step. **L** auditions the selected band for up to three seconds. Press L again or Escape to stop. **D** opens response drawing. Sketch the desired correction, fit it, check the error and apply. The daemon continues processing the last applied EQ while a fit is being reviewed. The active A/B slot is saved as the output EQ. The other slot and editing history live in the editor session.
 
@@ -236,7 +240,7 @@ flatpak-builder --user --install-deps-from=flathub build-flatpak packaging/audio
 flatpak-builder --run build-flatpak packaging/audio.fluid.Tributary.yml /app/bin/tributary-launch
 ```
 
-The manifest uses GNOME 51 plus Rust and LLVM SDK extensions. The source generator derives checksummed vendored dependencies from `Cargo.lock` so Cargo can build offline. A source release should package the checkout and the generated manifest source list. Stop the native daemon before launching the Flatpak against the same D-Bus session.
+The manifest uses GNOME 51 plus Rust and LLVM SDK extensions. It pins the Zig compiler for x86-64 and AArch64 as a build-only dependency. The source generator derives checksummed vendored dependencies from `Cargo.lock` so Cargo can build offline. A source release should package the checkout and the generated manifest source list. Stop the native daemon before launching the Flatpak against the same D-Bus session.
 
 The Flatpak requests these permissions.
 
@@ -250,6 +254,8 @@ The Flatpak requests these permissions.
 
 ```sh
 cargo fmt --all --check
+zig fmt --check crates/native/*.zig crates/daemon/src/*.zig crates/monitor/src/*.zig scripts/*.zig
+scripts/check-eq-dsp.sh
 cargo test --locked --workspace
 cargo build --locked --workspace
 scripts/test-isolated.sh

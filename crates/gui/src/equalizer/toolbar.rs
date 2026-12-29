@@ -3,19 +3,21 @@ use crate::controls::{glyph, hint, icon_button};
 use crate::mixer::menu::Menus;
 use crate::theme::metrics::{CONTROL, GLYPH};
 use tributary_sdk::channels::{channel_label, endpoint_labels};
-use tributary_sdk::mixer::EqDesign;
+use tributary_sdk::mixer::{EqDesign, Oversampling};
 use tributary_sdk::spectrum::{FFT_SIZES, WindowFunction};
 
 fn analyzer_row(label: &'static str) -> Div {
     row().child(subdued(label).text_xs().w(px(64.)).flex_shrink_0())
 }
 
-fn latency(design: EqDesign) -> (&'static str, &'static str) {
+fn latency(design: EqDesign, preference: Option<Oversampling>) -> (&'static str, &'static str) {
     match design {
-        EqDesign::Matched | EqDesign::Classic => (icons::LATENCY_NONE, "No added latency"),
-        EqDesign::Natural => (icons::LATENCY_LOW, "Low latency"),
         EqDesign::Linear => (icons::LATENCY_MEDIUM, "Medium latency"),
         EqDesign::LinearHigh => (icons::LATENCY_HIGH, "High latency"),
+        _ if design.oversampling(preference) == Oversampling::X1 => {
+            (icons::LATENCY_NONE, "No added latency")
+        }
+        _ => (icons::LATENCY_LOW, "Low latency"),
     }
 }
 
@@ -113,9 +115,7 @@ impl View {
             })
             .when(!enabled, |d| d.text_color(rgb(palette().muted))),
         );
-        let preset = EqPreset::ALL
-            .into_iter()
-            .find(|p| *eq == eq.design.preset(*p));
+        let preset = EqPreset::ALL.into_iter().find(|p| *eq == eq.preset(*p));
         let presets = self.menu(
             "eq-presets",
             Menu::Presets,
@@ -143,7 +143,7 @@ impl View {
                         let key = key.clone();
                         let expected = eq.clone();
                         menu::choice(p.name(), p.name(), preset == Some(p), cx, move |v| {
-                            if v.write_eq(&key, &expected, expected.design.preset(p)) {
+                            if v.write_eq(&key, &expected, expected.preset(p)) {
                                 v.pane.eq_mut().session(&key).history.selection =
                                     Default::default();
                             }
@@ -486,6 +486,49 @@ impl View {
             })
     }
 
+    fn oversampling(&self, output: &PlaybackOutput, eq: &Equalizer, cx: &Context<Self>) -> Div {
+        if eq.design.linear_len().is_some() {
+            return menu::title("Linear Phase runs at 1×");
+        }
+        let choices = Oversampling::ALL.into_iter().map(|factor| {
+            let key = output.key.clone();
+            let expected = eq.clone();
+            let active = eq.effective_oversampling() == factor;
+            menu::segment(
+                ("eq-oversampling", factor as usize),
+                format!("{}×", factor as u32),
+                active,
+                cx,
+                move |v| {
+                    if active {
+                        return;
+                    }
+                    let mut next = expected.clone();
+                    next.oversampling = Some(factor);
+                    v.write_eq(&key, &expected, next);
+                },
+            )
+            .flex_1()
+            .when(self.show_workspace_hints(), |b| {
+                b.tooltip(hint(format!(
+                    "{} frames of EQ delay",
+                    factor.latency_frames()
+                )))
+            })
+        });
+        column()
+            .gap_1()
+            .p_2()
+            .child(
+                row()
+                    .justify_between()
+                    .text_xs()
+                    .child(subdued("Oversampling"))
+                    .child(subdued(format!("{} frames", eq.latency_frames()))),
+            )
+            .child(menu::segments().children(choices))
+    }
+
     fn processing(&self, output: &PlaybackOutput, eq: &Equalizer, cx: &Context<Self>) -> Div {
         let hints = self.show_workspace_hints();
         self.menu(
@@ -494,7 +537,11 @@ impl View {
             cx,
             |b| {
                 b.px_1().child(glyph(icons::PHASE)).when(hints, |b| {
-                    b.tooltip(hint(format!("EQ processing · {}", eq.design.label())))
+                    b.tooltip(hint(format!(
+                        "EQ processing · {} · {}×",
+                        eq.design.label(),
+                        eq.effective_oversampling() as u32
+                    )))
                 })
             },
             || {
@@ -513,7 +560,7 @@ impl View {
                         let key = output.key.clone();
                         let expected = eq.clone();
                         let selected = eq.design == design;
-                        let (icon, description) = latency(design);
+                        let (icon, description) = latency(design, eq.oversampling);
                         let content = row()
                             .child(div().flex_1().child(design.label()))
                             .child(glyph(icon))
@@ -538,6 +585,8 @@ impl View {
                             )
                         },
                     )
+                    .child(crate::ui::separator(gpui::Axis::Horizontal).mt_1())
+                    .child(self.oversampling(output, eq, cx))
             },
         )
     }

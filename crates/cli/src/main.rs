@@ -19,6 +19,7 @@ const HELP: &str = "tributaryctl <command>
   loudness OUTPUT SECONDS  (1–3600, JSON per measured second)
   eq-export OUTPUT | eq-import OUTPUT | eq-reset OUTPUT | eq-bypass-all true|false
   eq-design OUTPUT matched|classic|natural|linear|linear-high
+  eq-oversampling OUTPUT 1|2|4|8|default
   profile-capture route|pre|post KEY CHANNEL [WINDOWS]
   eq-fit OUTPUT RATE [BANDS [LIMIT_DB]]  (drawn profile JSON on stdin)
   eq-match OUTPUT RATE SOURCE.json REFERENCE.json [BANDS [LIMIT_DB]]
@@ -254,7 +255,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         [command @ ("eq-fit" | "eq-match"), output, rate, rest @ ..] => {
-            use tributary_sdk::mixer::matching::{Profile, fit_profile_with_design};
+            use tributary_sdk::mixer::matching::{Profile, fit_profile_for_eq};
             anyhow::ensure!(!output.is_empty(), "An output key is required");
             let read = |file: &str| -> Result<Profile> {
                 Ok(serde_json::from_reader(
@@ -276,14 +277,13 @@ fn main() -> Result<()> {
                 .map(|s| s.parse())
                 .transpose()?
                 .unwrap_or(12.);
-            let design = config.output_equalizer(output).design;
-            let fit = fit_profile_with_design(
+            let fit = fit_profile_for_eq(
                 &target,
                 source.as_ref(),
                 rate.parse()?,
                 bands,
                 limit,
-                design,
+                &config.output_equalizer(output),
             )?;
             config.set_output_equalizer(output, fit.equalizer.clone());
             client.replace(snapshot.revision, config)?;
@@ -299,6 +299,24 @@ fn main() -> Result<()> {
                 .insert((*key).to_owned(), db.parse()?);
         }
         ["eq-bypass-all", enabled] => config.bypass_output_processing = enabled.parse()?,
+        ["eq-oversampling", output, factor] => {
+            anyhow::ensure!(!output.is_empty(), "An output key is required");
+            let mut eq = config.output_equalizer(output);
+            eq.oversampling = match *factor {
+                "default" => None,
+                _ => {
+                    anyhow::ensure!(
+                        eq.design.linear_len().is_none(),
+                        "Linear Phase always runs at 1×"
+                    );
+                    Some(
+                        tributary_sdk::mixer::Oversampling::try_from(factor.parse::<u32>()?)
+                            .map_err(anyhow::Error::msg)?,
+                    )
+                }
+            };
+            config.set_output_equalizer(output, eq);
+        }
         ["eq-design", output, name] => {
             use tributary_sdk::mixer::EqDesign;
             anyhow::ensure!(!output.is_empty(), "An output key is required");

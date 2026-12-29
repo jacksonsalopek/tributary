@@ -136,8 +136,7 @@ if [ "${2:-}" = --eq-rates ]; then
     TRIBUTARY_PRIVATE_RATE_TEST=1 python3 scripts/check-audio.py target/debug/tributaryctl --eq-rates
     exit
 fi
-cc -O2 -std=c11 scripts/check-eq-dsp.c -lm -o "$sandbox/check-eq-dsp"
-"$sandbox/check-eq-dsp"
+scripts/check-eq-dsp.sh
 if [ "${TRIBUTARY_TEST_EDITOR:-0}" = 1 ]; then
     python3 scripts/check-eq-editor.py
 fi

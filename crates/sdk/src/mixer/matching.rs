@@ -125,6 +125,26 @@ pub fn fit_profile_with_design(
     limit_db: f64,
     design: EqDesign,
 ) -> Result<Fit> {
+    fit_profile_for_eq(
+        target,
+        source,
+        rate,
+        bands,
+        limit_db,
+        &design.preset(super::EqPreset::Flat),
+    )
+}
+
+/// Fit at the device rate in Hz using the output's design and oversampling.
+/// The returned EQ starts with unity gain and only the newly fitted bands.
+pub fn fit_profile_for_eq(
+    target: &Profile,
+    source: Option<&Profile>,
+    rate: u32,
+    bands: usize,
+    limit_db: f64,
+    output: &Equalizer,
+) -> Result<Fit> {
     target.validate()?;
     ensure!(
         (1..=MAX_BANDS).contains(&bands),
@@ -162,11 +182,13 @@ pub fn fit_profile_with_design(
         .iter_mut()
         .for_each(|r| *r = r.clamp(-limit_db, limit_db));
     let mut eq = Equalizer {
-        design,
+        design: output.design,
+        oversampling: output.oversampling,
         bands: Vec::new(),
         ..Default::default()
     };
     let requested = residual;
+    let processing_rate = eq.processing_rate(rate);
     let (mut boost, mut cut) = (limit_db, limit_db);
     let mut energy = residual.iter().map(|x| x * x).sum::<f64>();
     for _ in 0..bands {
@@ -184,9 +206,9 @@ pub fn fit_profile_with_design(
                     gain,
                 );
                 band.q = q;
-                let filter = design.coefficients(&band, rate);
+                let filter = eq.coefficients(&band, rate);
                 let next: [f64; SAMPLES] = std::array::from_fn(|i| {
-                    residual[i] - design.band_db(&filter, frequencies[i], rate)
+                    residual[i] - filter.response_db(frequencies[i], processing_rate)
                 });
                 let error = next.iter().map(|x| x * x).sum::<f64>();
                 if error < best {
@@ -206,7 +228,7 @@ pub fn fit_profile_with_design(
         residual = next;
     }
     eq.validate()?;
-    if design.linear_len().is_some() {
+    if eq.design.linear_len().is_some() {
         // The final window acts on the whole cascade. Report its achieved
         // error, including finite resolution at low frequencies.
         let response = eq.stereo_response(rate, true);
@@ -232,23 +254,34 @@ mod tests {
 
     #[test]
     fn fits_the_selected_treble_response() {
-        for design in [EqDesign::Classic, EqDesign::Matched] {
+        use crate::mixer::Oversampling;
+        for (design, oversampling) in [
+            (EqDesign::Classic, None),
+            (EqDesign::Matched, None),
+            (EqDesign::Classic, Some(Oversampling::X8)),
+        ] {
+            let eq = Equalizer {
+                design,
+                oversampling,
+                ..Default::default()
+            };
             // Place the peak exactly on the fit grid, using an available Q.
             let band = EqBand {
                 q: 1.4,
                 ..EqBand::new(FilterShape::Bell, 20. * 1000f64.powf(115. / 120.), 6.)
             };
-            let filter = design.coefficients(&band, 48_000);
+            let filter = eq.coefficients(&band, 48_000);
             let profile = Profile {
                 points: (0..=120)
                     .map(|i| {
                         let hz = 20. * 1000f64.powf(i as f64 / 120.);
-                        [hz, filter.response_db(hz, 48_000)]
+                        [hz, filter.response_db(hz, eq.processing_rate(48_000))]
                     })
                     .collect(),
             };
-            let fit = fit_profile_with_design(&profile, None, 48_000, 1, 12., design).unwrap();
+            let fit = fit_profile_for_eq(&profile, None, 48_000, 1, 12., &eq).unwrap();
             assert_eq!(fit.equalizer.design, design);
+            assert_eq!(fit.equalizer.oversampling, oversampling);
             assert!(fit.max_error_db < 1e-8);
         }
     }

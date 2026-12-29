@@ -42,7 +42,7 @@ impl GainFilter {
     }
 
     pub fn set(&self, gain: f32) {
-        // The C filter publishes the new coefficient using a lock-free atomic.
+        // The Zig filter publishes the new coefficient using a lock-free atomic.
         unsafe { tributary_gain_set(self.filter.as_ptr(), gain) };
     }
 }

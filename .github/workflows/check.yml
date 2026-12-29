@@ -7,9 +7,11 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install build and audio tools
-        run: pacman -Syu --noconfirm --needed base-devel clang dbus fontconfig git glib2 libxkbcommon-x11 pipewire pipewire-audio python rust wireplumber
+        run: pacman -Syu --noconfirm --needed base-devel clang dbus fontconfig git glib2 libxkbcommon-x11 pipewire pipewire-audio python rust wireplumber zig
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
+      - run: zig fmt --check crates/native/*.zig crates/daemon/src/*.zig crates/monitor/src/*.zig scripts/*.zig
+      - run: TRIBUTARY_ZIG_MODE=fast scripts/check-eq-dsp.sh
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --locked
       - run: scripts/test-isolated.sh

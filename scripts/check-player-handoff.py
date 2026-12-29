@@ -47,10 +47,7 @@ def check():
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as tone:
             exe = str(Path(directory) / "player")
             pause_log = Path(directory) / "commands"
-            flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0"],
-                                            text=True).split()
-            subprocess.run(["cc", str(Path(__file__).with_name("mpris-player.c")), "-o", exe, *flags],
-                           check=True)
+            subprocess.run([Path(__file__).with_name("build-probe.sh"), "mpris-player", exe], check=True)
             tone.write(audio["TONE"] * 40)
             tone.seek(0)
             cmd = [exe, "pw-cat", "--playback", *audio["PCM"], "--properties",

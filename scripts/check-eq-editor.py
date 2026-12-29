@@ -55,7 +55,12 @@ def band_handle(win):
     geometry = dict(line.split("=", 1) for line in run("xdotool", "getwindowgeometry", "--shell", win).splitlines())
     width, height = int(geometry["WIDTH"]), int(geometry["HEIGHT"])
     image = subprocess.check_output(["import", "-window", win, "-depth", "8", "rgb:-"], timeout=5)
+    # A hover outline can add an isolated row above the disk. Use its
+    # central rows so the drag starts at the same place after a resize.
+    rows = []
     for y in range(80, height):
+        if rows and y > rows[0][1] + 15:
+            break
         xs = []
         for x in range(width // 4, 3 * width // 4):
             offset = 3 * (y * width + x)
@@ -63,15 +68,16 @@ def band_handle(win):
             if abs(r - 0x5b) + abs(g - 0xd8) + abs(b - 0xc1) < 18:
                 xs.append(x)
         if 10 <= len(xs) <= 24 and max(xs) - min(xs) < 25:
-            return round(statistics.median(xs)), y + 3
+            rows.append((statistics.median(xs), y))
+    if rows:
+        return tuple(round(statistics.median(axis)) for axis in zip(*rows))
     raise AssertionError("Could not locate the single selected EQ band")
 
 
 def profile_drag(win):
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "profile-editor"
-        flags = run("pkg-config", "--cflags", "--libs", "xpresent", "xdamage", "xtst", "x11").split()
-        run("cc", "-O2", "-Wall", "-Wextra", "-Werror", "scripts/profile-editor.c", *flags, "-lm", "-o", binary)
+        subprocess.run(["scripts/build-probe.sh", "profile-editor", binary], check=True)
         x, y = band_handle(win)
         samples = {"present": [], "damage": []}
         for line in run(binary, win, x, y).splitlines():
@@ -309,14 +315,26 @@ def main():
 
         level("A, 3 dB bell", .1 * 10**(3/20))
         assert initial["design"] == "classic"
-        # The five processing rows sit directly above the footer, 31 px apart.
-        for design, y in [("matched", 451), ("natural", 513), ("linear", 544), ("linear_high", 575)]:
+        # The five processing rows sit above the oversampling controls.
+        for design, y in [("matched", 376), ("natural", 438), ("linear", 469), ("linear_high", 500)]:
             run("xdotool", "mousemove", "--window", win, 250, 615, "click", 1,
                 "sleep", .25, "mousemove", "--window", win, 309, y, "click", 1)
             until(f"{design} changed the bands", lambda: current() == dict(initial, design=design))
             level(design, .1 * 10**(3/20))
             key("ctrl+z")
             until("Undo did not restore Classic", lambda: current() == initial)
+        run("xdotool", "mousemove", "--window", win, 250, 615, "click", 1,
+            "sleep", .25, "mousemove", "--window", win, 438, 567, "click", 1)
+        until("8× oversampling did not save", lambda: current() == dict(initial, oversampling=8))
+        key("Left")
+        key("Return")
+        until("Keyboard oversampling change did not save", lambda: current() == dict(initial, oversampling=4))
+        key("Escape")
+        key("ctrl+z")
+        until("Undo did not restore 8×", lambda: current() == dict(initial, oversampling=8))
+        level("Classic 8×", .1 * 10**(3/20))
+        key("ctrl+z")
+        until("Undo did not restore 1×", lambda: current() == initial)
         check_balance(win)
         check_inline(win)
         check_shared_windows(win, initial)

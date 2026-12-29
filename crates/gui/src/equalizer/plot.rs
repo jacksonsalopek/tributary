@@ -443,13 +443,7 @@ fn paint(
                 && b.active()
                 && (stereo || b.channel == EqChannel::Linked)
         })
-        .map(|(i, b)| {
-            (
-                i,
-                eq.design.coefficients(b, rate),
-                PathBuilder::stroke(px(1.)),
-            )
-        })
+        .map(|(i, b)| (i, eq.coefficients(b, rate), PathBuilder::stroke(px(1.))))
         .collect();
     let steps = (f32::from(area.size.width) / 2.).ceil().clamp(64., 1024.) as usize;
     let directional = filters
@@ -492,15 +486,14 @@ fn paint(
             path
         })
         .collect();
+    let processing_rate = eq.processing_rate(rate);
     for step in 0..=steps {
         let fraction = step as f64 / steps as f64;
         let hz = plot.1.frequency(fraction);
         let x = plot.x(hz);
         let mut total = trim_db;
         for ((_, filter, path), fill) in filters.iter_mut().zip(&mut fills) {
-            let response = eq
-                .design
-                .band_db(filter, hz.min(f64::from(rate) * 0.49999), rate);
+            let response = filter.response_db(hz.min(f64::from(rate) * 0.49999), processing_rate);
             total += response;
             let p = point(x, plot.y(response));
             if step == 0 {

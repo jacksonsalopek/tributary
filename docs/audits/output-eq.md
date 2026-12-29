@@ -15,19 +15,19 @@ The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻
 | Notch, band pass | A zero or unity magnitude respectively at the center frequency. Q controls bandwidth. |
 | All pass | Unity magnitude with frequency-dependent phase. The transfer is −1 at the center. Q controls the rate of phase rotation. |
 
-Classic and Matched introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Audio continues through the last complete plan while the control loop prepares an edit.
+At 1× the biquad designs introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Audio continues through the last complete plan while the control loop prepares an edit.
 
-Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A same-delay change crossfades the two processing plans over approximately 5 ms. A further edit during that fade waits for the fade to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
+Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A same-delay filter change crossfades the two processing plans over approximately 5 ms. A change to output trim alone ramps a single plan over the same interval. A further edit waits for the current transition to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
 
 The native regression drives a 50 Hz sine into a Q 18 band-pass at 48 kHz. It changes a preceding gain from 1 to 0.999, removes it, then reinserts it. Resetting the later band on every edit produced a maximum absolute sample deviation of 0.958 from the uninterrupted unit sine. Retaining the band's history reduced that deviation to 0.00056, including the intended gain change. The other channel remained silent. This test covers unchanged downstream sections. A retuned resonator still starts from rest in the new bank and can take longer than 5 ms to settle.
 
 ## Filter design
 
-The output EQ saves `design` with its bands. Fresh outputs use `matched`. Missing fields and previously saved preset names resolve to `classic`. The editor keeps the selected design when applying a preset, drawing a correction or undoing an edit. Loading a whole EQ replaces the design as well. The CLI's `eq-reset` returns to a fresh flat EQ. Use the SDK's `eq.stereo_response(rate, stereo).at(hz)` for the complete static transfer before trim. Individual design coefficients represent the filter at `eq.design.processing_rate(rate)` before any linear-phase reconstruction. The original `band.coefficients(rate)` remains Classic.
+The output EQ saves `design` and an optional integer `oversampling` factor with its bands. Fresh outputs use `matched`. A missing design and previously saved preset names resolve to `classic`. A missing factor selects 4× for Natural Phase and 1× otherwise. Applying a preset or drawing a correction keeps these settings. Undo and loading a whole EQ restore them along with the bands. The CLI's `eq-reset` returns to a fresh flat EQ. Use the SDK's `eq.stereo_response(rate, stereo).at(hz)` for the complete static transfer before trim. Use `eq.coefficients(band, rate)` at `eq.processing_rate(rate)` for individual filters and `eq.latency_frames()` for the delay at the graph rate. The original `band.coefficients(rate)` remains Classic.
 
 **Classic** uses the prewarped bilinear transform from the [Audio EQ Cookbook](https://www.w3.org/TR/audio-eq-cookbook/). It places the center correctly but compresses the upper part of a curve as it approaches half the sample rate. A bell returns to unity at Nyquist even when the analog response is still several dB above it.
 
-**Matched** uses one second-order section per band at the negotiated rate. It fits the squared magnitude and takes minimum-phase spectral factors, drawing on Martin Vicanek's [second-order filters](https://www.vicanek.de/articles/BiquadFits.pdf) and [two-pole shelves](https://www.vicanek.de/articles/2poleShelvingFits.pdf). The matching constraints below are specific to Tributary. Neither resampling nor a separate correction stage is required. All-pass retains the original phase rotation. Dynamic bells use the selected static design and retain the original detector, whose complex gain must be exactly one at center.
+**Matched** uses one second-order section per band at the internal processing rate. It fits the squared magnitude and takes minimum-phase spectral factors, drawing on Martin Vicanek's [second-order filters](https://www.vicanek.de/articles/BiquadFits.pdf) and [two-pole shelves](https://www.vicanek.de/articles/2poleShelvingFits.pdf). The matching constraints below are specific to Tributary. Neither resampling nor a separate correction stage is required. All-pass retains the original phase rotation. Dynamic bells use the selected static design and retain the original detector, whose complex gain must be exactly one at center.
 
 - For a bell let `r = f/f₀`, `A = 10^(gain_db/40)`. The analog target is `(1−r² + j r A/Q) / (1−r² + j r/(A Q))`. Write `x = sin²(π f/rate)`, `u = sin²(π f₀/rate)`. Approximate the squared detuning `(r−1/r)²` by `(x−u)² / (x ((1−x) L + x H))`. Match its low-frequency asymptote and its value at 19.5 kHz. Notch and band-pass share this mapping.
 - For cuts and shelves approximate `r²` by `x / T(x)` with linear `T` fixed by the pivot and 17 kHz. Both families cap the upper match at 44% of the sample rate. A divided difference keeps the solution continuous when pivot and match coincide. The high-frequency asymptote may lie beyond Nyquist, so a shelf need not reach its full plateau and a high cut need not reach zero at Nyquist. The fit can deviate between anchors, particularly with high Q near Nyquist.
@@ -37,9 +37,9 @@ The output EQ saves `design` with its bands. Fresh outputs use `matched`. Missin
 
 The two-wave icon beside View uses the existing per-output design field. Values are `natural`, `linear` and `linear_high` in JSON. New outputs still default to Matched. There are no additional runtime libraries.
 
-**Natural Phase** runs the Classic biquads, stereo routing and dynamic detectors at four times the negotiated rate. The effective frequency still stops at 49% of the graph rate. Interpolation and decimation use two polyphase half-band stages. For half-lengths 80 and 16, take the odd taps of `sinc(n/2)` multiplied by a Kaiser window with β 10.5 and normalize their sum to one. The even interpolation branch is a pure delay. The round trip adds 80 + 8 = 88 input frames. The plot and trim use the oversampled passband model. The anti-alias filters also roll off very near Nyquist, particularly relevant on devices running below 44.1 kHz.
+**Natural Phase** uses Classic biquads with a default of 4× oversampling. At the same explicit multiplier, Classic and Natural Phase have identical responses. Matched, Classic and Natural Phase run their biquads, stereo routing and dynamic detectors at 1×, 2×, 4× or 8× the negotiated rate. The effective frequency still stops at 49% of the graph rate. Each doubling adds one polyphase half-band stage in each direction. For half-lengths 80 and 16, take the odd taps of `sinc(n/2)` multiplied by a Kaiser window with β 10.5 and normalize their sum to one. The even interpolation branch is a pure delay. The first stage adds 80 graph frames round trip. The shorter filter adds 8 more at 4× and another 4 at 8×, for 88 and 92 frames respectively. The plot and trim use the oversampled passband model. The anti-alias filters also roll off very near Nyquist, particularly relevant on devices running below 44.1 kHz.
 
-**Linear Phase** samples each Matched band's magnitude on an N-point frequency grid, then applies the real channel matrices in saved order. This retains the sign of mid/side crossfeed. A real inverse transform and a centered Hann window produce symmetric coefficients. The last zero is implicit. Linked channels share a kernel. For targeted stereo the four transfers are convolved separately and summed per output. The response plot and trim use Hann interpolation of the same grid with 16 neighbors on each side. The thin individual curves are design targets. The composite curve and reported fit error account for finite filter resolution. Dynamics and phase-only all-pass sections would violate a static linear-phase response, so the editor keeps their settings dormant.
+**Linear Phase** always runs at the graph rate and retains the saved oversampling preference for other modes. It samples each Matched band’s magnitude on an N-point frequency grid, then applies the real channel matrices in saved order. This retains the sign of mid/side crossfeed. A real inverse transform and a centered Hann window produce symmetric coefficients. The last zero is implicit. Linked channels share a kernel. For targeted stereo the four transfers are convolved separately and summed per output. The response plot and trim use Hann interpolation of the same grid with 16 neighbors on each side. The thin individual curves are design targets. The composite curve and reported fit error account for finite filter resolution. Dynamics and phase-only all-pass sections would violate a static linear-phase response, so the editor keeps their settings dormant.
 
 | Mode | N | Symmetry center | Input staging | Total delay at 48 kHz |
 | --- | ---: | ---: | ---: | ---: |
@@ -48,7 +48,7 @@ The two-wave icon beside View uses the existing per-output design field. Values 
 
 Time in milliseconds scales inversely with sample rate. Higher rates also increase frequency spacing for the same N. At 48 kHz, a +12 dB bell at 80 Hz and Q 8 reached +6.93 dB and +10.38 dB in the two modes. A short filter may miss a narrow peak. Long symmetric responses can ring before transients. The SDK tests compare the signed response against direct sums over the actual coefficients, including frequencies between grid points.
 
-**Playback and switching.** The control loop prepares the taps, partition spectra and memory before publishing a bank. The callback uses 512-point overlap-save FFTs with 256-frame hops, independent of callback size. It returns retired plans to the control loop through the bank exchange. Same-delay edits reuse the recent input spectra and start blending at a partition boundary. A change in delay primes the new path while the old one continues, then fades out and in separately over about 5 ms per side. A rate change invalidates old history. Switching delay can briefly interrupt or repeat audio. Flat, EQ bypass and global bypass retain the selected delay with a direct dry buffer. To return to native timing select Classic or Matched.
+**Playback and switching.** The control loop prepares the taps, partition spectra and memory before publishing a bank. The callback uses 512-point overlap-save FFTs with 256-frame hops, independent of callback size. It returns retired plans to the control loop through the bank exchange. Same-delay FIR changes reuse the recent input spectra and start blending at a partition boundary. Trim alone can start at the next accepted block, even partway through a partition. A change in delay primes the new path while the old one continues, then fades out and in separately over about 5 ms per side. A rate change invalidates old history. Switching delay can briefly interrupt or repeat audio. Flat, EQ bypass and global bypass retain the selected delay with a direct dry buffer. To return to native timing select 1× in a biquad design.
 
 The playback node reports the nominal DSP delay in frames through [PipeWire ProcessLatency](https://docs.pipewire.org/page_latency.html). This describes the selected plan after it settles. Physical latency also depends on the driver and the application. The private impulse checks verify the reported values at 44.1, 48, 96 and 192 kHz. The native test drives irregular callback lengths, reversed stereo planes, signal isolation, bypass and switching through zero.
 
@@ -89,7 +89,7 @@ For one filter's complex response `H`, the linked matrix is `diag(H,H)`, left is
 
 Every output stores `preamp_db` (−24 through +24 dB, default 0) and `auto_headroom` (default false) inside its EQ. Built-in presets use those defaults. The headroom estimate evaluates the largest sum of transfer magnitudes in either output row of the composite matrix at DC, Nyquist, each effective band center and a 1/96-octave frequency grid starting at 1 Hz. With automatic compensation enabled, the service subtracts the positive part of that estimated EQ peak in dB. Manual preamp adds to the resulting gain. For example, a +6 dB bell with compensation contributes approximately 0 dB at center. A −3 dB preamp then places the center at −3 dB. The displayed headroom is the negative of the predicted maximum combined response, referenced to a full-scale sine. A sampled response can miss a peak between samples. It makes no guarantee about transient or intersample peaks.
 
-The row sum bounds the output magnitude for independent full-scale tones on both inputs with arbitrary relative phase at each sampled frequency. A linked cascade reduces to its scalar magnitude. The gain stays constant until a configuration or negotiated rate change. The f64 kernel applies one scalar to the output of the linear cascade, which is equivalent to preamplification before its linear filters. Smoothing uses the same per-sample crossfade as shape changes. Chain bypass ramps both processing and preamp to unity. The calculation uses no incoming level measurements. The optional sample-peak limiter follows this trim. Output block meters measure the post-limiter PCM before native device gain. Physical output still requires a loopback measurement.
+The row sum bounds the output magnitude for independent full-scale tones on both inputs with arbitrary relative phase at each sampled frequency. A linked cascade reduces to its scalar magnitude. The gain stays constant until a configuration or negotiated rate change. The f64 kernel applies one scalar to the output of the linear cascade, which is equivalent to preamplification before its linear filters. A trim ramp follows filtering and decimation, before the sample-peak limiter. Chain bypass ramps both processing and preamp to unity. The calculation uses no incoming level measurements. The optional sample-peak limiter follows this trim. Output block meters measure the post-limiter PCM before native device gain. Physical output still requires a loopback measurement.
 
 ## Dynamic bell
 
@@ -107,25 +107,99 @@ tributaryctl status
 
 ## Reproduction
 
-From the repository root, build and run the probe on Linux with a C11 compiler and libm.
+The [block renderer](../../crates/daemon/src/dsp.zig) is shared by the [PipeWire adapter](../../crates/daemon/src/equalizer.zig) and [native probe](../../crates/daemon/src/dsp_test.zig). See the [refactoring guide](../plans/dsp-refactor.md) for the migration approach. Run from the repository root with Zig 0.17.1. The first command runs the checked tests. Both benchmark commands test their selected mode first.
 
 ```sh
-cc -O2 -std=c11 scripts/check-eq-dsp.c -lm -o /tmp/check-eq-dsp
-/tmp/check-eq-dsp --bench
+scripts/check-eq-dsp.sh
+scripts/check-eq-dsp.sh --bench
+TRIBUTARY_ZIG_MODE=safe scripts/check-eq-dsp.sh --bench
+cargo build --locked --workspace
+cargo build --locked --release -p tributaryd
+TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --eq-rates
+TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --eq-quality
 ```
 
-The default invocation runs the native kernel assertions. The benchmark additionally times the same plane-processing functions the daemon calls. It uses 256 frames per plane, 32 warmup blocks and 4,096 timed blocks per row. The band workload consists of 24 distinct stable second-order all-pass sections. The edit workload publishes a coefficient change every block, exercising two cascades during transitions. Intervals use the monotonic clock and include plane processing and block updates. They exclude PipeWire callbacks around the kernel, coefficient design, IPC, GUI and filesystem work.
+### Zig port
 
-| Rate and channels | Workload | p50 µs | p95 µs | p99 µs | Max µs | Blocks over deadline |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 48 kHz stereo | Settled bypass | 0.21 | 0.21 | 0.22 | 3.29 | 0/4096 |
-| 48 kHz stereo | 24 bands | 15.91 | 16.16 | 18.39 | 39.77 | 0/4096 |
-| 48 kHz stereo | 24 bands with edits | 29.48 | 30.68 | 32.98 | 48.85 | 0/4096 |
-| 48 kHz stereo | 24 bands cycling all five targets with edits | 21.44 | 21.57 | 23.92 | 36.87 | 0/4096 |
-| 48 kHz stereo | 24 linked dynamic sections with edits | 133.74 | 136.08 | 137.29 | 141.25 | 0/4096 |
-| 192 kHz, eight channels | 24 bands with edits | 119.78 | 122.67 | 123.49 | 241.27 | 0/4096 |
+The daemon and monitor now build Zig archives with host PipeWire declarations from `zig translate-c`. Rust still designs the filters. A bank owns its plan and borrows shared FIR input history until stream shutdown. The control loop allocates, touches and retires storage. The render callback accepts bounded, optional planes and keeps live histories across blocks. The monitor publishes its samples through a fixed sixteen-slot queue. A Rust borrow holds each slot until release.
 
-Measured on an AMD Ryzen 9 9950X3D with x86-64 Arch Linux kernel 7.3.5-arch1-1 and GCC 16.2.1 using the command above. The base processor state, including storage for 64 channels, occupies 65,704 bytes per output on this ABI. Delayed processing also uses per-channel resampler or convolution history and plan storage. The stereo block deadline was 5,333 µs and the 192 kHz deadline was 1,333 µs. PipeWire xruns, physical loopback latency, long-running behavior and UI-to-audio response require their own measurements.
+The adapters run with safety checks in all profiles. The Rust and Zig sides assert record sizes and offsets. The adapter bounds planes by the shortest available chunk, checks channel counts and checks returned delays against the plan before publication. Negotiated SPA properties can carry a fixed choice with the original alternatives still present. Only the selected value is read. The rate sweep caught an early parser that skipped these properties and left the EQ at bypass.
+
+The C ABI works in both Zig modes. The release build selects `fast` for the DSP module and its imports because of the difference in oversampling cost. This removes compiler runtime checks in those modules. Neither mode proves the lifetime of pointers borrowed over the ABI. Checked production builds can opt into `TRIBUTARY_ZIG_MODE=safe`. The real-time libraries trap on a failed runtime check without writing to stderr.
+
+**Equivalence.** The reference was the working-tree C renderer just before the port, including the trim and paired-channel changes below. A one-off replay used 39 blocks per case, cycling through 1, 67, 256, 511 and 129 frames, deterministic noise, 24 sections, and alternating filter and trim edits every fourth block. Cases covered 44.1, 48, 96 and 192 kHz at 1× through 8× with 1, 2, 5 and 64 linked channels and reversed stereo with targeting or dynamics. Computing the reference coefficients independently produced six one-ULP f32 differences. Two f64 terms in one test section differed because the probes evaluated a cosine differently. Supplying the same coefficient bytes, as the shared Rust designer does in production, gave **9,220,928 identical f32 samples** in each mode. FIR delay and matrix routing have separate synthetic tests and loopback coverage.
+
+**Kernel timing.** Values are medians of three runs on CPU 10 of a Ryzen 9 9950X3D. Each round rotated the order of GCC 16.2.1 `-O3 -std=c11`, Zig 0.17.1 `-O fast` and Zig `-O safe` with LLVM and baseline CPU features. Each row used 32 warmups and 4,096 timed 256-frame blocks. All rows use stereo at 48 kHz and 24 bands except bypass and the multichannel row. Timings in µs cover bank adoption, rendering and state updates. They exclude coefficient design, plan allocation, limiter, metering and graph scheduling.
+
+| Workload | C p95 | Safe p95 | Fast p50 | Fast p95 | Fast p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bypass | 0.05 | 0.06 | 0.04 | 0.04 | 0.05 |
+| 1× linked | 9.73 | 9.26 | 8.70 | 8.79 | 10.64 |
+| 1× filter edits | 18.99 | 17.88 | 16.93 | 17.02 | 19.62 |
+| 1× trim edits | 9.81 | 9.60 | 9.01 | 9.13 | 11.08 |
+| 2× linked | 34.75 | 40.03 | 30.56 | 31.06 | 33.75 |
+| 2× filter edits | 69.14 | 77.03 | 59.51 | 64.08 | 66.68 |
+| 2× trim edits | 34.88 | 41.38 | 30.90 | 31.44 | 34.38 |
+| 4× linked | 60.58 | 61.08 | 51.03 | 53.35 | 55.03 |
+| 4× filter edits | 116.10 | 116.65 | 100.36 | 104.48 | 108.13 |
+| 4× trim edits | 60.72 | 62.10 | 52.94 | 55.37 | 56.61 |
+| 8× linked | 108.50 | 103.75 | 92.58 | 95.84 | 119.21 |
+| 8× filter edits | 208.87 | 199.35 | 180.27 | 185.28 | 199.76 |
+| 8× trim edits | 111.03 | 104.60 | 92.14 | 94.96 | 99.73 |
+| 1× targeted edits | 20.77 | 19.43 | 19.21 | 19.33 | 21.75 |
+| 1× dynamic filter edits | 133.12 | 140.48 | 137.72 | 140.43 | 141.29 |
+| 1× dynamic trim edits | 69.54 | 73.89 | 71.31 | 73.61 | 74.32 |
+| 1× filter edits, 8 channels, 192 kHz | 78.37 | 75.22 | 69.24 | 71.64 | 74.55 |
+
+The 17 printed checksums matched across all runs. The probe retains these C reference sums and checks them after timing with an absolute tolerance of 10⁻⁵. Each implementation met all 208,896 block deadlines. Fast mode reduced settled linked p95 by 10–12%. Dynamic filter edits were 5.5% slower and dynamic trim edits 5.9% slower. The Zig processor occupied 65,784 bytes and resampling used 4,824 bytes per channel, up 64 and 16 bytes respectively from C.
+
+**Private graph.** Each release daemon ran the same rate and mode sweep. In 2,990 observed cycles per daemon there were no late or incomplete callbacks or added driver xruns. At 48 kHz with a 256-frame quantum, 16 persistent D-Bus edits had p95 times of 0.4 ms for acknowledgement, 12.6 ms for post-DSP PCM and 26.8 ms for the sink recorder in C. Zig measured 0.3, 12.2 and 26.8 ms respectively. Both reached the recorder within 20 ms on 9 of 16 edits. This sample provides no evidence of an improvement in sink latency. It does not measure hardware latency or isolate control-side filter preparation.
+
+### Earlier C renderer changes
+
+#### Trim and channel continuity
+
+At a block boundary, compare the candidate bank with the **playing** bank. Intermediate publications may never have been rendered. Reusing the live plan requires matching rate, delay, ordered biquads, channel targets and dynamics. The current delays distinguish resampling factors and FIR lengths. The linear designer builds its kernels from those same ordered coefficients and targets. A future design with additional kernel inputs must include them in this comparison. An unused candidate returns to the control thread through the reader slot. The active detector reports the new generation.
+
+The native trim test feeds settled +0.5 and −0.25 samples at 48 kHz through a filter with unit DC gain. It changes gain from 1 to 0.25 and back, with callbacks of 37, 133 and 211 frames per ramp. The reference is a linear change in amplitude over 240 frames, starting at the block that accepts the edit. Previously the decimator retained the earlier trim, and FIR plans waited for the next 256-frame boundary. Peak absolute errors were 0.06509, 0.07283 and 0.07649 at 2×, 4× and 8×, and 0.23594 for the tested FIR alignment. Applying trim after filtering reduced the maximum error to 1.20 × 10⁻⁸ or less in every tested mode. The regression limit is 10⁻⁷.
+
+Linked planes share coefficient loads in pairs and keep separate histories. An odd trailing plane runs the scalar recurrence. The probe compares five channels sample for sample with five independent mono processors at every factor, including irregular blocks, absent planes, nonfinite input and a filter change queued during trim. The resampler mirrors its odd-branch samples to remove two ring-index operations per tap. Each even delay retains just the samples it needs. Per-channel resampler storage fell from 8,472 to 4,808 bytes. Base processor storage for up to 64 channels rose from 65,704 to 65,720 bytes on this ABI.
+
+A separate before-and-after replay compared 6,934,912 f32 samples byte for byte. It ran 24 sections with periodic coefficient edits, unity output trim and deterministic noise at 44.1, 48, 96 and 192 kHz. It covered 1× through 8× on linked mono, stereo, five and 64 channels, plus reversed stereo with channel targeting and dynamics. All compared samples were identical. The intentional changes to trim timing have their own reference above.
+
+#### Kernel cost
+
+The benchmark uses 256 frames, 32 warmup blocks and 4,096 timed blocks per row. The linked workload has 24 distinct stable second-order all-pass sections. Filter edits change the leading coefficient. Trim edits alternate 1 and 0.25. Both publish every block. The monotonic timer covers adoption, rendering and block updates. It excludes preparation, reclamation, limiter, meters, graph scheduling and IPC.
+
+The comparison used the working tree with selectable oversampling before the renderer changes and the same workload after them. The baseline ran the prior callback dispatch against the new probe. Values are medians of three per-run percentiles in microseconds on CPU 10 of a Ryzen 9 9950X3D, GCC 16.2.1 with `-O3` on Arch Linux 7.3.11. All rows use stereo at 48 kHz except where marked.
+
+| Workload | Prior p95 | New p50 | New p95 | New p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Settled bypass | 0.05 | 0.04 | 0.05 | 0.05 |
+| 1× linked | 15.22 | 9.57 | 9.73 | 10.74 |
+| 1× filter edits | 28.30 | 18.82 | 18.95 | 20.99 |
+| 1× trim edits | 28.28 | 9.74 | 9.78 | 10.76 |
+| 2× linked | 58.45 | 34.10 | 34.27 | 36.80 |
+| 2× filter edits | 112.29 | 66.63 | 69.12 | 69.71 |
+| 2× trim edits | 112.31 | 34.38 | 34.75 | 37.17 |
+| 4× linked | 91.12 | 57.84 | 60.07 | 60.75 |
+| 4× filter edits | 175.46 | 112.96 | 115.74 | 117.64 |
+| 4× trim edits | 175.26 | 58.52 | 60.28 | 61.32 |
+| 8× linked | 157.40 | 105.13 | 107.77 | 108.53 |
+| 8× filter edits | 303.56 | 204.00 | 206.93 | 208.78 |
+| 8× trim edits | 303.70 | 106.25 | 108.56 | 109.79 |
+| 1× all five channel targets, filter edits | 21.36 | 20.55 | 20.66 | 23.01 |
+| 1× dynamic, filter edits | 131.08 | 127.54 | 130.07 | 130.67 |
+| 1× dynamic, trim edits | 131.23 | 65.98 | 68.20 | 68.79 |
+| 1× eight channels at 192 kHz, filter edits | 117.99 | 75.97 | 78.11 | 79.84 |
+
+Neither implementation missed a block deadline in these runs. The new maximum was 509.0 µs for stereo and 329.47 µs for eight channels against budgets of 5,333 and 1,333 µs. The largest gains were in trim edits. Dynamic filter edits still run both detectors.
+
+### Private graph check
+
+The release daemon on PipeWire 1.6.12 and WirePlumber 0.5.21 passed all 30 digital loopback cases in `--eq-quality`. Two `--eq-rates` runs observed 5,980 cycles in total with zero incomplete playback cycles, deadline misses or additional driver xruns. For a stereo Matched output with 24 bands at 48 kHz and 256 frames, 8× playback p95 went from 206.2 µs to 140.2 and 137.5 µs. Linear Phase p95 varied from 24.3 µs before to 29.3 and 24.5 µs after. High went from 42.3 to 45.8 and 44.3 µs. A separate pinned-core check of steady convolution showed less than 0.4 µs change in median p95 for either length.
+
+For 16 persistent D-Bus trim edits at 1×, the two runs measured p95 acknowledgement at 0.3 ms, observed post-DSP PCM at 10.9 and 12.6 ms, and sink recorder delivery at 26.5 and 26.8 ms. The previous sink p95 was 26.8 ms. These short runs establish lower render cost on the tested linked paths. They do not establish faster physical playback.
 
 ## Linear-phase feasibility
 

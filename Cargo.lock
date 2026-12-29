@@ -5938,7 +5938,6 @@ name = "tributary-monitor"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cc",
  "libloading",
  "pkg-config",
  "serde",
@@ -5977,7 +5976,6 @@ dependencies = [
  "async-io",
  "async-lock",
  "blocking",
- "cc",
  "futures-channel",
  "futures-lite 2.6.1",
  "ksni",

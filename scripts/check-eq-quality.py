@@ -55,9 +55,11 @@ def capture(rate, signal):
     return y[peak:], y[peak - rate//2:peak + rate//2]
 
 
-def measure(rate, center, design):
+def measure(rate, center, design, factor=None):
     bell = dict(shape="bell", frequency=center, gain_db=6., q=1., enabled=True)
     eq = dict(design=design, enabled=True, bands=[bell])
+    if factor is not None:
+        eq["oversampling"] = factor
     subprocess.run([audio["CLI"], "eq-import", SINK], input=json.dumps(eq), text=True, check=True, timeout=5)
     audio["await_graph"]("Missing EQ", lambda objs: any(
         audio["properties"](o).get("node.name") == f"tributary.eq.{SINK}.input" for o in objs))
@@ -80,7 +82,9 @@ def measure(rate, center, design):
                 f"tributary.eq.{SINK}.playback")
     latency = node["info"]["params"].get("ProcessLatency") or [{}]
     delay = latency[0].get("rate", 0)
-    assert delay == {"natural": 88, "linear": 2304, "linear_high": 8448}.get(design, 0), latency
+    multiplier = factor or (4 if design == "natural" else 1)
+    expected = {"linear": 2304, "linear_high": 8448}.get(design, {1: 0, 2: 80, 4: 88, 8: 92}[multiplier])
+    assert delay == expected, latency
     hz = np.arange(20, 20001)
     ratio = hz / center
     a = 10**(6/40)
@@ -90,8 +94,13 @@ def measure(rate, center, design):
     phase = np.angle(error)
     omega = hz * (2 * np.pi / rate)
     residual = phase - omega * (phase @ omega) / (omega @ omega)
-    if design == "natural" and center == 15000:
+    if design == "natural" and multiplier >= 4 and center == 15000:
         assert np.degrees(rms(phase)) < .32, np.degrees(rms(phase))
+    if design in ("classic", "natural") and center == 15000:
+        # Compare the actual shoulder to the RBJ bell at the selected internal rate.
+        ratio = np.tan(np.pi * 20000 / (rate * multiplier)) / np.tan(np.pi * center / (rate * multiplier))
+        bell = (1 - ratio**2 + 1j * ratio * a) / (1 - ratio**2 + 1j * ratio / a)
+        assert abs(transfer[20000] - bell) < .001, (transfer[20000], bell)
     if design.startswith("linear"):
         assert np.degrees(rms(phase)) < .001, np.degrees(rms(phase))
     if design == "matched" and center == 15000:
@@ -104,7 +113,7 @@ def measure(rate, center, design):
     left[0] = left[997] = 0
     thdn = db(np.linalg.norm(left) / fundamental)
     im = db(right[1000] / max(abs(right[19000]), abs(right[20000])))
-    print(f"{rate} Hz {design}, {delay} frames, +6 dB at {center} Hz, Q 1. 20 kHz {db(transfer[20000]):+.4f} dB, "
+    print(f"{rate} Hz {design} {multiplier}×, {delay} frames, +6 dB at {center} Hz, Q 1. 20 kHz {db(transfer[20000]):+.4f} dB, "
           f"RMS errors {rms(db(error)):.4f} dB, {np.degrees(rms(phase)):.3f}° raw, "
           f"{np.degrees(rms(residual)):.3f}° adjusted. 997 Hz THD+N {thdn:.1f} dBc, 1 kHz IM {im:.1f} dBc",
           flush=True)
@@ -122,3 +131,6 @@ for rate, center in [(48000, 997), (48000, 15000), (44100, 15000), (96000, 15000
     designs = ["classic", "matched", "natural", "linear", "linear_high"]
     for design in designs:
         measure(rate, center, design)
+    if rate == 48000 and center == 15000:
+        for design, factor in [("classic", 2), ("classic", 4), ("classic", 8), ("matched", 8), ("natural", 1)]:
+            measure(rate, center, design, factor)

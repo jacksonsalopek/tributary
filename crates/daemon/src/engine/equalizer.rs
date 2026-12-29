@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tributary_sdk::{
-    mixer::{Biquad, DynamicEq, EqBand, EqChannel, EqDesign, Equalizer, FilterShape, MAX_BANDS},
+    mixer::{
+        Biquad, DynamicEq, EqBand, EqChannel, EqDesign, Equalizer, FilterShape, MAX_BANDS,
+        Oversampling,
+    },
     model::Config,
 };
 
@@ -49,12 +52,23 @@ struct PreparedDetector {
     release_step: f64,
 }
 
+// Mirror the native boundary checks in equalizer.zig. The callback writes
+// consecutive records into storage allocated by the other language.
+const _: () = {
+    assert!(size_of::<Band>() == 72);
+    assert!(std::mem::offset_of!(Band, dynamic) == 40);
+    assert!(size_of::<Biquad>() == 40);
+    assert!(size_of::<PreparedDetector>() == 72);
+    assert!(std::mem::offset_of!(PreparedDetector, inverse_threshold) == 40);
+};
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tributary_eq_prepare(
     bands: *const Band,
     count: u32,
     rate: u32,
     design: EqDesign,
+    oversampling: Oversampling,
     preamp_db: f64,
     auto_headroom: bool,
     filters: *mut Biquad,
@@ -66,13 +80,21 @@ unsafe extern "C" fn tributary_eq_prepare(
     // Both arrays have 'count' initialized or writable slots respectively.
     // This runs on the main loop on edits and capture format negotiation.
     let bands = unsafe { std::slice::from_raw_parts(bands, count as usize) };
+    let mut eq = Equalizer {
+        design,
+        oversampling: Some(oversampling),
+        enabled: true,
+        bands: Vec::new(),
+        preamp_db,
+        auto_headroom,
+    };
     for (i, band) in bands.iter().enumerate() {
         let parameters = band.parameters();
-        unsafe { filters.add(i).write(design.coefficients(&parameters, rate)) };
+        unsafe { filters.add(i).write(eq.coefficients(&parameters, rate)) };
         if band.dynamic.range_db != 0. {
             let d = band.dynamic;
             let pivot = parameters.frequency.min(0.49 * f64::from(rate));
-            let rate = design.processing_rate(rate);
+            let rate = eq.processing_rate(rate);
             // The additive dynamic path depends on B(center) = 1 + 0i.
             // Keep this detector in phase with the dry input in both designs.
             let bandpass = EqBand {
@@ -105,13 +127,7 @@ unsafe extern "C" fn tributary_eq_prepare(
         }
         0.
     } else if auto_headroom || design.linear_len().is_some() {
-        let eq = Equalizer {
-            design,
-            enabled: true,
-            bands: bands.iter().map(Band::parameters).collect(),
-            preamp_db,
-            auto_headroom,
-        };
+        eq.bands = bands.iter().map(Band::parameters).collect();
         let response = eq.stereo_response(rate, true);
         if let Some(n) = design.linear_len()
             && let Some(kernels) = response.linear_kernels()
@@ -136,8 +152,8 @@ unsafe extern "C" fn tributary_eq_prepare(
         0.
     };
     unsafe {
-        delay.write(design.latency_frames() as u32);
-        if design == EqDesign::Natural {
+        delay.write(eq.latency_frames() as u32);
+        if oversampling != Oversampling::X1 {
             plan.write(tributary_phase_plan(handle, std::ptr::null(), 0, 0, 0));
         }
     }
@@ -189,6 +205,7 @@ unsafe extern "C" {
         bands: *const Band,
         count: u32,
         design: EqDesign,
+        oversampling: Oversampling,
         preamp_db: f64,
         auto_headroom: bool,
     );
@@ -323,6 +340,7 @@ impl Filter {
                 bands.as_ptr(),
                 bands.len() as u32,
                 eq.design,
+                eq.effective_oversampling(),
                 if eq.enabled { eq.preamp_db } else { 0. },
                 eq.enabled && eq.auto_headroom,
             );
@@ -376,6 +394,7 @@ impl Filter {
         };
         self.publish(&Equalizer {
             design: eq.design,
+            oversampling: eq.oversampling,
             enabled: true,
             preamp_db: eq.preamp_db + compensation,
             bands: vec![EqBand {

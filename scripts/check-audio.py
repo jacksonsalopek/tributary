@@ -1253,6 +1253,16 @@ def check_eq_rates():
                 assert abs(gain_db[0] + 9) < .12 and abs(gain_db[1]) < .12, gain_db
                 profile_eq(sink, rate)
             measure_control_latency(sink, config)
+            original = json.loads(call("eq-export", sink))
+            for factor in (2, 4, 8, 1):
+                call("eq-oversampling", sink, str(factor))
+                assert json.loads(call("eq-export", sink)) == dict(original, oversampling=factor)
+                gain_db = measured_gain()
+                print(f"48 kHz matched {factor}×, 8 kHz {gain_db[0]:.3f} dB, 1 kHz {gain_db[1]:.3f} dB", flush=True)
+                assert abs(gain_db[0] + 9) < .12 and abs(gain_db[1]) < .12, gain_db
+                profile_eq(sink, 48000)
+            call("eq-oversampling", sink, "default")
+            assert json.loads(call("eq-export", sink)) == original
             for design in ("natural", "linear", "linear-high"):
                 call("eq-design", sink, design)
                 gain_db = measured_gain()

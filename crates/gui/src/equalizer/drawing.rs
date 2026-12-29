@@ -3,7 +3,7 @@ use gpui::{Context, Div, Pixels, Point, Task, prelude::*, rgb};
 use std::collections::BTreeMap;
 use tributary_sdk::mixer::{
     Equalizer, MAX_BANDS, PlaybackOutput,
-    matching::{Fit, Profile, fit_profile_with_design},
+    matching::{Fit, Profile, fit_profile_for_eq},
 };
 
 const STEPS: u16 = 240;
@@ -101,10 +101,10 @@ impl View {
             return;
         }
         let rate = d.rate;
-        let design = d.expected.design;
+        let eq = d.expected.clone();
         let profile = d.profile();
         let fit = cx.background_spawn(async move {
-            fit_profile_with_design(&profile, None, rate, MAX_BANDS, LIMIT_DB, design)
+            fit_profile_for_eq(&profile, None, rate, MAX_BANDS, LIMIT_DB, &eq)
         });
         d.worker = Some(cx.spawn(async move |view, cx| {
             let result = fit.await;
