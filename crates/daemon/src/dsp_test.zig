@@ -54,9 +54,13 @@ fn bench(channels: usize, rate: u32, count: usize, edit: Edit, mode: Mode, idx: 
         if (k == 0 or edit != .steady) {
             if (edit == .editing) bank.filters[0].b0 = 0.36 + f(k % 2) * (if (k < 32) @as(f64, -0.0001) else 0.0001);
             if (edit == .trim) bank.gain = if (k % 2 == 1) 0.25 else 1;
-            if (factor > 1) bank.plan = try phase.Plan.resample(channels, factor);
             bank.generation += 1;
-            d.publish(&bank);
+            if (edit == .trim and k != 0) {
+                d.publishTrim(bank.gain, bank.generation);
+            } else {
+                if (factor > 1) bank.plan = try phase.Plan.resample(channels, factor);
+                d.publish(&bank);
+            }
         }
         const start = clock();
         d.render(.{ .frames = quantum, .inputs = inputs[0..channels], .outputs = outputs[0..channels] });
@@ -295,8 +299,7 @@ test "dynamic boost and cut share detection, report accepted edits and release t
         const active = d.active;
         for ([_]f64{ 0.5, 1 }) |g| {
             bank.generation += 1;
-            bank.gain = g;
-            d.publish(&bank);
+            d.publishTrim(g, bank.generation);
             stereo(&d, &l, &r, &x, &y);
             try expect(d.active == active and d.activity_generation.load(.acquire) == bank.generation);
             try expect(@abs(x[0] - (1.5 - g) * scale * l[0]) < 1e-6 and @abs(x[240] - g * scale * l[240]) < 1e-6);
@@ -406,12 +409,13 @@ test "trim follows a 240-frame ramp, even with buffered resampler history or a p
             const start = bank.gain;
             bank.gain = gain;
             bank.generation += 1;
-            bank.plan = try path.plan(s, &.{taps[0..path.length]});
-            d.publish(&bank);
             if (edit == 0) {
+                bank.plan = try path.plan(s, &.{taps[0..path.length]});
+                d.publish(&bank);
                 for (0..20) |_| stereo(&d, &l, &r, &x, &y);
                 continue;
             }
+            d.publishTrim(gain, bank.generation);
             var pos: usize = 0;
             for ([_]usize{ 37, 133, 211 }) |n| {
                 stereo(&d, l[0..n], r[0..n], &x, &y);
@@ -485,4 +489,104 @@ test "reject invalid plan sizes and matrices, verify delays at the ABI boundary"
         defer p.destroy();
         try std.testing.expectEqual(path.delay, p.delayFrames());
     }
+}
+
+test "trim coalesces into a queued FIR, follows a rate change and retires on shutdown" {
+    const stream = try phase.Stream.create(2);
+    defer stream.destroy();
+    var d = dsp.Processor{ .channels = 2 };
+    defer d.deinit();
+    const ones: [quantum]f32 = @splat(1);
+    var x: [quantum]f32 = undefined;
+    var y: [quantum]f32 = undefined;
+    d.publish(&.{ .rate = 48000, .generation = 1 });
+    stereo(&d, ones[0..1], ones[0..1], &x, &y);
+    try expect(d.fade_left != 0);
+
+    var taps: [4096]f64 = @splat(0);
+    taps[2048] = 0.5;
+    const plan = try phase.Plan.fir(stream, taps.len, &.{&taps});
+    d.publish(&.{ .rate = 48000, .generation = 2, .delay = plan.delayFrames(), .plan = plan });
+    d.publishTrim(0.125, 3);
+    d.publishTrim(0.75, 4);
+    stereo(&d, &ones, &ones, &x, &y);
+    try expect(d.cascades[d.active].bank.generation == 1);
+    for (0..14) |_| stereo(&d, &ones, &ones, &x, &y);
+    try expect(d.cascades[d.active].bank.plan == plan and d.cascades[d.active].bank.generation == 4);
+    for (x) |sample| try expect(@abs(sample - 0.375) < 1e-6);
+
+    // A full publication supersedes an unclaimed trim. The next trim
+    // belongs to the new rate, even before its first callback.
+    d.publishTrim(0.25, 5);
+    d.publish(&.{ .rate = 96000, .generation = 6 });
+    d.publishTrim(0.5, 7);
+    for (0..5) |_| stereo(&d, &ones, &ones, &x, &y);
+    try expect(d.cascades[d.active].bank.generation == 7 and x[255] == 0.5);
+    d.publishTrim(1, 8);
+    stereo(&d, &ones, &ones, &x, &y);
+    try expect(d.trim_left == 480 - quantum and x[0] == 0.5);
+
+    // Shut down with a live fade, a retired plan and an unclaimed plan.
+    d.publish(&.{ .rate = 96000, .generation = 9, .delay = 80, .plan = try phase.Plan.resample(2, 2) });
+    d.publishTrim(0.75, 10);
+}
+
+test "a racing reader always sees a gain and coefficients from the same publication" {
+    const Writer = struct {
+        const last = 40003;
+        fn run(d: *dsp.Processor, done: *std.atomic.Value(bool)) void {
+            var bank = dsp.Bank{ .rate = 48000, .count = 1 };
+            for (1..last + 1) |i| {
+                if (i % 4 == 0) {
+                    bank.generation = @intCast(i);
+                    bank.filters[0].b0 = f(i / 4 + 1);
+                    d.publish(&bank);
+                } else d.publishTrim(f(i % 4 + 1), @intCast(i));
+            }
+            done.store(true, .release);
+        }
+    };
+    var d = dsp.Processor{ .channels = 2 };
+    d.publish(&.{ .rate = 48000 });
+    var done = std.atomic.Value(bool).init(false);
+    const worker = try std.Thread.spawn(.{}, Writer.run, .{ &d, &done });
+    defer worker.join();
+    const ones: [quantum]f32 = @splat(1);
+    var x: [quantum]f32 = undefined;
+    var y: [quantum]f32 = undefined;
+    var previous: u32 = 0;
+    while (true) {
+        const final = done.load(.acquire);
+        stereo(&d, &ones, &ones, &x, &y);
+        const i = d.cascades[d.active].bank.generation;
+        try expect(i >= previous);
+        try expect(x[255] == f(i / 4 + 1) * f(i % 4 + 1));
+        previous = i;
+        if (final) break;
+    }
+    try expect(previous == Writer.last);
+}
+
+test "a silent FIR path never becomes dry and tiny crossfeed survives" {
+    const stream = try phase.Stream.create(2);
+    defer stream.destroy();
+    var d = dsp.Processor{ .channels = 2 };
+    defer d.deinit();
+    const silence: [4096]f64 = @splat(0);
+    var cross = silence;
+    cross[2048] = 1e-20;
+    const plan = try phase.Plan.fir(stream, silence.len, &.{ &silence, &cross, &silence, &silence });
+    try expect(plan.linear.filters[0].len == 0);
+    try expect(plan.linear.filters[1].len == silence.len / phase.hop);
+    d.publish(&.{ .rate = 48000, .delay = plan.delayFrames(), .plan = plan });
+    const ones: [quantum]f32 = @splat(1);
+    var x: [quantum]f32 = undefined;
+    var y: [quantum]f32 = undefined;
+    for (0..12) |_| stereo(&d, &ones, &ones, &x, &y);
+    for (x, y) |l, r| {
+        try std.testing.expectApproxEqAbs(@as(f32, 1e-20), l, 1e-26);
+        try expect(r == 0);
+    }
+    // A malformed fourth path must also release the spectra already prepared.
+    try std.testing.expectError(error.InvalidLength, phase.Plan.fir(stream, silence.len, &.{ &cross, &silence, &cross, &.{} }));
 }

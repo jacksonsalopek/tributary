@@ -36,6 +36,7 @@ pub const Bank = struct {
     dynamics: [max_bands]Dynamic = @splat(.{}),
     paired: bool = false,
     dynamic: bool = false,
+    trim_only: bool = false,
 
     fn sameDetector(a: *const Bank, i: usize, b: *const Bank, j: usize) bool {
         return a.target[i] == b.target[j] and std.mem.eql(u8, std.mem.asBytes(&a.dynamics[i]), std.mem.asBytes(&b.dynamics[j]));
@@ -257,14 +258,33 @@ pub const Processor = struct {
         self.writer = self.spare.swap(self.writer | fresh, .acq_rel) & ~fresh;
     }
 
+    // Only the control loop writes. Withdraw the spare while editing it.
+    // A pending bank still owns its new plan, even behind a long fade. If
+    // playback already took that bank, only its gain and generation change.
+    // Leave any retired plan in the slot for normal writer reclamation.
+    pub fn publishTrim(self: *Processor, value: f64, generation: u32) void {
+        const token = self.spare.fetchAnd(~fresh, .acq_rel);
+        const slot = &self.banks[token & ~fresh];
+        if (token & fresh == 0) slot.trim_only = true;
+        slot.gain = value;
+        slot.generation = generation;
+        self.spare.store(token | fresh, .release);
+    }
+
     fn begin(self: *Processor) void {
-        if (self.fade_left != 0 or self.trim_left != 0 or self.spare.load(.acquire) & fresh == 0) return;
-        self.reader = self.spare.swap(self.reader, .acq_rel) & ~fresh;
+        if (self.fade_left != 0 or self.trim_left != 0) return;
+        const token = self.spare.load(.acquire);
+        if (token & fresh == 0) return;
+        // Never read a withdrawn slot. If publication overlaps this claim,
+        // try again next block without spinning on the audio thread.
+        if (self.spare.cmpxchgStrong(token, self.reader, .acq_rel, .monotonic) != null) return;
+        self.reader = token & ~fresh;
         const bank = &self.banks[self.reader];
         const prev = &self.cascades[self.active];
-        self.fade_length = @max(1, bank.rate / 200);
+        const rate = if (bank.trim_only) prev.bank.rate else bank.rate;
+        self.fade_length = @max(1, rate / 200);
         // Compare against what is playing. The exchange can skip publications.
-        if (prev.bank.gain != bank.gain and prev.bank.sameProcessing(bank)) {
+        if (bank.trim_only or (prev.bank.gain != bank.gain and prev.bank.sameProcessing(bank))) {
             self.trim_start = prev.bank.gain;
             self.trim_left = self.fade_length;
             prev.bank.gain = bank.gain;

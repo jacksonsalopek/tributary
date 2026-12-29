@@ -69,7 +69,6 @@ unsafe extern "C" fn tributary_eq_prepare(
     rate: u32,
     design: EqDesign,
     oversampling: Oversampling,
-    preamp_db: f64,
     auto_headroom: bool,
     filters: *mut Biquad,
     dynamics: *mut PreparedDetector,
@@ -85,7 +84,7 @@ unsafe extern "C" fn tributary_eq_prepare(
         oversampling: Some(oversampling),
         enabled: true,
         bands: Vec::new(),
-        preamp_db,
+        preamp_db: 0.,
         auto_headroom,
     };
     for (i, band) in bands.iter().enumerate() {
@@ -144,7 +143,7 @@ unsafe extern "C" fn tributary_eq_prepare(
             }
         }
         if auto_headroom {
-            response.gain_staging(preamp_db, true).compensation_db
+            response.gain_staging(0., true).compensation_db
         } else {
             0.
         }
@@ -157,7 +156,9 @@ unsafe extern "C" fn tributary_eq_prepare(
             plan.write(tributary_phase_plan(handle, std::ptr::null(), 0, 0, 0));
         }
     }
-    10f64.powf((preamp_db + compensation) / 20.)
+    // Only the curve contributes to compensation. Zig adds the current
+    // preamp after design, including on subsequent gain-only publications.
+    compensation
 }
 
 // The filter owns this Arc until both streams have disconnected. The callback

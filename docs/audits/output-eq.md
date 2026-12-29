@@ -17,7 +17,7 @@ The normalized transfer function is `(b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻
 
 At 1× the biquad designs introduce zero samples of intentional buffering or lookahead. An all-pass section intentionally rotates phase. Filter group delay and the scheduling delay of the paired PipeWire streams are distinct. Audio continues through the last complete plan while the control loop prepares an edit.
 
-Configuration writes and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest complete bank to the playback callback over a lock-free three-slot exchange. A same-delay filter change crossfades the two processing plans over approximately 5 ms. A change to output trim alone ramps a single plan over the same interval. A further edit waits for the current transition to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
+Filter edits and capture format negotiation prepare complete coefficient banks on the PipeWire main loop. A single writer publishes the latest bank or [trim update](#control-side-trim-preparation) to the playback callback over a lock-free three-slot exchange. A same-delay filter change crossfades the two processing plans over approximately 5 ms. A change to output trim alone ramps a single plan over the same interval. A further edit waits for the current transition to finish. Intermediate edits can be coalesced. The next bank takes effect at a block boundary. At the same rate, sections with identical coefficients, channel target and dynamic settings retain their history even when an earlier band changes. An insertion or removal preserves the unchanged prefix and suffix without reusing any history twice. A static gain edit also preserves the same band's unchanged detector envelope. A rate change starts the new bank with empty histories.
 
 The native regression drives a 50 Hz sine into a Q 18 band-pass at 48 kHz. It changes a preceding gain from 1 to 0.999, removes it, then reinserts it. Resetting the later band on every edit produced a maximum absolute sample deviation of 0.958 from the uninterrupted unit sine. Retaining the band's history reduced that deviation to 0.00056, including the intended gain change. The other channel remained silent. This test covers unchanged downstream sections. A retuned resonator still starts from rest in the new bank and can take longer than 5 ms to settle.
 
@@ -154,6 +154,39 @@ The C ABI works in both Zig modes. The release build selects `fast` for the DSP 
 The 17 printed checksums matched across all runs. The probe retains these C reference sums and checks them after timing with an absolute tolerance of 10⁻⁵. Each implementation met all 208,896 block deadlines. Fast mode reduced settled linked p95 by 10–12%. Dynamic filter edits were 5.5% slower and dynamic trim edits 5.9% slower. The Zig processor occupied 65,784 bytes and resampling used 4,824 bytes per channel, up 64 and 16 bytes respectively from C.
 
 **Private graph.** Each release daemon ran the same rate and mode sweep. In 2,990 observed cycles per daemon there were no late or incomplete callbacks or added driver xruns. At 48 kHz with a 256-frame quantum, 16 persistent D-Bus edits had p95 times of 0.4 ms for acknowledgement, 12.6 ms for post-DSP PCM and 26.8 ms for the sink recorder in C. Zig measured 0.3, 12.2 and 26.8 ms respectively. Both reached the recorder within 20 ms on 9 of 16 edits. This sample provides no evidence of an improvement in sink latency. It does not measure hardware latency or isolate control-side filter preparation.
+
+### Control-side trim preparation
+
+Rebuilding a 16,384-tap Linear Phase High matrix for a preamp change took about half of a 256-frame quantum at 48 kHz on the control loop. The curve determines the automatic headroom correction. Each output now keeps that scalar in dB after successful preparation and latency reporting. A preamp-only edit converts the new preamp plus that correction to amplitude. A change in design, oversampling, automatic headroom or any ordered band field requires full preparation. Format negotiation and failed preparation invalidate reuse.
+
+The control loop briefly withdraws the spare slot. It updates the gain and generation of a waiting plan, preserving any unplayed filter change. If playback has already claimed the plan, the slot carries a trim for the live plan. Only the control loop reclaims retired storage. The callback makes one atomic claim per eligible block and defers a conflicting update to the next block. The existing 5 ms ramp, filter histories and reported delay stay intact.
+
+Repeat the profile on the baseline (`bb8e771`) and the optimized build. The optional timer covers band conversion through publication in `Filter::publish`. It logs on the control loop after timing ends. The normal build omits the timer.
+
+```sh
+cargo build --locked --workspace
+cargo build --locked --release -p tributaryd --features profile-eq
+TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --eq-rates
+```
+
+The private graph ran 24 bands at 48 kHz with 256-frame blocks. Each run alternated 0 and −6 dB trim 16 times over persistent D-Bus and 16 times through the CLI for each design. The targeted High curve boosted 8 kHz by 6 dB on the left. With automatic headroom the left measured 0 dB and the right −6 dB before trim. Processing delay remained 8,448 frames. Values below are medians of three runs' p50 and p95 values. All rows after Matched use the targeted High curve.
+
+| Interval | Before p50 / p95 | After p50 / p95 |
+| --- | ---: | ---: |
+| Matched publication, µs | 3.93 / 7.14 | 2.03 / 3.29 |
+| High publication, µs | 2,822.26 / 3,129.65 | 2.96 / 3.92 |
+| Steady playback awake to finish, µs | 61.6 / 65.0 | 40.7 / 43.4 |
+| D-Bus to durable acknowledgement, ms | 0.2 / 0.3 | 0.2 / 0.3 |
+| D-Bus to post-DSP PCM, ms | 10.0 / 15.5 | 6.2 / 11.7 |
+| D-Bus to sink recorder, ms | 21.9 / 29.8 | 19.5 / 26.7 |
+| CLI launch to post-DSP PCM, ms | 12.2 / 17.0 | 9.7 / 15.6 |
+| CLI launch to sink recorder, ms | 24.6 / 30.5 | 22.3 / 29.4 |
+
+Two intermediate runs with trim reuse alone gave playback medians of 78.6 and 79.1 µs. Independent left and right curves have exactly zero crossfeed. Skipping the inverse transform, partition storage and convolution for those zero paths brought the median down to 40.7 µs. No amplitude threshold is used. A native test preserves a 10⁻²⁰ tap and distinguishes one silent path from delayed dry bypass.
+
+These are host measurements. Background work varied across runs, with final playback p95 ranging from 41.6 to 71.0 µs. The six full rate sweeps observed 19,068 playback cycles with no missed deadlines, incomplete cycles or additional driver xruns. The [PCM and recorder observers](#control-response-on-an-active-filter) include scheduling and delivery time. Hardware latency was outside this test.
+
+The uninstrumented release build passed the rate sweep and all 30 quality cases. The C replay above remained byte-identical in both Zig modes with gain-only publications. Native tests cover an unplayed FIR edit followed by trim, rate changes, retirement at shutdown and concurrent publication. The private graph also changes the curve together with preamp, then disables automatic headroom, checking both channels after each change.
 
 ### Earlier C renderer changes
 

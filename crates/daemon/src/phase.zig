@@ -113,14 +113,14 @@ const Linear = struct {
     stream: *Stream,
     parts: usize,
     paths: usize,
-    filters: []Spectrum,
+    filters: [4][]Spectrum,
     output: [][hop]f64,
 
     fn sum(p: *const Linear, path: usize, channel: usize, result: *Spectrum) void {
         const s = p.stream;
-        for (0..@min(s.filled, p.parts)) |part| {
+        const filters = p.filters[path];
+        for (filters[0..@min(s.filled, filters.len)], 0..) |*h, part| {
             const x = &s.inputs[channel].past[(s.head + parts_max - part) % parts_max];
-            const h = &p.filters[path * p.parts + part];
             for (result, x, h) |*v, a, b| {
                 v.re += b.re * a.re - b.im * a.im;
                 v.im += b.im * a.re + b.re * a.im;
@@ -167,17 +167,27 @@ pub const Plan = union(enum) {
         const parts = length / hop;
         const p = try alloc.create(Plan);
         errdefer alloc.destroy(p);
-        const filters = try alloc.alloc(Spectrum, parts * taps.len);
-        errdefer alloc.free(filters);
+        var filters: [4][]Spectrum = @splat(&.{});
+        errdefer for (filters) |path| alloc.free(path);
         var block: [fft_size]f64 = @splat(0);
         for (taps, 0..) |path, k| {
             if (path.len != length) return error.InvalidLength;
+            // Independent L/R filters have no crossfeed. An empty path
+            // contributes zero, while an empty matrix selects delayed dry.
+            if (std.mem.allEqual(f64, path, 0)) continue;
+            filters[k] = try alloc.alloc(Spectrum, parts);
             for (0..parts) |part| {
                 for (0..hop) |j| block[j] = path[part * hop + j] / fft_size;
-                stream.forward(&block, &filters[k * parts + part]);
+                stream.forward(&block, &filters[k][part]);
             }
         }
-        p.* = .{ .linear = .{ .stream = stream, .parts = parts, .paths = taps.len, .filters = filters, .output = try storage([hop]f64, if (taps.len == 0) 0 else stream.inputs.len) } };
+        p.* = .{ .linear = .{
+            .stream = stream,
+            .parts = parts,
+            .paths = taps.len,
+            .filters = filters,
+            .output = try storage([hop]f64, if (taps.len == 0) 0 else stream.inputs.len),
+        } };
         return p;
     }
 
@@ -199,7 +209,7 @@ pub const Plan = union(enum) {
         switch (p.*) {
             .oversampled => |o| alloc.free(o.channels),
             .linear => |l| {
-                alloc.free(l.filters);
+                for (l.filters) |path| alloc.free(path);
                 alloc.free(l.output);
             },
         }

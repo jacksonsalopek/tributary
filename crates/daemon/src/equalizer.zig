@@ -35,7 +35,20 @@ comptime {
         @compileError("unexpected EQ ABI layout");
 }
 
-extern fn tributary_eq_prepare(bands: [*]const Band, count: u32, rate: u32, design: u32, oversampling: u32, preamp_db: f64, auto_headroom: bool, filters: [*]dsp.Biquad, dynamics: [*]dsp.Dynamic, handle: *Equalizer, plan: *?*phase.Plan, delay: *u32) f64;
+extern fn tributary_eq_prepare(
+    bands: [*]const Band,
+    count: u32,
+    rate: u32,
+    design: u32,
+    oversampling: u32,
+    auto_headroom: bool,
+    filters: [*]dsp.Biquad,
+    dynamics: [*]dsp.Dynamic,
+    handle: *Equalizer,
+    plan: *?*phase.Plan,
+    delay: *u32,
+) f64;
+extern fn pow(base: f64, exponent: f64) f64;
 extern fn tributary_output_levels(tap: *const anyopaque, channels: u32, rate: u32, n: u32, outputs: [*]const ?[*]const f32, minimum: f64) void;
 extern fn tributary_eq_capture(tap: *const anyopaque, ch: u32, rate: u32, input: [*]const f32, output: [*]const f32, n: u32) void;
 
@@ -58,14 +71,46 @@ const Equalizer = struct {
     oversampling: u32 = 1,
     preamp_db: f64 = 0,
     auto_headroom: bool = false,
+    compensation_db: ?f64 = null,
     bands: [dsp.max_bands]Band = undefined,
 
+    fn gain(eq: *const Equalizer, compensation: f64) f64 {
+        return pow(10, (eq.preamp_db + compensation) / 20);
+    }
+
+    fn sameCurve(eq: *const Equalizer, bands: []const Band, design: u32, factor: u32, auto_headroom: bool) bool {
+        if (eq.design != design or eq.oversampling != factor or eq.auto_headroom != auto_headroom or
+            eq.count != bands.len) return false;
+        // Compare the actual published bands, including audition and detector
+        // settings. Rust's repr(C) padding is not part of the key.
+        for (eq.bands[0..eq.count], bands) |old, new| {
+            if (!std.meta.eql(old, new)) return false;
+        }
+        return true;
+    }
+
     fn prepare(eq: *Equalizer) void {
+        // Negotiation always takes this path, even with unchanged bands.
+        // A failed preparation cannot authorize later gain-only updates.
+        eq.compensation_db = null;
         if (eq.sample_rate == 0) return;
         eq.generation +%= 1;
         var bank = dsp.Bank{ .rate = eq.sample_rate, .count = eq.count, .generation = eq.generation };
         var delay: u32 = 0;
-        bank.gain = tributary_eq_prepare(&eq.bands, eq.count, bank.rate, eq.design, eq.oversampling, eq.preamp_db, eq.auto_headroom, &bank.filters, &bank.dynamics, eq, &bank.plan, &delay);
+        const compensation = tributary_eq_prepare(
+            &eq.bands,
+            eq.count,
+            bank.rate,
+            eq.design,
+            eq.oversampling,
+            eq.auto_headroom,
+            &bank.filters,
+            &bank.dynamics,
+            eq,
+            &bank.plan,
+            &delay,
+        );
+        bank.gain = eq.gain(compensation);
         bank.delay = delay;
         if (delay != 0 and bank.plan == null) {
             _ = c.pw_stream_set_error(eq.playback, -c.ENOMEM, "Cannot allocate EQ processing plan");
@@ -81,6 +126,7 @@ const Equalizer = struct {
         if (delay != eq.reported_delay and pw.latency(eq.playback, delay)) eq.reported_delay = delay;
         for (eq.bands[0..eq.count], 0..) |b, i| bank.target[i] = @fromBackingInt(@intCast(b.channel));
         eq.processor.publish(&bank);
+        if (delay == eq.reported_delay) eq.compensation_db = compensation;
     }
 
     fn formatChanged(data: ?*anyopaque, id: u32, param: [*c]const c.struct_spa_pod) callconv(.c) void {
@@ -235,6 +281,14 @@ export fn tributary_eq_set(eq: *Equalizer, bands: [*]const Band, count: u32, des
     if (count > dsp.max_bands or design > 4 or (factor != 1 and factor != 2 and factor != 4 and factor != 8)) return;
     for (bands[0..count]) |b| {
         if (b.channel > @backingInt(dsp.Channel.side) or (eq.processor.channels != 2 and (b.channel != 0 or b.range_db != 0))) return;
+    }
+    if (eq.compensation_db) |compensation| {
+        if (preamp_db != eq.preamp_db and eq.sameCurve(bands[0..count], design, factor, auto_headroom)) {
+            eq.preamp_db = preamp_db;
+            eq.generation +%= 1;
+            eq.processor.publishTrim(eq.gain(compensation), eq.generation);
+            return;
+        }
     }
     eq.count = count;
     eq.design = design;

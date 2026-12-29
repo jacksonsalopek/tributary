@@ -144,6 +144,10 @@ impl Linear {
 
     pub fn kernel(&self, path: usize) -> Vec<f64> {
         let n = self.len;
+        // Preserve the matrix layout without transforming silent paths.
+        if self.grid.iter().all(|bin| bin[path] == 0.) {
+            return vec![0.; n];
+        }
         let mut bins = vec![Complex64::default(); n];
         for i in 0..n {
             let reversed = i.reverse_bits() >> (usize::BITS - n.ilog2());
