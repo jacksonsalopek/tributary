@@ -133,7 +133,8 @@ if [ "${2:-}" = --eq-quality ]; then
     exit
 fi
 if [ "${2:-}" = --eq-rates ]; then
-    TRIBUTARY_PRIVATE_RATE_TEST=1 python3 scripts/check-audio.py target/debug/tributaryctl --eq-rates
+    TRIBUTARY_PRIVATE_RATE_TEST=1 TRIBUTARY_RATE_LOG="$sandbox/tributaryd.log" \
+        python3 scripts/check-audio.py target/debug/tributaryctl --eq-rates
     exit
 fi
 scripts/check-eq-dsp.sh

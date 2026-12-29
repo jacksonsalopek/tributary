@@ -1112,7 +1112,7 @@ def profile_eq(sink, rate):
           f"{missed} over the quantum, {len(playback)-len(elapsed)} incomplete, driver xruns +{xruns}", flush=True)
 
 
-def measure_control_latency(sink, config):
+def measure_control_latency(sink, config, reference=.14):
     # This optional profiling suite uses two simultaneous instruments. OutputLevels
     # measures an actual post-DSP block. The monitor adds the graph downstream of
     # the DSP, pw-cat, and delivery of PCM through stdout.
@@ -1164,10 +1164,10 @@ def measure_control_latency(sink, config):
         meter = threading.Thread(target=read_engine, daemon=True)
         reader.start()
         connect_output_probe(sink, probe)
-        settled(monitor, time.monotonic(), .14)
+        settled(monitor, time.monotonic(), reference)
         meter.start()
         try:
-            settled(engine, time.monotonic(), .14)
+            settled(engine, time.monotonic(), reference)
             for use_cli in (False, True):
                 elapsed = {"acknowledgement": [], "DSP PCM": [], "sink recorder": []}
                 revision = json.loads(request("Configuration"))["revision"]
@@ -1183,7 +1183,7 @@ def measure_control_latency(sink, config):
                     else:
                         revision = request("ReplaceConfiguration", parameters)
                     elapsed["acknowledgement"].append(1000 * (time.monotonic() - start))
-                    amplitude = .14 * 10 ** (db / 20)
+                    amplitude = reference * 10 ** (db / 20)
                     for label, readings in (("DSP PCM", engine), ("sink recorder", monitor)):
                         elapsed[label].append(1000 * (settled(readings, start, amplitude) - start))
                 origin = "CLI launch" if use_cli else "persistent D-Bus send"
@@ -1197,6 +1197,20 @@ def measure_control_latency(sink, config):
             meter.join(timeout=3)
             recorder.terminate()
             reader.join(timeout=3)
+
+
+def report_trim_timings():
+    """Only daemons built with the profile-eq feature emit control-loop timings."""
+    timings = {}
+    with open(os.environ["TRIBUTARY_RATE_LOG"]) as log:
+        for line in log:
+            if line.startswith("eq-trim "):
+                _, design, count, ns = line.split()
+                timings.setdefault((design, count), []).append(int(ns) / 1000)
+    for (design, count), samples in timings.items():
+        samples.sort()
+        print(f"{design} {count} bands, {len(samples)} trim publications, control loop p50/p95/max "
+              f"{statistics.median(samples):.3f}/{samples[math.ceil(.95 * len(samples))-1]:.3f}/{max(samples):.3f} µs")
 
 
 def check_eq_rates():
@@ -1239,7 +1253,7 @@ def check_eq_rates():
     tone = b"".join(struct.pack("<ff", .14 * math.sin(i * math.tau * 8000 / 48000),
                                 .14 * math.sin(i * math.tau * 1000 / 48000)) for i in range(48000))
     with tempfile.TemporaryFile() as audio:
-        audio.write(tone * 60)
+        audio.write(tone * 90)
         audio.seek(0)
         with running(["pw-cat", "--playback", "--target", sink, *PCM, "-"], stdin=audio):
             for rate in (48000, 44100, 96000, 192000, 48000):
@@ -1274,6 +1288,35 @@ def check_eq_rates():
                 assert max(map(abs, measured_gain())) < .001
                 call("eq-bypass-all", "false")
                 assert abs(measured_gain()[0] + 9) < .12
+
+            # A four-path FIR with 24 active sections and nonzero automatic
+            # compensation. Two left-only boosts share a 6 dB peak. The
+            # right channel exposes the compensation independently of the EQ.
+            targeted = [dict(b, channel="left") for b in bands[:22]]
+            targeted.extend(dict(band("bell", 8000, 3), channel="left") for _ in range(2))
+            config["output_equalizers"][sink] = dict(
+                design="linear_high", enabled=True, auto_headroom=True, bands=targeted)
+            subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+            left, right = measured_gain()
+            print(f"48 kHz linear-high, targeted, auto headroom: L {left:.3f}, R {right:.3f} dB", flush=True)
+            assert abs(left) < .12 and abs(right + 6) < .12, (left, right)
+            measure_control_latency(sink, config, .14 * 10 ** (-6 / 20))
+            profile_eq(sink, 48000)
+            report_trim_timings()
+
+            # Changing trim and the curve in one revision must invalidate
+            # both the prepared matrix and its cached compensation.
+            for b in targeted[-2:]:
+                b["gain_db"] = 1.5
+            eq = config["output_equalizers"][sink]
+            eq["preamp_db"] = -2
+            subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+            left, right = measured_gain()
+            assert abs(left + 2) < .12 and abs(right + 5) < .12, (left, right)
+            eq.update(auto_headroom=False, preamp_db=-4)
+            subprocess.run([CLI, "import"], input=json.dumps(config), text=True, check=True)
+            left, right = measured_gain()
+            assert abs(left + 1) < .12 and abs(right + 4) < .12, (left, right)
 
     # At the native graph rate there is no resampler roll-off to confound the
     # upper shoulder. Load an older file, then edit only the filter design.

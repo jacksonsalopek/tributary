@@ -3,6 +3,10 @@ name = "tributaryd"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Control-loop timings for scripts/test-isolated.sh --eq-rates.
+profile-eq = []
+
 [dependencies]
 tempfile = "3"
 blocking = "1"

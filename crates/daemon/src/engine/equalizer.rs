@@ -316,6 +316,8 @@ impl Filter {
     }
 
     fn publish(&mut self, eq: &Equalizer) {
+        #[cfg(feature = "profile-eq")]
+        let started = Instant::now();
         let stereo = is_stereo(self.positions.iter().map(String::as_str));
         let bands: Vec<_> = eq
             .bands
@@ -346,6 +348,22 @@ impl Filter {
             );
         }
         self.has_dynamics = bands.iter().any(|b| b.dynamic.range_db != 0.);
+        // Only time publication on the PipeWire control loop. The real-time
+        // callback never reads the clock or writes profiling output.
+        #[cfg(feature = "profile-eq")]
+        {
+            let elapsed = started.elapsed().as_nanos();
+            if self.applied.as_ref().is_some_and(|old| {
+                old.preamp_db != eq.preamp_db
+                    && old.design == eq.design
+                    && old.enabled == eq.enabled
+                    && old.oversampling == eq.oversampling
+                    && old.auto_headroom == eq.auto_headroom
+                    && old.bands == eq.bands
+            }) {
+                eprintln!("eq-trim {:?} {} {elapsed}", eq.design, bands.len());
+            }
+        }
     }
 
     fn stop_audition(&mut self) {
