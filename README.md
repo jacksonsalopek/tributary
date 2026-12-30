@@ -137,21 +137,25 @@ Double-click the graph to add a band, drag a handle to tune it, and scroll over 
 
 An output supports 24 causal EQ bands. For stereo outputs, use the overlapping circles on the right to select Stereo, Left, Right, Mid or Side. During an audition, click the headphones beside this selector to stop listening. The response graph shows the direct and cross-channel paths for the selected input. Other layouts process linked bands across all channels. The active output retains its own EQ when the default device changes.
 
-Click the [waveform icon beside **View**](docs/screenshots/mixer-processing.png) to choose EQ processing for this output. The stopwatch fills as the EQ adds more delay. Hover over a mode for its latency rating. The examples below show the filter delay at the default oversampling settings. Total latency also depends on your audio system.
+Click the [waveform icon beside **View**](docs/screenshots/mixer-eq-processing.png) to choose EQ processing for this output. The stopwatch fills as the EQ adds more delay. Hover over a mode to see its delay at the output rate. The examples below show the filter delay at the default oversampling settings. Total latency also depends on your audio system.
 
 | Processing | Added delay at 48 kHz | When to use it |
 | --- | ---: | --- |
 | Matched | 0 ms | Everyday listening and live monitoring. Keeps treble curves consistent across rates. Default for new outputs. |
 | Classic | 0 ms | Reproduce the original response of older files and presets. |
 | Natural Phase | 1.83 ms | Follow analog phase more closely using 4× oversampling. |
-| Linear Phase | 48 ms | Give all frequencies the same delay. |
+| Linear Phase · Low | 16 ms | Use equal delay across frequencies for broad midrange and treble adjustments. |
+| Linear Phase · Medium | 26.67 ms | Start here for broader curves that extend into the bass. |
+| Linear Phase · Standard | 48 ms | Keep the original Linear Phase response. |
 | Linear Phase · High | 176 ms | Use a longer filter to improve resolution for narrow bass adjustments. |
 
-Use **Oversampling** in the same menu to run Matched, Classic or Natural Phase at **1×**, **2×**, **4×** or **8×** the device rate. Higher factors use more CPU and can change the treble response. At 48 kHz the added delays are 0, 1.67, 1.83 and 1.92 ms respectively. The selected multiplier follows the output across presets and design changes. Both Linear Phase modes always run at 1× and retain your previous choice for when you switch back.
+Use **Oversampling** in the same menu to run Matched, Classic or Natural Phase at **1×**, **2×**, **4×** or **8×** the device rate. Higher factors use more CPU and can change the treble response. At 48 kHz the added delays are 0, 1.67, 1.83 and 1.92 ms respectively. The selected multiplier follows the output across presets and design changes. All Linear Phase modes run at 1× and retain your previous choice for when you switch back.
 
-Linear Phase can cause ringing before sharp transients. The combined curve shows how closely the chosen resolution can reproduce your settings. Dynamics and all-pass bands stay saved and resume when you leave Linear Phase. Changing delay briefly fades playback through silence. Bypass keeps the selected delay for comparisons. For zero added delay, choose Matched, Classic or Natural Phase at 1×.
+Linear Phase can cause ringing before sharp transients. Check the combined curve for narrow bass adjustments. In a [digital loopback test](docs/audits/output-eq.md#comparing-waveforms) at 48 kHz, Medium delivered +5.92 dB for a +6 dB bell at 100 Hz with Q 1, but only +5.39 dB for a +12 dB bell at 80 Hz with Q 8. For a precise narrow boost or cut, try Matched.
 
-Switching modes keeps your bands, preamp and trim settings. Undo works across modes. The CLI command is `tributaryctl eq-design "$OUTPUT" natural`. Other choices are `matched`, `classic`, `linear` and `linear-high`. Use `tributaryctl eq-oversampling "$OUTPUT" 2` to set 2× or replace `2` with `default` to restore each design’s original rate.
+The Low and Medium filters grow with higher sample rates to preserve bass resolution. Standard and High keep their original lengths. Dynamics and all-pass bands stay saved and resume when you leave Linear Phase. Changing delay briefly fades playback through silence. Bypass keeps the selected delay for comparisons. For zero added delay, choose Matched, Classic or Natural Phase at 1×.
+
+Switching modes keeps your bands, preamp and trim settings. Undo works across modes. The CLI command is `tributaryctl eq-design "$OUTPUT" natural`. Other choices are `matched`, `classic`, `linear-low`, `linear-medium`, `linear` (Standard) and `linear-high`. Use `tributaryctl eq-oversampling "$OUTPUT" 2` to set 2× or replace `2` with `default` to restore each design’s original rate.
 
 Use **A** and **B** to compare whole EQs, **Ctrl+D** to duplicate a band, **Ctrl+Z** to undo and **Ctrl+Shift+Z** to redo. Use Ctrl+Left or Ctrl+Right to step through bands. Shift-click band handles to select a group. Ctrl+A selects all. Drag or use the arrow keys to adjust the selection together. Alt locks a drag to one axis. Each drag is one undo step. **L** auditions the selected band for up to three seconds. Press L again or Escape to stop. **D** opens response drawing. Sketch the desired correction, fit it, check the error and apply. The daemon continues processing the last applied EQ while a fit is being reviewed. The active A/B slot is saved as the output EQ. The other slot and editing history live in the editor session.
 
@@ -267,6 +271,8 @@ scripts/test-isolated.sh --eq-rates
 scripts/test-isolated.sh --loudness
 scripts/test-isolated.sh --stream-eq-audit
 ```
+
+With NumPy installed, run `TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --eq-compare target/eq-comparison` after the builds above. Use a new directory for each run. Open its `index.html` to listen to the same test burst through each mode and [compare the recorded waveforms](docs/audits/output-eq.md#comparing-waveforms), frequency response and pre-ringing.
 
 With Mutter, GTK 4 and PyGObject installed, run `scripts/test-isolated.sh --focus` to verify that dismissing Quick Mixer returns keyboard input to the previous application. This test starts a private Wayland compositor with a virtual display.
 

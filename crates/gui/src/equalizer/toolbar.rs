@@ -10,14 +10,23 @@ fn analyzer_row(label: &'static str) -> Div {
     row().child(subdued(label).text_xs().w(px(64.)).flex_shrink_0())
 }
 
-fn latency(design: EqDesign, preference: Option<Oversampling>) -> (&'static str, &'static str) {
-    match design {
-        EqDesign::Linear => (icons::LATENCY_MEDIUM, "Medium latency"),
-        EqDesign::LinearHigh => (icons::LATENCY_HIGH, "High latency"),
-        _ if design.oversampling(preference) == Oversampling::X1 => {
-            (icons::LATENCY_NONE, "No added latency")
-        }
-        _ => (icons::LATENCY_LOW, "Low latency"),
+fn latency(design: EqDesign, preference: Option<Oversampling>, rate: u32) -> (f64, &'static str) {
+    let frames = design.latency_frames_at(rate, preference);
+    let ms = frames as f64 * 1000. / f64::from(rate);
+    let icon = match ms {
+        0. => icons::LATENCY_NONE,
+        ..20. => icons::LATENCY_LOW,
+        ..80. => icons::LATENCY_MEDIUM,
+        _ => icons::LATENCY_HIGH,
+    };
+    (ms, icon)
+}
+
+fn delay_label(ms: f64) -> String {
+    if ms.fract() == 0. {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{ms:.1} ms")
     }
 }
 
@@ -545,10 +554,13 @@ impl View {
                 })
             },
             || {
+                let rate = output.eq_sample_rate.unwrap_or(48_000);
                 let choices = [
                     EqDesign::Matched,
                     EqDesign::Classic,
                     EqDesign::Natural,
+                    EqDesign::LinearLow,
+                    EqDesign::LinearMedium,
                     EqDesign::Linear,
                     EqDesign::LinearHigh,
                 ];
@@ -560,7 +572,20 @@ impl View {
                         let key = output.key.clone();
                         let expected = eq.clone();
                         let selected = eq.design == design;
-                        let (icon, description) = latency(design, eq.oversampling);
+                        let (ms, icon) = latency(design, eq.oversampling, rate);
+                        let detail = match design {
+                            EqDesign::LinearLow => {
+                                Some("Best for broad mid and treble adjustments")
+                            }
+                            EqDesign::LinearMedium => {
+                                Some("Broad curves · Narrow bass can lose detail")
+                            }
+                            EqDesign::LinearHigh => {
+                                Some("Finer bass resolution · Longer pre-ringing")
+                            }
+                            EqDesign::Linear => Some("Standard resolution"),
+                            _ => None,
+                        };
                         let content = row()
                             .child(div().flex_1().child(design.label()))
                             .child(glyph(icon))
@@ -570,7 +595,10 @@ impl View {
                             next.design = design;
                             v.write_eq(&key, &expected, next);
                         })
-                        .tooltip(hint(description))
+                        .tooltip(crate::controls::tooltip(
+                            format!("{} EQ delay at {} Hz", delay_label(ms), rate),
+                            detail,
+                        ))
                     }))
                     .when(
                         eq.bands

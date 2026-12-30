@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tributary · Output EQ comparison</title>
+<style>
+:root {color-scheme:dark; --bg:#101415; --ink:#e7eeee; --muted:#a4b5b9; --line:#30383a; --axis:#66767a;
+  --matched:#bac8d4; --linear_low:#ffb45a; --linear_medium:#54e1c8; --linear:#af9aff; --linear_high:#ff89ae}
+@media(prefers-color-scheme:light) {
+:root {color-scheme:light; --bg:#fbfcfc; --ink:#192122; --muted:#4b5d65; --line:#dae2e3; --axis:#9ca8ac;
+  --matched:#4f6175; --linear_low:#9c5700; --linear_medium:#007365; --linear:#6545ce; --linear_high:#bf285e}}
+body {background:var(--bg);color:var(--ink);font:14px/1.5 system-ui;max-width:1024px;margin:0 auto;padding:clamp(12px,3vw,40px);font-variant-numeric:tabular-nums}
+header,.controls {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,p {margin:0} h1 {font-size:23px;letter-spacing:-.5px} h2 {font-size:15px;font-weight:600}
+p,th {color:var(--muted);font-size:13px;font-weight:400}
+select,button {color:inherit;background:var(--bg);border:1px solid var(--axis);border-radius:6px;padding:8px;font:inherit}
+button {cursor:pointer}
+button:hover {border-color:currentColor}
+button[aria-pressed=true] {background:var(--ink);color:var(--bg)}
+#listen {display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-bottom:6px}
+table {width:100%;border-collapse:collapse;margin:18px 0 6px} td,th {text-align:right;padding:7px 4px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child {text-align:left} input {vertical-align:middle;margin:0 6px 0 0;accent-color:currentColor}
+label {cursor:pointer} .controls {margin:22px 0 8px}
+canvas {display:block;width:100%;height:230px} a {color:inherit}
+@media(max-width:590px) {#listen {grid-template-columns:repeat(3,1fr)}}
+@media(max-width:530px) {td,th {font-size:12px;padding:6px 2px} body {padding:10px} td:first-child {white-space:nowrap} canvas {height:195px}}
+@media(max-width:385px) {
+  th[data-unit]::after {display:block;content:attr(data-unit)}
+  td span {display:none}
+  th {vertical-align:bottom}
+}
+</style>
+<header>
+<div><h1>Output EQ comparison</h1><p>Tributary · PipeWire loopback · 48 kHz · 256 frames</p></div>
+<label>Bell&nbsp; <select id="preset"></select></label>
+</header>
+<table>
+<thead><tr><th>Show</th><th data-unit="ms">DSP delay</th><th data-unit="dB">Center gain</th><th data-unit="dB">Max error</th><th data-unit="dB">Early energy</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p>Maximum gain error relative to Matched across 20 Hz–20 kHz. Early energy is measured more than 5 ms before the impulse peak, relative to the main tap.</p>
+<div class="controls"><h2>Play damped burst</h2><label><input type="checkbox" id="repeat">Loop</label></div>
+<div id="listen"></div>
+<audio id="player"></audio>
+<p id="audioHint" role="status">Select a recording to play or stop. All recordings use the same input level.</p>
+<div class="controls"><h2>Measured gain · dB</h2><p>Frequency in Hz</p></div>
+<canvas id="gain" role="img" aria-label="Measured frequency response"></canvas>
+<div class="controls"><h2>Aligned output · amplitude</h2><div>
+<select id="trace" aria-label="Waveform">
+<option value="burst">Damped burst</option><option value="impulse">Impulse</option><option value="tail">Impulse without main tap</option></select>
+<select id="span" aria-label="Time range"><option>5</option><option>25</option><option selected>60</option><option>180</option></select> ms per side
+</div></div>
+<canvas id="wave" role="img" aria-label="Waveform before and after the aligned transient"></canvas>
+<p>Time in ms relative to the impulse peak or burst onset. The impulse is normalized to a unit input. All traces use the same vertical scale within each plot. Delay comes from PipeWire ProcessLatency.</p>
+<p><a href="summary.csv">Summary CSV</a> · <a id="archive">Full samples and spectra (NumPy)</a> · <a id="wav">Download burst (WAV)</a></p>
+<script>
+const cases = /*CAPTURES*/;
+const names={matched:'Matched', linear_low:'Low', linear_medium:'Medium', linear:'Standard', linear_high:'High'};
+const el=id=>document.getElementById(id);
+const hidden=new Set();
+const value=x=>Math.abs(x)<.001?'0.000':x.toFixed(3);
+cases.forEach((c,i)=>el('preset').add(new Option(c.title,i)));
+const selected=()=>cases[el('preset').selectedIndex];
+const current=()=>selected().traces;
+const player=el('player'), audioHint=el('audioHint'), instructions=audioHint.textContent;
+let source='matched';
+function audioState(){
+  for(const b of el('listen').children)
+    b.setAttribute('aria-pressed',String(!player.paused && b.value===source));
+  const name=names[source]||'Dry', wav=el('wav');
+  wav.href=selected().audio[source];
+  wav.download=selected().stem+'_'+source+'.wav';
+  wav.textContent=name+' burst (WAV)';
+  audioHint.textContent=player.paused?instructions:'Playing '+name+' at the recorded level. Select again to stop.';
+}
+for(const [key,name] of Object.entries({dry:'Dry',...names})){
+  const b=document.createElement('button');
+  b.textContent=name;
+  b.value=key;
+  b.onclick=()=>{
+    if(source===key && !player.paused){player.pause();return}
+    source=key;
+    player.src=selected().audio[key];
+    player.play().catch(e=>{
+      if(e.name!=='AbortError')audioHint.textContent='Playback unavailable. Download the WAV below to listen.';
+    });
+  };
+  el('listen').append(b);
+}
+el('repeat').onchange=()=>{player.loop=el('repeat').checked};
+player.onplay=player.onpause=audioState;
+function update(){
+  player.pause();
+  audioState();
+  el('archive').href=selected().stem+'.npz';
+  el('rows').replaceChildren();
+  for(const [key,v] of Object.entries(current())){
+    const tr=el('rows').insertRow(), label=document.createElement('label'), check=document.createElement('input');
+    check.type='checkbox'; check.checked=!hidden.has(key);
+    label.style.color=check.style.color='var(--'+key+')';
+    check.onchange=()=>{if(check.checked) hidden.delete(key);else hidden.add(key);draw()};
+    label.append(check,names[key]);tr.insertCell().append(label);
+    const early=v.early_energy_db<=-180?'≤−180':v.early_energy_db.toFixed(1);
+    const values=[(v.delay_frames/48).toFixed(1),value(v.center_db),key==='matched'?'—':value(v.max_error_db),early];
+    values.forEach((n,i)=>{
+      const cell=tr.insertCell();
+      cell.textContent=n;
+      if(n!=='—'){
+        const unit=document.createElement('span');
+        unit.textContent=i?' dB':' ms';
+        cell.append(unit);
+      }
+    });
+  }
+  draw();
+}
+function plot(id,xmin,xmax,series){
+  const canvas=el(id), w=canvas.clientWidth,h=canvas.clientHeight, scale=devicePixelRatio;
+  canvas.width=w*scale; canvas.height=h*scale;
+  const ctx=canvas.getContext('2d'),style=getComputedStyle(document.documentElement);
+  ctx.scale(scale,scale);ctx.font='12px system-ui';
+  const L=65,R=w-13,T=10,B=h-26;
+  let low=0,high=0;
+  for(const [,a] of series)for(const v of a){low=Math.min(low,v); high=Math.max(high,v)}
+  const bound=Math.max(Math.abs(low),high,1e-6);
+  if(id==='wave'){high=bound;low=-bound}
+  if(low===high){high=1;low=-1}
+  const y=v=>B-(v-low)/(high-low)*(B-T);
+  function line(x1,y1,x2,y2,axis){
+    ctx.strokeStyle=style.getPropertyValue(axis?'--axis':'--line');
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+  }
+  ctx.fillStyle=style.getPropertyValue('--muted');ctx.textAlign='right';
+  for(let i=0;i<=4;i++){
+    const v=low+(high-low)*i/4;
+    line(L,y(v),R,y(v),false);
+    ctx.fillText(Number(v.toPrecision(3)).toString(),L-8,y(v)+4);
+  }
+  ctx.textAlign='center';
+  const ticks=w<520?4:8;
+  for(let i=0;i<=ticks;i++){
+    const x=L+(R-L)*i/ticks,v=xmin+(xmax-xmin)*i/ticks;
+    line(x,T,x,B,v===0);ctx.fillText(+v.toFixed(2),Math.min(R-5,x),B+18)
+  }
+  line(L,y(0),R,y(0),true);
+  for(const [key,a] of series){
+    ctx.strokeStyle=style.getPropertyValue('--'+key);
+    ctx.setLineDash(key==='matched'?[5,4]:[]);ctx.lineWidth=1.7;ctx.beginPath();
+    a.forEach((v,i)=>ctx.lineTo(L+(R-L)*i/(a.length-1),y(v)));
+    ctx.stroke();
+  }
+}
+function draw(){
+  const active=Object.entries(current()).filter(([k])=>!hidden.has(k));
+  const span=Number(el('span').value), n=span*48, mode=el('trace').value;
+  plot('gain',20,3*current().matched.center_hz,active.map(([k,v])=>[k,v.response]));
+  plot('wave',-span,span,active.map(([k,v])=>{
+    const a=mode==='burst'?v.burst:v.impulse,center=(a.length-1)/2;
+    const chunk=a.slice(center-n,center+n+1);
+    if(mode==='tail')chunk[n]=0;
+    return [k,chunk];
+  }));
+}
+el('preset').onchange=update;
+el('trace').onchange=el('span').onchange=draw;
+addEventListener('resize',draw);
+update();
+</script>
+</html>

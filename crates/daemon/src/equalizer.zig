@@ -95,7 +95,7 @@ const Equalizer = struct {
         eq.compensation_db = null;
         if (eq.sample_rate == 0) return;
         eq.generation +%= 1;
-        var bank = dsp.Bank{ .rate = eq.sample_rate, .count = eq.count, .generation = eq.generation };
+        var bank = dsp.Bank{ .rate = eq.sample_rate, .count = eq.count, .generation = eq.generation, .design = eq.design };
         var delay: u32 = 0;
         const compensation = tributary_eq_prepare(
             &eq.bands,
@@ -278,7 +278,7 @@ export fn tributary_eq_limit(eq: *Equalizer, ceiling: f32) void {
 }
 
 export fn tributary_eq_set(eq: *Equalizer, bands: [*]const Band, count: u32, design: u32, factor: u32, preamp_db: f64, auto_headroom: bool) void {
-    if (count > dsp.max_bands or design > 4 or (factor != 1 and factor != 2 and factor != 4 and factor != 8)) return;
+    if (count > dsp.max_bands or design > 6 or (factor != 1 and factor != 2 and factor != 4 and factor != 8)) return;
     for (bands[0..count]) |b| {
         if (b.channel > @backingInt(dsp.Channel.side) or (eq.processor.channels != 2 and (b.channel != 0 or b.range_db != 0))) return;
     }
@@ -301,7 +301,7 @@ export fn tributary_eq_set(eq: *Equalizer, bands: [*]const Band, count: u32, des
 
 export fn tributary_phase_plan(eq: *Equalizer, taps: ?[*]const [*]const f64, length: u32, paths: u32, hop: u32) ?*phase.Plan {
     if (length == 0) return phase.Plan.resample(eq.processor.channels, eq.oversampling) catch null;
-    if (hop != phase.hop or (length != 4096 and length != 16384) or paths > 4) return null;
+    if (hop != phase.hop or !phase.validLength(length) or paths > 4) return null;
     if (eq.fir == null) eq.fir = phase.Stream.create(eq.processor.channels) catch return null;
     var rows: [4][]const f64 = undefined;
     for (0..paths) |i| rows[i] = (taps orelse return null)[i][0..length];

@@ -293,6 +293,9 @@ pub enum EqDesign {
     Natural,
     Linear,
     LinearHigh,
+    // Append only. The discriminants cross the Zig ABI.
+    LinearLow,
+    LinearMedium,
 }
 
 impl EqDesign {
@@ -310,9 +313,11 @@ impl EqDesign {
         };
         match self {
             Self::Classic | Self::Natural => band.coefficients(processing_rate),
-            Self::Matched | Self::Linear | Self::LinearHigh => {
-                matched::coefficients(&band, processing_rate)
-            }
+            Self::Matched
+            | Self::Linear
+            | Self::LinearHigh
+            | Self::LinearLow
+            | Self::LinearMedium => matched::coefficients(&band, processing_rate),
         }
     }
 
@@ -565,9 +570,14 @@ impl Equalizer {
         rate.saturating_mul(self.effective_oversampling() as u32)
     }
 
-    /// Total processing delay in graph frames, including bypass.
+    /// Total processing delay at 48 kHz, including bypass.
     pub fn latency_frames(&self) -> usize {
-        self.design.delay(self.oversampling)
+        self.latency_frames_at(48_000)
+    }
+
+    /// Total delay in graph frames at the negotiated sample rate, including bypass.
+    pub fn latency_frames_at(&self, rate: u32) -> usize {
+        self.design.latency_frames_at(rate, self.oversampling)
     }
 
     /// Coefficients for the selected processing rate, given the device rate in Hz.
@@ -613,13 +623,13 @@ impl Equalizer {
             filters,
             rate,
             processing_rate: self.processing_rate(rate),
-            delay: self.latency_frames(),
+            delay: self.latency_frames_at(rate),
             linear: None,
         };
         response.linear = self
             .design
-            .linear_len()
-            .map(|len| phase::Linear::new(len, &response.filters));
+            .linear_len_at(rate)
+            .map(|len| phase::Linear::new(self.design, len, &response.filters));
         response
     }
 
@@ -780,6 +790,8 @@ mod tests {
             EqDesign::Natural,
             EqDesign::Linear,
             EqDesign::LinearHigh,
+            EqDesign::LinearLow,
+            EqDesign::LinearMedium,
         ] {
             let eq = design.preset(EqPreset::Bright);
             let mut json = serde_json::to_value(&eq).unwrap();
@@ -805,6 +817,8 @@ mod tests {
             ("natural", 4, 88),
             ("linear", 1, 2304),
             ("linear_high", 1, 8448),
+            ("linear_low", 1, 768),
+            ("linear_medium", 1, 1280),
         ] {
             let mut payload = serde_json::json!({"enabled": false, "bands": [], "design": name});
             let original: Equalizer = serde_json::from_value(payload.clone()).unwrap();

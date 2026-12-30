@@ -385,7 +385,10 @@ const paths = [_]Path{
     .{ .factor = 2, .delay = 80 },
     .{ .factor = 4, .delay = 88 },
     .{ .factor = 8, .delay = 92 },
+    .{ .length = 1024, .delay = 512 + phase.hop },
+    .{ .length = 2048, .delay = 1024 + phase.hop },
     .{ .length = 4096, .delay = 2048 + phase.hop },
+    .{ .length = 8192, .delay = 4096 + phase.hop },
     .{ .length = 16384, .delay = 8192 + phase.hop },
 };
 
@@ -489,6 +492,25 @@ test "reject invalid plan sizes and matrices, verify delays at the ABI boundary"
         defer p.destroy();
         try std.testing.expectEqual(path.delay, p.delayFrames());
     }
+}
+
+test "a simultaneous trim and window change at equal delay replaces the FIR" {
+    const stream = try phase.Stream.create(2);
+    defer stream.destroy();
+    var d = dsp.Processor{ .channels = 2 };
+    defer d.deinit();
+    const ones: [quantum]f32 = @splat(1);
+    var x: [quantum]f32 = undefined;
+    var y: [quantum]f32 = undefined;
+    var taps: [4096]f64 = @splat(0);
+    for ([_]u32{ 3, 6 }, 0..) |design, i| {
+        taps[2048] = if (i == 0) 1 else 0.5;
+        const plan = try phase.Plan.fir(stream, taps.len, &.{&taps});
+        d.publish(&.{ .rate = 96000, .design = design, .delay = plan.delayFrames(), .plan = plan, .gain = if (i == 0) 1 else 0.25 });
+        for (0..12) |_| stereo(&d, &ones, &ones, &x, &y);
+        try expect(d.cascades[d.active].bank.plan == plan);
+    }
+    for (x) |v| try std.testing.expectApproxEqAbs(@as(f32, 0.125), v, 1e-6);
 }
 
 test "trim coalesces into a queued FIR, follows a rate change and retires on shutdown" {

@@ -315,8 +315,9 @@ def main():
 
         level("A, 3 dB bell", .1 * 10**(3/20))
         assert initial["design"] == "classic"
-        # The five processing rows sit above the oversampling controls.
-        for design, y in [("matched", 376), ("natural", 438), ("linear", 469), ("linear_high", 500)]:
+        # The processing rows sit above the oversampling controls.
+        for design, y in [("matched", 314), ("natural", 376), ("linear_low", 407),
+                          ("linear_medium", 438), ("linear", 469), ("linear_high", 500)]:
             run("xdotool", "mousemove", "--window", win, 250, 615, "click", 1,
                 "sleep", .25, "mousemove", "--window", win, 309, y, "click", 1)
             until(f"{design} changed the bands", lambda: current() == dict(initial, design=design))

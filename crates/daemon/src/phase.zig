@@ -8,6 +8,14 @@ pub const hop = 256;
 const fft_size = hop * 2;
 const parts_max = 16384 / hop;
 const max_delay = (parts_max / 2 + 1) * hop;
+
+pub fn validLength(length: usize) bool {
+    return switch (length) {
+        1024, 2048, 4096, 8192, 16384 => true,
+        else => false,
+    };
+}
+
 const Bin = struct { re: f64 = 0, im: f64 = 0 };
 const Spectrum = [hop + 1]Bin;
 const Input = struct {
@@ -162,7 +170,7 @@ pub const Plan = union(enum) {
 
     // An empty matrix selects exact delayed bypass. Never retain Rust tap pointers.
     pub fn fir(stream: *Stream, length: usize, taps: []const []const f64) !*Plan {
-        if (length != 4096 and length != 16384) return error.InvalidLength;
+        if (!validLength(length)) return error.InvalidLength;
         if (taps.len != 0 and taps.len != 1 and !(stream.inputs.len == 2 and taps.len == 4)) return error.InvalidPaths;
         const parts = length / hop;
         const p = try alloc.create(Plan);

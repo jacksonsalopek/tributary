@@ -113,7 +113,8 @@ unsafe extern "C" fn tributary_eq_prepare(
             unsafe { dynamics.add(i).write(detector) };
         }
     }
-    let compensation = if let Some(n) = design.linear_len().filter(|_| bands.is_empty()) {
+    let linear_len = design.linear_len_at(rate);
+    let compensation = if let Some(n) = linear_len.filter(|_| bands.is_empty()) {
         // Exact delayed dry samples, including silence. No FFT roundoff on bypass.
         unsafe {
             plan.write(tributary_phase_plan(
@@ -125,10 +126,10 @@ unsafe extern "C" fn tributary_eq_prepare(
             ));
         }
         0.
-    } else if auto_headroom || design.linear_len().is_some() {
+    } else if auto_headroom || linear_len.is_some() {
         eq.bands = bands.iter().map(Band::parameters).collect();
         let response = eq.stereo_response(rate, true);
-        if let Some(n) = design.linear_len()
+        if let Some(n) = linear_len
             && let Some(kernels) = response.linear_kernels()
         {
             let paths: Vec<_> = kernels.iter().map(|path| path.as_ptr()).collect();
@@ -151,7 +152,7 @@ unsafe extern "C" fn tributary_eq_prepare(
         0.
     };
     unsafe {
-        delay.write(eq.latency_frames() as u32);
+        delay.write(eq.latency_frames_at(rate) as u32);
         if oversampling != Oversampling::X1 {
             plan.write(tributary_phase_plan(handle, std::ptr::null(), 0, 0, 0));
         }

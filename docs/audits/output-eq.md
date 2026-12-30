@@ -23,7 +23,7 @@ The native regression drives a 50 Hz sine into a Q 18 band-pass at 48 kHz. It ch
 
 ## Filter design
 
-The output EQ saves `design` and an optional integer `oversampling` factor with its bands. Fresh outputs use `matched`. A missing design and previously saved preset names resolve to `classic`. A missing factor selects 4× for Natural Phase and 1× otherwise. Applying a preset or drawing a correction keeps these settings. Undo and loading a whole EQ restore them along with the bands. The CLI's `eq-reset` returns to a fresh flat EQ. Use the SDK's `eq.stereo_response(rate, stereo).at(hz)` for the complete static transfer before trim. Use `eq.coefficients(band, rate)` at `eq.processing_rate(rate)` for individual filters and `eq.latency_frames()` for the delay at the graph rate. The original `band.coefficients(rate)` remains Classic.
+The output EQ saves `design` and an optional integer `oversampling` factor with its bands. Fresh outputs use `matched`. A missing design and previously saved preset names resolve to `classic`. A missing factor selects 4× for Natural Phase and 1× otherwise. Applying a preset or drawing a correction keeps these settings. Undo and loading a whole EQ restore them along with the bands. The CLI's `eq-reset` returns to a fresh flat EQ. Use the SDK's `eq.stereo_response(rate, stereo).at(hz)` for the complete static transfer before trim. Use `eq.coefficients(band, rate)` at `eq.processing_rate(rate)` for individual filters and `eq.latency_frames_at(rate)` for the delay at the graph rate. The no-argument `eq.latency_frames()` assumes 48 kHz. The original `band.coefficients(rate)` remains Classic.
 
 **Classic** uses the prewarped bilinear transform from the [Audio EQ Cookbook](https://www.w3.org/TR/audio-eq-cookbook/). It places the center correctly but compresses the upper part of a curve as it approaches half the sample rate. A bell returns to unity at Nyquist even when the analog response is still several dB above it.
 
@@ -35,18 +35,25 @@ The output EQ saves `design` and an optional integer `oversampling` factor with 
 
 ### Delayed processing
 
-The two-wave icon beside View uses the existing per-output design field. Values are `natural`, `linear` and `linear_high` in JSON. New outputs still default to Matched. There are no additional runtime libraries.
+The two-wave icon beside View uses the existing per-output design field. The phase modes use `natural`, `linear_low`, `linear_medium`, `linear` (Standard) and `linear_high` in JSON. New outputs still default to Matched. There are no additional runtime libraries.
 
 **Natural Phase** uses Classic biquads with a default of 4× oversampling. At the same explicit multiplier, Classic and Natural Phase have identical responses. Matched, Classic and Natural Phase run their biquads, stereo routing and dynamic detectors at 1×, 2×, 4× or 8× the negotiated rate. The effective frequency still stops at 49% of the graph rate. Each doubling adds one polyphase half-band stage in each direction. For half-lengths 80 and 16, take the odd taps of `sinc(n/2)` multiplied by a Kaiser window with β 10.5 and normalize their sum to one. The even interpolation branch is a pure delay. The first stage adds 80 graph frames round trip. The shorter filter adds 8 more at 4× and another 4 at 8×, for 88 and 92 frames respectively. The plot and trim use the oversampled passband model. The anti-alias filters also roll off very near Nyquist, particularly relevant on devices running below 44.1 kHz.
 
-**Linear Phase** always runs at the graph rate and retains the saved oversampling preference for other modes. It samples each Matched band’s magnitude on an N-point frequency grid, then applies the real channel matrices in saved order. This retains the sign of mid/side crossfeed. A real inverse transform and a centered Hann window produce symmetric coefficients. The last zero is implicit. Linked channels share a kernel. For targeted stereo the four transfers are convolved separately and summed per output. The response plot and trim use Hann interpolation of the same grid with 16 neighbors on each side. The thin individual curves are design targets. The composite curve and reported fit error account for finite filter resolution. Dynamics and phase-only all-pass sections would violate a static linear-phase response, so the editor keeps their settings dormant.
+**Linear Phase** runs at the graph rate and retains the saved oversampling preference for other modes. The designer samples each Matched band’s magnitude, then applies the real channel matrices in saved order. This retains the sign of mid/side crossfeed. A real inverse transform and a centered window produce symmetric coefficients. The last zero is implicit. Linked channels share a kernel. For targeted stereo the four transfers are convolved separately and summed per output.
 
-| Mode | N | Symmetry center | Input staging | Total delay at 48 kHz |
+- Low and Medium sample a grid of 4N points to reduce time aliasing. Keep the central N taps and apply a Tukey window with α = 0.5. Its middle half stays at unity. Compared with a Hann window at the same length, this preserves more of the response to narrow features but can add ripple on either side. The plot and trim use the sum of three shifted half-length Hann windows with 160 grid neighbors per side.
+- Standard and High retain the original N-point grid, centered Hann window and 16 interpolation neighbors per side. Existing saved curves and delays stay unchanged.
+
+The thin individual curves are design targets. The composite curve and reported fit error account for finite filter resolution. The SDK checks the signed response against direct sums over the actual coefficients between grid points. The editor keeps dynamics and phase-only all-pass settings dormant in these modes.
+
+| Mode at 48 kHz | N | Symmetry center | Input staging | Total delay |
 | --- | ---: | ---: | ---: | ---: |
-| Linear Phase | 4,096 | 2,048 frames | 256 frames | 48 ms |
+| Linear Phase · Low | 1,024 | 512 frames | 256 frames | 16 ms |
+| Linear Phase · Medium | 2,048 | 1,024 frames | 256 frames | 26.67 ms |
+| Linear Phase · Standard | 4,096 | 2,048 frames | 256 frames | 48 ms |
 | Linear Phase · High | 16,384 | 8,192 frames | 256 frames | 176 ms |
 
-Time in milliseconds scales inversely with sample rate. Higher rates also increase frequency spacing for the same N. At 48 kHz, a +12 dB bell at 80 Hz and Q 8 reached +6.93 dB and +10.38 dB in the two modes. A short filter may miss a narrow peak. Long symmetric responses can ring before transients. The SDK tests compare the signed response against direct sums over the actual coefficients, including frequencies between grid points.
+Low and Medium double N above 64 kHz and quadruple it above 128 kHz. This keeps filter duration consistent within the 44.1 and 48 kHz families while staging stays at 256 frames. Standard and High use fixed lengths, so doubling the rate halves their delay and doubles their grid spacing. For example, at 192 kHz Medium has 8,192 taps and more delay than Standard. The menu tooltip uses the current rate or 48 kHz before negotiation.
 
 **Playback and switching.** The control loop prepares the taps, partition spectra and memory before publishing a bank. The callback uses 512-point overlap-save FFTs with 256-frame hops, independent of callback size. It returns retired plans to the control loop through the bank exchange. Same-delay FIR changes reuse the recent input spectra and start blending at a partition boundary. Trim alone can start at the next accepted block, even partway through a partition. A change in delay primes the new path while the old one continues, then fades out and in separately over about 5 ms per side. A rate change invalidates old history. Switching delay can briefly interrupt or repeat audio. Flat, EQ bypass and global bypass retain the selected delay with a direct dry buffer. To return to native timing select 1× in a biquad design.
 
@@ -75,9 +82,36 @@ At 48 kHz the RMS magnitude error relative to the analog bell fell from 1.280 to
 
 A separate +6 dB bell at 997 Hz with Q 1 at 48 kHz produced −0.936 dBFS from a −6.936 dBFS sine. Matched measured −152.0 dBc full-band THD+N over one coherent second, with the f32 source itself at −153.0 dBc. This is a digital measurement near the format's precision limit. It says nothing about a particular DAC, loudspeaker or commercial plug-in.
 
-For the same 15 kHz bell at 48 kHz, Natural Phase measured +4.303 dB at 20 kHz and 0.251° RMS phase error against the analog prototype after removing the known 88-frame delay. Both Linear Phase resolutions measured +4.467 dB and under 0.001° RMS phase error against a real, positive transfer after removing their respective delays. These are different phase targets.
+For the same 15 kHz bell at 48 kHz, Natural Phase measured +4.303 dB at 20 kHz and 0.251° RMS phase error against the analog prototype after removing the known 88-frame delay. All four Linear Phase resolutions measured +4.467 dB and under 0.001° RMS phase error against a real, positive transfer after removing their respective delays. These are different phase targets.
 
-The release daemon ran the 24-band rate test on a stereo sink at 48 kHz with 256-frame blocks. The 95th percentile playback time over 188 cycles per mode was 94.3 µs for Natural Phase, 62.0 µs for Linear Phase and 69.3 µs for High. No measured cycle exceeded 5,333 µs and the driver reported no new xruns. These are steady-state digital tests. Larger channel counts, shorter driver blocks and concurrent edits can cost more.
+The release daemon ran the 24-band rate test on a stereo sink at 48 kHz with 256-frame blocks. The 95th percentile playback time over 188 cycles per mode was 90.8 µs for Natural Phase, 30.7 µs for Low, 27.2 µs for Medium, 46.2 µs for Standard and 93.1 µs for High. No measured cycle exceeded 5,333 µs and the driver reported no new xruns. These are steady-state digital tests. Larger channel counts, shorter driver blocks and concurrent edits can cost more.
+
+Shorter playback delay can still cost more during edits. In a separate release SDK measurement with 24 bells split across linked, left, mid and right targets, building the response and four kernels at 48 kHz took a median 0.41 ms for Low, 0.93 ms for Medium, 0.51 ms for Standard and 2.44 ms for High. The optional auto trim scan added about 0.80 ms for the short filters and 0.16 ms for the original two. At 192 kHz Medium took 4.23 ms to build and another 0.90 ms to scan. These are control-thread costs over 27 frequency edits after warmup. They exclude partitioning, message delivery and the fade between plans.
+
+### Comparing waveforms
+
+After the builds above, use a new destination for each capture.
+
+```sh
+TRIBUTARY_TEST_DAEMON=target/release/tributaryd scripts/test-isolated.sh --eq-compare target/eq-comparison
+```
+
+Open `target/eq-comparison/index.html` locally. Choose a bell and toggle the traces to compare the release daemon’s output against Matched at 1×. The left channel carries synchronization impulses and the right carries a cosine burst with a 25 ms exponential decay. Both channels are aligned to the left impulse peak. Play the dry burst or any captured mode using the buttons above the plots. The one-second mono WAV files preserve the relative levels at 24-bit precision. Each has a half-second lead-in. The plots and audio are embedded in the HTML file. Switch to **Impulse without main tap** to see ringing before and after the peak. The horizontal axis removes the common delay reported separately by PipeWire.
+
+Recorded center gain at 48 kHz with 256-frame blocks, in dB, rounded to two decimals.
+
+| Bell | Matched | Low | Medium | Standard | High |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 Hz, +6 dB, Q 1 | +6.00 | +5.40 | +5.92 | +5.83 | +5.99 |
+| 80 Hz, +12 dB, Q 8 | +12.00 | +3.92 | +5.39 | +6.93 | +10.38 |
+| 80 Hz, −12 dB, Q 8 | −12.00 | −2.48 | −4.26 | −5.27 | −10.13 |
+| 1 kHz, −6 dB, Q 2 | −6.00 | −6.00 | −6.00 | −5.99 | −6.00 |
+
+For the broad 100 Hz bell, Medium’s largest difference from Matched was 0.099 dB across 20 Hz–20 kHz. The narrow 80 Hz boost missed by 6.61 dB and also produced dips beside the peak. Select a biquad mode for narrow bass corrections when matching the requested gain matters most. Earlier ringing depends on the curve as well as filter length.
+
+- `summary.csv` gives the delay in frames, center gain, worst absolute difference from Matched on a 1 Hz grid, early energy and peak burst prediction error. Early energy sums squared impulse samples more than 5 ms before the peak, relative to the squared main tap, with a −180 dB reporting floor. It does not measure perceived loudness.
+- Each NumPy archive contains `rate`, the dry right channel (`dry`), and arrays named by JSON design. The normalized `_impulse` has its peak at sample 48,000. The `_burst` and `dry` share the input onset at sample 24,000. Index `_response_db` by integer Hz from DC to Nyquist.
+- The comparison independently reconstructs the expected FIR from the captured Matched impulse with NumPy and checks the entire complex spectrum within 10⁻⁶ in linear amplitude. It also predicts the recorded burst from the measured impulse and requires peak sample error below 10⁻⁶. These checks test implementation accuracy separately from the loss of resolution in the table.
 
 ## Channel targeting
 
@@ -192,7 +226,7 @@ The uninstrumented release build passed the rate sweep and all 30 quality cases.
 
 #### Trim and channel continuity
 
-At a block boundary, compare the candidate bank with the **playing** bank. Intermediate publications may never have been rendered. Reusing the live plan requires matching rate, delay, ordered biquads, channel targets and dynamics. The current delays distinguish resampling factors and FIR lengths. The linear designer builds its kernels from those same ordered coefficients and targets. A future design with additional kernel inputs must include them in this comparison. An unused candidate returns to the control thread through the reader slot. The active detector reports the new generation.
+At a block boundary, compare the candidate bank with the **playing** bank. Intermediate publications may never have been rendered. Reusing the live plan requires matching design, rate, delay, ordered biquads, channel targets and dynamics. Delay alone cannot identify the window. Medium at 96 kHz and Standard both use 4,096 taps but produce different kernels. An unused candidate returns to the control thread through the reader slot. The active detector reports the new generation.
 
 The native trim test feeds settled +0.5 and −0.25 samples at 48 kHz through a filter with unit DC gain. It changes gain from 1 to 0.25 and back, with callbacks of 37, 133 and 211 frames per ramp. The reference is a linear change in amplitude over 240 frames, starting at the block that accepts the edit. Previously the decimator retained the earlier trim, and FIR plans waited for the next 256-frame boundary. Peak absolute errors were 0.06509, 0.07283 and 0.07649 at 2×, 4× and 8×, and 0.23594 for the tested FIR alignment. Applying trim after filtering reduced the maximum error to 1.20 × 10⁻⁸ or less in every tested mode. The regression limit is 10⁻⁷.
 

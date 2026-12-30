@@ -1277,7 +1277,7 @@ def check_eq_rates():
                 profile_eq(sink, 48000)
             call("eq-oversampling", sink, "default")
             assert json.loads(call("eq-export", sink)) == original
-            for design in ("natural", "linear", "linear-high"):
+            for design in ("natural", "linear-low", "linear-medium", "linear", "linear-high"):
                 call("eq-design", sink, design)
                 gain_db = measured_gain()
                 print(f"48 kHz {design}, 8 kHz {gain_db[0]:.3f} dB, 1 kHz {gain_db[1]:.3f} dB", flush=True)

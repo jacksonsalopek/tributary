@@ -8,8 +8,22 @@ use std::f64::consts::{PI, TAU};
 pub const FIR_HOP: usize = 256;
 
 impl EqDesign {
+    /// FIR length at 48 kHz. Use linear_len_at for a negotiated device.
     pub fn linear_len(self) -> Option<usize> {
+        self.linear_len_at(48_000)
+    }
+
+    /// Scale the short filters with the 44.1/48 kHz rate families. Saved
+    /// Linear and Linear High curves retain their original length at all rates.
+    pub fn linear_len_at(self, rate: u32) -> Option<usize> {
+        let multiplier = match rate {
+            ..=64_000 => 1,
+            ..=128_000 => 2,
+            _ => 4,
+        };
         match self {
+            Self::LinearLow => Some(1024 * multiplier),
+            Self::LinearMedium => Some(2048 * multiplier),
             Self::Linear => Some(4096),
             Self::LinearHigh => Some(16384),
             _ => None,
@@ -19,19 +33,22 @@ impl EqDesign {
     /// Effective biquad multiplier for a saved preference or the design default.
     pub fn oversampling(self, preference: Option<Oversampling>) -> Oversampling {
         match self {
-            Self::Linear | Self::LinearHigh => Oversampling::X1,
+            Self::Linear | Self::LinearHigh | Self::LinearLow | Self::LinearMedium => {
+                Oversampling::X1
+            }
             Self::Natural => preference.unwrap_or(Oversampling::X4),
             Self::Matched | Self::Classic => preference.unwrap_or(Oversampling::X1),
         }
     }
 
-    /// Default latency in graph frames, including FIR input staging.
+    /// Default latency at 48 kHz in graph frames, including FIR input staging.
     pub fn latency_frames(self) -> usize {
-        self.delay(None)
+        self.latency_frames_at(48_000, None)
     }
 
-    pub(super) fn delay(self, preference: Option<Oversampling>) -> usize {
-        self.linear_len().map_or_else(
+    /// Delay in graph frames for this design at the negotiated rate and saved multiplier.
+    pub fn latency_frames_at(self, rate: u32, preference: Option<Oversampling>) -> usize {
+        self.linear_len_at(rate).map_or_else(
             || self.oversampling(preference).latency_frames(),
             |n| n / 2 + FIR_HOP,
         )
@@ -47,7 +64,9 @@ impl EqDesign {
             Self::Classic => "Classic",
             Self::Matched => "Matched",
             Self::Natural => "Natural Phase",
-            Self::Linear => "Linear Phase",
+            Self::LinearLow => "Linear Phase · Low",
+            Self::LinearMedium => "Linear Phase · Medium",
+            Self::Linear => "Linear Phase · Standard",
             Self::LinearHigh => "Linear Phase · High",
         }
     }
@@ -66,17 +85,24 @@ impl EqDesign {
 /// Real, signed L→L, R→L, L→R, R→R gains before adding the common delay.
 /// The same frequency samples determine both the kernel and the display.
 pub(super) struct Linear {
-    pub grid: Vec<[f64; 4]>,
+    grid: Vec<[f64; 4]>,
     pub len: usize,
+    grid_len: usize,
 }
 
 impl Linear {
     // Evaluate real, zero-phase gains directly. Rotating both polynomials by
     // one sample makes their real and imaginary terms particularly cheap.
-    pub fn new(len: usize, filters: &[(f64, EqChannel, Biquad)]) -> Self {
-        let grid = (0..=len / 2)
+    pub fn new(design: EqDesign, len: usize, filters: &[(f64, EqChannel, Biquad)]) -> Self {
+        // Sample narrow peaks between the short filter's bins without
+        // lengthening playback or changing the biquad sample rate.
+        let grid_len = match design {
+            EqDesign::LinearLow | EqDesign::LinearMedium => 4 * len,
+            _ => len,
+        };
+        let grid = (0..=grid_len / 2)
             .map(|i| {
-                let (s, c) = (TAU * i as f64 / len as f64).sin_cos();
+                let (s, c) = (TAU * i as f64 / grid_len as f64).sin_cos();
                 let power = |a: f64, b: f64, d: f64| {
                     let re = (a + d) * c + b;
                     let im = (a - d) * s;
@@ -109,12 +135,19 @@ impl Linear {
                 m
             })
             .collect();
-        Self { grid, len }
+        Self {
+            grid,
+            len,
+            grid_len,
+        }
     }
 
-    // DFT interpolation with a centered Hann window. At integer bins the exact
-    // window is [1/4, 1/2, 1/4]. Between bins its weights decay cubically.
     pub fn at(&self, bin: f64) -> [f64; 4] {
+        if self.grid_len != self.len {
+            return self.tukey_at(bin * 4.);
+        }
+        // DFT interpolation with a centered Hann window. At integer bins the
+        // weights are [1/4, 1/2, 1/4]. Between bins they decay cubically.
         let nearest = bin.round() as isize;
         let delta = bin - nearest as f64;
         let sinc = (PI * delta).sin() / PI;
@@ -142,26 +175,68 @@ impl Linear {
         total.map(|v| v / sum)
     }
 
+    // The half-tapered Tukey window is the sum of three half-length
+    // Hann windows centered at -N/4, 0, N/4. Its frequency weights are
+    // Hann(x) * (1 + 2 cos(πx)), where x spans eight design bins per
+    // half-length bin. Reuse the periodic numerator for plot and trim.
+    fn tukey_at(&self, bin: f64) -> [f64; 4] {
+        let nearest = bin.round() as isize;
+        let delta = bin - nearest as f64;
+        let numerators: [f64; 16] = std::array::from_fn(|i| {
+            let (s, c) = (PI * (delta - i as f64) / 8.).sin_cos();
+            s * (1. + 2. * c) / (2. * PI)
+        });
+        let mut total = [0.; 4];
+        let mut sum = 0.;
+        for offset in -160isize..=160 {
+            let x = (delta - offset as f64) / 8.;
+            let weight = if delta.abs() < 1e-8 && offset % 8 == 0 {
+                match offset.abs() {
+                    0 => 1.5,
+                    8 => -0.25,
+                    _ => continue,
+                }
+            } else {
+                numerators[offset.rem_euclid(16) as usize] / (x * (1. - x * x))
+            };
+            let i = (nearest + offset).unsigned_abs();
+            let values = self.grid[i.min(self.grid_len - i)];
+            for (value, gain) in total.iter_mut().zip(values) {
+                *value += weight * gain;
+            }
+            sum += weight;
+        }
+        total.map(|v| v / sum)
+    }
+
     pub fn kernel(&self, path: usize) -> Vec<f64> {
         let n = self.len;
+        let m = self.grid_len;
         // Preserve the matrix layout without transforming silent paths.
         if self.grid.iter().all(|bin| bin[path] == 0.) {
             return vec![0.; n];
         }
-        let mut bins = vec![Complex64::default(); n];
-        for i in 0..n {
-            let reversed = i.reverse_bits() >> (usize::BITS - n.ilog2());
-            bins[reversed].re = self.grid[i.min(n - i)][path];
+        let mut bins = vec![Complex64::default(); m];
+        for i in 0..m {
+            let reversed = i.reverse_bits() >> (usize::BITS - m.ilog2());
+            bins[reversed].re = self.grid[i.min(m - i)][path];
         }
         // The spectrum is real and even. Forward and inverse differ only in scale.
         crate::spectrum::transform(&mut bins);
-        // Shift by N/2. Both endpoints of the N+1 tap Hann window vanish,
+        // Shift by N/2. Both endpoints of the N+1 tap window vanish,
         // so the final zero can be omitted without changing group delay.
         (0..n)
             .map(|i| {
                 let offset = i.abs_diff(n / 2);
-                let window = 0.5 + 0.5 * (TAU * offset as f64 / n as f64).cos();
-                bins[offset].re * window / n as f64
+                // Tukey α=0.5 leaves the middle half at unity and tapers
+                // each outer quarter to zero. Keep the original Hann otherwise.
+                let distance = if m == n {
+                    offset
+                } else {
+                    2 * offset.saturating_sub(n / 4)
+                };
+                let window = 0.5 + 0.5 * (TAU * distance as f64 / n as f64).cos();
+                bins[offset].re * window / m as f64
             })
             .collect()
     }
@@ -182,7 +257,12 @@ mod tests {
 
     #[test]
     fn linear_matrix_matches_windowed_audio_at_non_bin_frequencies() {
-        for design in [EqDesign::Linear, EqDesign::LinearHigh] {
+        for design in [
+            EqDesign::LinearLow,
+            EqDesign::LinearMedium,
+            EqDesign::Linear,
+            EqDesign::LinearHigh,
+        ] {
             let mut eq = Equalizer {
                 design,
                 ..Default::default()
@@ -196,7 +276,7 @@ mod tests {
                     ..EqBand::new(FilterShape::Bell, [80., 140., 15000.][i], [12., -8., 6.][i])
                 })
                 .collect();
-            for rate in [44100, 96000] {
+            for rate in [44100, 96000, 192000] {
                 let response = eq.stereo_response(rate, true);
                 let kernels = response.linear_kernels().unwrap();
                 assert_eq!(kernels.len(), 4);
@@ -220,6 +300,71 @@ mod tests {
                             (expected - h).norm() < 0.0002,
                             "{design:?} {rate} {hz} {path} {expected} vs {h}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_filter_plots_follow_actual_taps_through_notches_and_stopbands() {
+        let rate = 48000;
+        for design in [EqDesign::LinearLow, EqDesign::LinearMedium] {
+            let eq = Equalizer {
+                design,
+                bands: vec![
+                    EqBand::new(FilterShape::LowCut, 120., 0.),
+                    EqBand::new(FilterShape::Notch, 1500., 0.),
+                    EqBand::new(FilterShape::Notch, 1500., 0.),
+                    EqBand::new(FilterShape::HighCut, 9000., 0.),
+                ],
+                ..Default::default()
+            };
+            let response = eq.stereo_response(rate, true);
+            let taps = &response.linear_kernels().unwrap()[0];
+            for hz in [0., 20.5, 119., 1488., 1500., 1500.01, 9010., 20000., 24000.] {
+                let measured = actual(taps, hz, rate);
+                let plotted = response.at(hz)[0][0];
+                assert!((plotted - measured).norm() < 0.00002, "{design:?} {hz} Hz");
+                if hz == 1500. {
+                    assert!(measured.norm() < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_filters_track_bass_across_rate_families_and_trim_positive_ripple() {
+        for (design, len, boost, cut) in [
+            (EqDesign::LinearLow, 1024, 3.916, -2.482),
+            (EqDesign::LinearMedium, 2048, 5.386, -4.263),
+        ] {
+            for (rate, scale) in [(48000, 1), (96000, 2), (192000, 4)] {
+                for (gain, expected) in [(12., boost), (-12., cut)] {
+                    let eq = Equalizer {
+                        design,
+                        bands: vec![EqBand {
+                            q: 8.,
+                            ..EqBand::new(FilterShape::Bell, 80., gain)
+                        }],
+                        ..Default::default()
+                    };
+                    let response = eq.stereo_response(rate, true);
+                    let kernel = &response.linear_kernels().unwrap()[0];
+                    assert_eq!(kernel.len(), len * scale);
+                    assert_eq!(eq.latency_frames_at(rate), kernel.len() / 2 + FIR_HOP);
+                    let center = 20. * actual(kernel, 80., rate).norm().log10();
+                    assert!(
+                        (center - expected).abs() < 0.002,
+                        "{design:?} {rate} {center}"
+                    );
+                    let trim = response.gain_staging(0., true).compensation_db;
+                    // The nominal cut has a positive sidelobe away from its center.
+                    assert!(trim < -0.1);
+                    for hz in [20., 32.5, 34.3, 80., 173.4, 1000.] {
+                        let h = actual(kernel, hz, rate);
+                        assert!((h - response.at(hz)[0][0]).norm() < 0.0002);
+                        assert!(20. * h.norm().log10() + trim < 0.01);
                     }
                 }
             }
@@ -275,7 +420,13 @@ mod tests {
             );
         }
         eq.enabled = false;
-        for design in [EqDesign::Natural, EqDesign::Linear, EqDesign::LinearHigh] {
+        for design in [
+            EqDesign::Natural,
+            EqDesign::LinearLow,
+            EqDesign::LinearMedium,
+            EqDesign::Linear,
+            EqDesign::LinearHigh,
+        ] {
             eq.design = design;
             assert!(eq.needs_processor(true));
             let response = eq.stereo_response(rate, true);

@@ -26,6 +26,7 @@ pub const Dynamic = extern struct {
 
 pub const Bank = struct {
     rate: u32 = 0,
+    design: u32 = 0,
     count: usize = 0,
     generation: u32 = 0,
     delay: usize = 0,
@@ -46,10 +47,10 @@ pub const Bank = struct {
         return a.sameDetector(i, b, j) and std.mem.eql(u8, std.mem.asBytes(&a.filters[i]), std.mem.asBytes(&b.filters[j]));
     }
 
-    // The delay identifies the multiplier or FIR length. The ordered
-    // coefficients and targets also determine the linear kernels.
+    // At 96 kHz, Medium and the original Linear both have 4096 taps.
+    // Same delay and biquads do not imply the same window.
     fn sameProcessing(a: *const Bank, b: *const Bank) bool {
-        if (a.rate != b.rate or a.delay != b.delay or a.count != b.count) return false;
+        if (a.design != b.design or a.rate != b.rate or a.delay != b.delay or a.count != b.count) return false;
         for (0..a.count) |i| if (!a.sameSection(i, b, i)) return false;
         return true;
     }

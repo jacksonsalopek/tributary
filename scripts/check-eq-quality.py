@@ -13,6 +13,7 @@ if os.getenv("TRIBUTARY_PRIVATE_QUALITY_TEST") != "1":
 
 audio = runpy.run_path("scripts/check-audio.py")
 SINK = "test-quality-speakers"
+LINEAR = ("linear_low", "linear_medium", "linear", "linear_high")
 
 
 def db(value):
@@ -55,15 +56,30 @@ def capture(rate, signal):
     return y[peak:], y[peak - rate//2:peak + rate//2]
 
 
-def measure(rate, center, design, factor=None):
-    bell = dict(shape="bell", frequency=center, gain_db=6., q=1., enabled=True)
-    eq = dict(design=design, enabled=True, bands=[bell])
+def configure(design, center, gain=6., q=1., factor=None, shape="bell"):
+    band = dict(shape=shape, frequency=center, gain_db=gain, q=q, enabled=True)
+    eq = dict(design=design, enabled=True, bands=[band])
     if factor is not None:
         eq["oversampling"] = factor
     subprocess.run([audio["CLI"], "eq-import", SINK], input=json.dumps(eq), text=True, check=True, timeout=5)
     audio["await_graph"]("Missing EQ", lambda objs: any(
         audio["properties"](o).get("node.name") == f"tributary.eq.{SINK}.input" for o in objs))
 
+
+def check_delay(rate, design, multiplier=1):
+    node = next(o for o in audio["graph"]() if audio["properties"](o).get("node.name") ==
+                f"tributary.eq.{SINK}.playback")
+    latency = node["info"]["params"].get("ProcessLatency") or [{}]
+    delay = latency[0].get("rate", 0)
+    scale = {44100: 1, 48000: 1, 96000: 2, 192000: 4}[rate]
+    expected = {"linear_low": 512 * scale + 256, "linear_medium": 1024 * scale + 256,
+                "linear": 2304, "linear_high": 8448}.get(design, {1: 0, 2: 80, 4: 88, 8: 92}[multiplier])
+    assert delay == expected, (design, rate, expected, latency)
+    return delay
+
+
+def measure(rate, center, design, factor=None):
+    configure(design, center, factor=factor)
     x = np.zeros((rate * 5, 2), dtype="<f4")
     x[rate, 0] = x[4 * rate, 0] = .5
     t = np.arange(2 * rate) / rate
@@ -78,13 +94,8 @@ def measure(rate, center, design, factor=None):
         assert abs(db(transfer[center]) - 6) < .05
     else:
         assert abs(db(transfer[center]) - 6) < .001
-    node = next(o for o in audio["graph"]() if audio["properties"](o).get("node.name") ==
-                f"tributary.eq.{SINK}.playback")
-    latency = node["info"]["params"].get("ProcessLatency") or [{}]
-    delay = latency[0].get("rate", 0)
     multiplier = factor or (4 if design == "natural" else 1)
-    expected = {"linear": 2304, "linear_high": 8448}.get(design, {1: 0, 2: 80, 4: 88, 8: 92}[multiplier])
-    assert delay == expected, latency
+    delay = check_delay(rate, design, multiplier)
     hz = np.arange(20, 20001)
     ratio = hz / center
     a = 10**(6/40)
@@ -125,10 +136,16 @@ subprocess.run(["pw-cli", "create-node", "adapter",
                 'device.id=9051 audio.position=[ FL FR ] object.linger=true }'], check=True)
 audio["await_graph"]("Quality sink unavailable", lambda _: (
     json.loads(audio["call"]("status")).get("mixer") or {}).get("selected_output") == SINK)
+subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", "48000"],
+               check=True, stdout=subprocess.DEVNULL)
+if directory := os.getenv("TRIBUTARY_COMPARE_DIR"):
+    from compare_eq import compare
+    compare(directory, ("matched", *LINEAR), configure, capture, check_delay)
+    raise SystemExit
 for rate, center in [(48000, 997), (48000, 15000), (44100, 15000), (96000, 15000), (192000, 15000)]:
     subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate)],
                    check=True, stdout=subprocess.DEVNULL)
-    designs = ["classic", "matched", "natural", "linear", "linear_high"]
+    designs = ["classic", "matched", "natural", *LINEAR]
     for design in designs:
         measure(rate, center, design)
     if rate == 48000 and center == 15000:
