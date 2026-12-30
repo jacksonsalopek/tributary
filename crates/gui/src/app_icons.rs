@@ -437,9 +437,12 @@ fn read_art(path: &Path, pixels: u16) -> Option<RenderImage> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
+    // AppImage desktop entries can point at extensionless PNGs. Let the
+    // raster decoder identify those from their signature.
     let ext = path
         .extension()
-        .and_then(OsStr::to_str)?
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
         .to_ascii_lowercase();
     decode_art(&bytes, &ext, pixels)
 }
@@ -576,6 +579,42 @@ mod tests {
             assert_red_frame(&decode_art(RED_SVG, "svg", pixels).unwrap(), scale);
             assert_red_frame(&decode_art(buffer.get_ref(), "png", pixels).unwrap(), scale);
         }
+    }
+
+    #[test]
+    fn desktop_file_icon_can_be_an_extensionless_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("discord");
+        RgbaImage::from_pixel(32, 32, image::Rgba([88, 101, 242, 255]))
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let entry = KeyFile::new();
+        entry
+            .load_from_data(
+                &format!(
+                    "[Desktop Entry]\nType=Application\nName=Discord\nDBusActivatable=true\nIcon={}\n",
+                    path.display()
+                ),
+                KeyFileFlags::NONE,
+            )
+            .unwrap();
+        let desktop = gio::DesktopAppInfo::from_keyfile(&entry).unwrap();
+        let catalog = Catalog {
+            apps: HashMap::from([(
+                "discord".into(),
+                Icon::from_app(desktop.upcast_ref()).unwrap(),
+            )]),
+            theme: "hicolor".into(),
+            exported: Vec::new(),
+        };
+        let icon = catalog
+            .load_icon(&Identity::playback("Discord", None), 20)
+            .unwrap();
+        let center = (10 * 20 + 10) * 4;
+        assert_eq!(
+            &icon.as_bytes(0).unwrap()[center..center + 4],
+            &[242, 101, 88, 255]
+        );
     }
 
     #[test]

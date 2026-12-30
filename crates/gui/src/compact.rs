@@ -29,6 +29,7 @@ pub(crate) struct Compact {
     pub focus: FocusHandle,
     popup: Option<Popup>,
     volume: Option<volume::Drag>,
+    volume_wheel: volume::Wheel,
     balance: Option<BalanceDrag>,
     entry: Option<(Playback, Entity<TextInput>)>,
     error: Option<String>,
@@ -47,6 +48,7 @@ impl Compact {
             focus: cx.focus_handle(),
             popup: None,
             volume: None,
+            volume_wheel: Default::default(),
             balance: None,
             entry: None,
             error: None,
@@ -133,11 +135,7 @@ impl Compact {
 
     // Reserve the first player row even when idle. Longer lists scroll in place.
     fn fit_panel(&mut self, window: &mut Window) {
-        if self.model.is_none()
-            || self.volume.is_some()
-            || self.balance.is_some()
-            || self.popup.is_some()
-        {
+        if self.model.is_none() || self.dragging_control() || self.popup.is_some() {
             return;
         }
         let apps = self.players.len();
@@ -320,7 +318,7 @@ impl PlaybackControls for Compact {
         &self.state
     }
     fn control_hints(&self) -> bool {
-        self.popup.is_none() && self.volume.is_none() && self.balance.is_none()
+        self.popup.is_none() && !self.dragging_control()
     }
     fn mixer_command(&mut self, command: Command) -> bool {
         #[cfg(debug_assertions)]
@@ -357,6 +355,18 @@ impl BalanceControl for Compact {
 }
 
 impl Volume for Compact {
+    fn volume_wheel(&self) -> &volume::Wheel {
+        &self.volume_wheel
+    }
+
+    fn volume_wheel_mut(&mut self) -> &mut volume::Wheel {
+        &mut self.volume_wheel
+    }
+
+    fn dragging_control(&self) -> bool {
+        self.volume.is_some() || self.balance.is_some()
+    }
+
     fn volume_drag(&self) -> Option<&volume::Drag> {
         self.volume.as_ref()
     }
@@ -392,7 +402,7 @@ impl gpui::Render for Compact {
             &self.state,
             desktop,
             cx.try_global(),
-            self.volume.is_some() || self.balance.is_some(),
+            self.dragging_control(),
         );
         let body = self.playback(rows, cx);
         self.fit_panel(window);

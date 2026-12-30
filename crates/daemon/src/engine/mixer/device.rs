@@ -26,9 +26,65 @@ pub(in crate::engine) struct MixerDevice {
 #[derive(Default)]
 struct DeviceRoutes {
     flags: Option<ParamInfoFlags>,
+    enum_flags: Option<ParamInfoFlags>,
+    enumerate: bool,
     requested: bool,
     pending: Option<AsyncSeq>,
     by_profile: BTreeMap<(i32, Option<u32>), Route>,
+    ports: InputPorts,
+    next_ports: InputPorts,
+}
+
+// Match WirePlumber's default-node eligibility. A current Route takes
+// precedence. Without one, any usable jack for this profile is sufficient.
+#[derive(Default)]
+struct InputPorts {
+    active: BTreeMap<i32, bool>,
+    candidates: BTreeMap<i32, bool>,
+}
+
+impl InputPorts {
+    fn unavailable(&self, profile: i32) -> bool {
+        self.active
+            .get(&profile)
+            .or_else(|| self.candidates.get(&profile))
+            == Some(&false)
+    }
+
+    fn observe(&mut self, kind: ParamType, obj: &PodObject) {
+        let id = |key| obj.find_prop(Id(key))?.value().get_id().ok().map(|v| v.0);
+        if id(sys::SPA_PARAM_ROUTE_direction) == Some(sys::SPA_DIRECTION_OUTPUT) {
+            return;
+        }
+        let available = id(sys::SPA_PARAM_ROUTE_available) != Some(sys::SPA_PARAM_AVAILABILITY_no);
+        if kind == ParamType::Route {
+            if let Some(device) = obj
+                .find_prop(Id(sys::SPA_PARAM_ROUTE_device))
+                .and_then(|p| p.value().get_int().ok())
+            {
+                self.active.insert(device, available);
+            }
+        } else if kind == ParamType::EnumRoute
+            && let Some(devices) = obj.find_prop(Id(sys::SPA_PARAM_ROUTE_devices))
+        {
+            let pod = devices.value();
+            // The array is bounded by its pod. SPA checks the element type
+            // and size and copies no more than the supplied capacity.
+            let mut profiles = vec![0i32; pod.size() as usize / size_of::<i32>()];
+            let count = unsafe {
+                sys::spa_pod_copy_array_full(
+                    pod.as_raw_ptr(),
+                    sys::SPA_TYPE_Int,
+                    size_of::<i32>() as u32,
+                    profiles.as_mut_ptr().cast(),
+                    profiles.len() as u32,
+                )
+            };
+            for profile in &profiles[..count as usize] {
+                *self.candidates.entry(*profile).or_default() |= available;
+            }
+        }
+    }
 }
 
 pub(super) struct Route {
@@ -63,10 +119,16 @@ impl DeviceRoutes {
         true
     }
 
-    fn refresh(&mut self, read: impl FnOnce() -> Option<AsyncSeq>) {
+    fn refresh(&mut self, read: impl FnOnce(bool) -> Option<AsyncSeq>) {
         // One enumeration in flight, with at most one follow-up for a burst.
-        if self.pending.is_none() && std::mem::take(&mut self.requested) {
-            self.pending = read();
+        if self.pending.is_none() && (self.requested || self.enumerate) {
+            self.requested = false;
+            let enumerate = std::mem::take(&mut self.enumerate);
+            self.next_ports.active.clear();
+            if enumerate {
+                self.next_ports.candidates.clear();
+            }
+            self.pending = read(enumerate);
         }
     }
 
@@ -75,6 +137,10 @@ impl DeviceRoutes {
             return false;
         }
         self.pending = None;
+        self.ports.active.clone_from(&self.next_ports.active);
+        self.ports
+            .candidates
+            .clone_from(&self.next_ports.candidates);
         // A profile may have disappeared, even if there were no rows at all.
         for route in self.by_profile.values_mut() {
             if route.seen != Some(seq) {
@@ -148,7 +214,10 @@ impl MixerDevice {
         let read = {
             let device = proxy.clone();
             let core = core.clone();
-            move || {
+            move |enumerate| {
+                if enumerate {
+                    device.enum_params(0, Some(ParamType::EnumRoute), 0, u32::MAX);
+                }
                 device.enum_params(0, Some(ParamType::Route), 0, u32::MAX);
                 core.sync(0).ok()
             }
@@ -180,24 +249,35 @@ impl MixerDevice {
                 {
                     return;
                 }
-                let route_flags = info
-                    .params()
-                    .iter()
-                    .find(|p| p.id() == ParamType::Route)
-                    .map_or(ParamInfoFlags::empty(), |p| p.flags());
+                let flags = |kind| {
+                    info.params()
+                        .iter()
+                        .find(|p| p.id() == kind)
+                        .map_or(ParamInfoFlags::empty(), |p| p.flags())
+                };
                 let mut routes = changed.borrow_mut();
-                if routes.info(write_permission, route_flags) {
+                let enum_flags = flags(ParamType::EnumRoute);
+                if routes.enum_flags.replace(enum_flags) != Some(enum_flags) {
+                    routes.enumerate = true;
+                }
+                if routes.info(write_permission, flags(ParamType::Route)) || routes.enumerate {
                     routes.refresh(&read);
                     if !routes.writable() {
                         dirty.mark();
                     }
                 }
             })
-            .param(move |_, _, _, _, pod| {
+            .param(move |_, kind, _, _, pod| {
                 let Some(obj) = pod.and_then(|p| p.as_object().ok()) else {
                     return;
                 };
-                observed.borrow_mut().observe(obj);
+                let mut routes = observed.borrow_mut();
+                if routes.pending.is_some() {
+                    routes.next_ports.observe(kind, obj);
+                    if kind == ParamType::Route {
+                        routes.observe(obj);
+                    }
+                }
             })
             .register();
         Self {
@@ -215,6 +295,17 @@ pub(super) enum EndpointControl<'a> {
 }
 
 impl Graph {
+    pub(in crate::engine) fn input_unavailable(&self, id: u32) -> bool {
+        self.inputs
+            .get(&id)
+            .and_then(|node| node.route_device.get())
+            .is_some_and(|(device, profile)| {
+                self.devices
+                    .get(&device)
+                    .is_some_and(|d| d.routes.borrow().ports.unavailable(profile))
+            })
+    }
+
     pub(super) fn output_control(&self, id: u32) -> Option<EndpointControl<'_>> {
         self.endpoint_control(self.outputs.get(&id)?, sys::SPA_DIRECTION_OUTPUT)
     }
@@ -308,6 +399,56 @@ mod tests {
         assert!(routes.observe(Pod::from_bytes(&bytes).unwrap().as_object().unwrap()));
     }
 
+    #[test]
+    fn disconnected_jacks_only_disable_profiles_without_a_usable_route() {
+        let mut routes = DeviceRoutes::default();
+        let seq = start_read(&mut routes, 0);
+        let jack = |ports: &mut InputPorts, devices: &[i32], available| {
+            let route = Value::Object(object!(
+                SpaTypes::ObjectParamRoute,
+                ParamType::EnumRoute,
+                Property::new(
+                    sys::SPA_PARAM_ROUTE_devices,
+                    Value::ValueArray(ValueArray::Int(devices.to_vec()))
+                ),
+                Property::new(sys::SPA_PARAM_ROUTE_available, Value::Id(Id(available)))
+            ));
+            let bytes = PodSerializer::serialize(Cursor::new(Vec::new()), &route)
+                .unwrap()
+                .0
+                .into_inner();
+            ports.observe(
+                ParamType::EnumRoute,
+                Pod::from_bytes(&bytes).unwrap().as_object().unwrap(),
+            );
+        };
+        jack(
+            &mut routes.next_ports,
+            &[3, 8, 13],
+            sys::SPA_PARAM_AVAILABILITY_no,
+        );
+        jack(
+            &mut routes.next_ports,
+            &[8],
+            sys::SPA_PARAM_AVAILABILITY_unknown,
+        );
+        assert!(!routes.ports.unavailable(13));
+        assert!(routes.finish(seq));
+        assert!(routes.ports.unavailable(13));
+        assert!(!routes.ports.unavailable(8));
+        assert!(!routes.ports.unavailable(99));
+        let seq = start_read(&mut routes, 1);
+        routes.next_ports.active.insert(13, true);
+        routes.next_ports.active.insert(8, false);
+        assert!(routes.finish(seq));
+        assert!(!routes.ports.unavailable(13));
+        assert!(routes.ports.unavailable(8));
+        let seq = start_read(&mut routes, 2);
+        assert!(routes.finish(seq));
+        assert!(routes.ports.unavailable(13));
+        assert!(!routes.ports.unavailable(8));
+    }
+
     fn start_read(routes: &mut DeviceRoutes, n: i32) -> AsyncSeq {
         let flags = if n % 2 == 0 {
             ParamInfoFlags::READWRITE
@@ -317,7 +458,7 @@ mod tests {
         assert!(routes.info(true, flags));
         assert!(!routes.info(true, flags));
         let seq = AsyncSeq::from_seq(n);
-        routes.refresh(|| Some(seq));
+        routes.refresh(|_| Some(seq));
         assert_eq!(routes.pending, Some(seq));
         seq
     }
@@ -371,17 +512,17 @@ mod tests {
         for _ in 0..100 {
             flags.toggle(ParamInfoFlags::SERIAL);
             assert!(routes.info(true, flags));
-            routes.refresh(|| panic!("overlapping route reads"));
+            routes.refresh(|_| panic!("overlapping route reads"));
         }
         let next = AsyncSeq::from_seq(1);
         assert!(!routes.finish(next));
         assert!(routes.finish(first));
-        routes.refresh(|| Some(next));
+        routes.refresh(|_| Some(next));
         assert_eq!(routes.pending, Some(next));
         assert_eq!(routes.by_profile[&(2, None)].seen, Some(first));
         assert!(routes.finish(next));
         assert_eq!(routes.by_profile[&(2, None)].seen, None);
-        routes.refresh(|| panic!("redundant route read"));
+        routes.refresh(|_| panic!("redundant route read"));
     }
 
     #[test]

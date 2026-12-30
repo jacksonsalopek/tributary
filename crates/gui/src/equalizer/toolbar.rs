@@ -114,16 +114,7 @@ impl View {
                 .size(px(18.))
                 .when(enabled, |g| g.text_color(rgb(palette().accent_text))),
         )
-        .child(
-            heading(if !enabled {
-                "EQ bypassed"
-            } else if self.pane.eq().compact {
-                "EQ"
-            } else {
-                "Parametric EQ"
-            })
-            .when(!enabled, |d| d.text_color(rgb(palette().muted))),
-        );
+        .child(heading("EQ").when(!enabled, |d| d.text_color(rgb(palette().muted))));
         let preset = EqPreset::ALL.into_iter().find(|p| *eq == eq.preset(*p));
         let presets = self.menu(
             "eq-presets",
@@ -751,6 +742,7 @@ fn shortcuts() -> Div {
         .children(
             [
                 ("Edit band", "Click handle"),
+                ("Select band", "Band number"),
                 ("Close controls", "Esc"),
                 ("Add band", "Double-click graph"),
                 ("Adjust Q", "Scroll on band"),

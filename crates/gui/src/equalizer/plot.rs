@@ -1,4 +1,4 @@
-use super::spectrum::{Envelope, FLOOR as SPECTRUM_FLOOR};
+use super::spectrum::Envelope;
 use super::viewport::Viewport;
 use gpui::{
     App, Bounds, PathBuilder, Pixels, Point, Window, fill, point, prelude::*, px, rgb, size,
@@ -35,6 +35,10 @@ impl Plot {
         self.0.center().y
             - self.0.size.height
                 * (db.clamp(-self.1.span_db, self.1.span_db) / (2. * self.1.span_db)) as f32
+    }
+    fn spectrum_y(self, dbfs: f64) -> Pixels {
+        let fraction = (dbfs / self.1.spectrum_floor_dbfs()).clamp(0., 1.);
+        self.0.top() + self.0.size.height * fraction as f32
     }
     pub(super) fn values(self, pos: Point<Pixels>) -> (f64, f64) {
         let x = ((pos.x - self.0.left()) / self.0.size.width).clamp(0., 1.);
@@ -159,7 +163,7 @@ impl Plot {
             .min(area.right() - width);
         let bounds = Bounds::new(point(x, center.y - px(11.)), size(width, px(22.)));
         window.paint_quad(
-            fill(bounds, rgb(crate::theme::analyzer().grid))
+            fill(bounds, rgb(crate::theme::eq_analyzer(eq.enabled).grid))
                 .corner_radii(px(5.))
                 .border_color(gpui::Hsla::from(rgb(tint)).opacity(0.5))
                 .border_widths(px(1.)),
@@ -211,34 +215,28 @@ mod trace;
 pub(super) fn spectrum(
     plot: Plot,
     channel: u32,
-    traces: super::spectrum::Traces,
+    traces: [Option<u32>; 2],
     envelope: &Envelope,
     now: std::time::Instant,
     window: &mut Window,
     cx: &mut App,
 ) {
     let area = plot.0;
-    let y = |db: f64| {
-        area.top() + area.size.height * (db.clamp(SPECTRUM_FLOOR, 0.) / SPECTRUM_FLOOR) as f32
-    };
-    let colors = crate::theme::analyzer();
-    for (bins, pre, visible) in [
-        (&envelope.bins[0], true, traces.pre),
-        (&envelope.bins[1], false, traces.post),
-    ] {
-        if !visible {
-            continue;
-        }
+    for (index, tint) in traces.into_iter().enumerate() {
+        let Some(tint) = tint else { continue };
+        let bins = &envelope.bins[index];
+        let pre = index == 0;
         let points = trace::points(plot, bins, envelope.step_hz, now);
         if let Some(path) = trace::path(&points, area.bottom(), pre) {
-            let tint = gpui::Hsla::from(rgb(if pre { colors.pre } else { colors.post }));
+            let tint = gpui::Hsla::from(rgb(tint));
             window.paint_path(path, tint.opacity(if pre { 0.30 } else { 0.88 }));
         }
     }
-    for db in [0, -30, -60, -90] {
+    for step in 0..=3 {
+        let db = plot.1.spectrum_floor_dbfs() as i32 * step / 3;
         label(
             db.to_string(),
-            point(area.left() - px(27.), y(db.into()) - px(7.)),
+            point(area.left() - px(27.), plot.spectrum_y(db.into()) - px(7.)),
             false,
             LABEL,
             window,
@@ -247,11 +245,8 @@ pub(super) fn spectrum(
     }
     let mut x = area.left();
     let y = area.top() - px(13.);
-    for (visible, tint, name, width) in [
-        (traces.pre, colors.pre, "Pre", 40.),
-        (traces.post, colors.post, "Post", 46.),
-    ] {
-        if visible {
+    for (tint, name, width) in [(traces[0], "Pre", 40.), (traces[1], "Post", 46.)] {
+        if let Some(tint) = tint {
             dot(window, point(x, y), 6., tint);
             label(
                 name.into(),
@@ -335,7 +330,7 @@ fn paint(
         input,
     } = response;
     let area = plot.0;
-    let colors = crate::theme::analyzer();
+    let colors = crate::theme::eq_analyzer(eq.enabled);
     if preview && !bypassed && area.size.width >= px(240.) {
         label(
             "48 kHz preview".into(),
@@ -351,7 +346,7 @@ fn paint(
             "All bypassed".into(),
             point(area.right() - px(62.), area.top() - px(20.)),
             false,
-            0xffb48b,
+            LABEL,
             window,
             cx,
         );
@@ -410,19 +405,32 @@ fn paint(
             last_label = Some(x);
         }
     }
-    for step in -3..=3 {
-        let db = f64::from(step) * plot.1.span_db / 3.;
-        let y = plot.y(db);
+    // Keep 6 dB landmarks as the range changes, even on a flat response.
+    // Subdivide closer views and skip alternate labels on short graphs.
+    let span = plot.1.span_db as i32;
+    let interval = match span {
+        6 => 1,
+        12 => 3,
+        _ => 6,
+    };
+    let divisions = span / interval;
+    let dense = area.size.height < px(2. * divisions as f32 * 17.);
+    for step in -divisions..=divisions {
+        let db = step * interval;
+        let y = plot.y(f64::from(db));
+        let minor = db % 6 != 0;
+        let color = rgb(if step == 0 { colors.axis } else { colors.grid });
         window.paint_quad(fill(
             Bounds::new(point(area.left(), y), size(area.size.width, px(1.))),
-            rgb(if step == 0 { colors.axis } else { colors.grid }),
+            gpui::Hsla::from(color).opacity(if minor { 0.55 } else { 1. }),
         ));
+        if dense && step % 2 != 0 {
+            continue;
+        }
         let tick = if step == 0 {
             "0 dB".into()
-        } else if db.fract().abs() < 0.001 {
-            format!("{db:+.0}")
         } else {
-            format!("{db:+.1}")
+            format!("{db:+}")
         };
         label(
             tick,
@@ -689,6 +697,7 @@ mod tests {
                 low: 300.,
                 high: 5500.,
                 span_db: 8.,
+                ..Default::default()
             },
         );
         let bell = EqBand::new(FilterShape::Bell, 1200., -5.5);

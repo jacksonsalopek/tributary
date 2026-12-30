@@ -395,3 +395,76 @@ def check_system_sounds():
 
 
 check_system_sounds()
+
+
+def check_mix_devices():
+    def select(method, key):
+        run("gdbus", "call", "--session", "--dest", "audio.fluid.Tributary.Daemon",
+            "--object-path", "/audio/fluid/Tributary", "--method", "audio.fluid.Tributary1." + method, key)
+
+    mix = call("create", "Studio bus")
+    source, sink = f"tributary.{mix}.source", f"tributary.{mix}.sink"
+    def control(m, key):
+        return next((d for d in m["inputs"] + m["outputs"] if d["key"] == key), {})
+
+    def routed(m):
+        return any(a["key"] == "application.id:BusPlayer" and
+                   any(s.get("virtual_links") == [mix] and not s["outputs"] for s in a["streams"])
+                   for a in m["applications"])
+
+    def measure_bus(level):
+        samples = audio["record_stereo_peak"](source)
+        print(f"Virtual playback to capture {samples}, expected {level} on left", flush=True)
+        assert abs(samples[0] - level) < .004 and samples[1] < .004
+
+    try:
+        wait(lambda m: all(control(m, key).get("muted") is False for key in [source, sink]),
+             "Virtual mixer controls missing")
+        assert {e["node"] for e in json.loads(call("status"))["endpoints"]
+                if e["node"].startswith("tributary.")} == {source, sink}
+        select("SelectInput", source)
+        assert status()["selected_input"] == source
+        select("SelectOutput", sink)
+        wait(lambda m: m["selected_output"] == sink, "Virtual output did not switch")
+        call("mute-all-inputs")
+        wait(lambda m: control(m, "mic").get("muted") is True, "Physical input stayed live")
+        assert not control(status(), source)["muted"]
+        with tempfile.TemporaryFile() as pcm:
+            pcm.write(audio["TONE"] * 50)
+            pcm.seek(0)
+            with audio["running"](["pw-cat", "--playback", *audio["PCM"], "--properties",
+                 "{ application.id=BusPlayer application.name=BusPlayer }", "-"], stdin=pcm):
+                wait(routed, "Default playback did not reach the virtual mix")
+                measure_bus(.25)
+                call("toggle-input-mute")
+                wait(lambda m: control(m, source)["muted"], "Virtual input mute missing")
+                measure_bus(0)
+                call("toggle-input-mute")
+                call("toggle-output-mute")
+                wait(lambda m: control(m, sink)["muted"], "Virtual output mute missing")
+                measure_bus(0)
+                call("toggle-output-mute")
+                call("input-volume", source, "50")
+                wait(lambda m: abs(control(m, source)["gain"]-.125) < .001, "Virtual input gain missing")
+                measure_bus(.25 * .125)
+                call("input-volume", source, "100")
+                select("SelectOutput", "desk")
+                wait(lambda m: m["selected_output"] == "desk" and not routed(m), "Output stayed on mix")
+                saved = json.loads(call("export"))
+                pref = json.loads(call("export"))
+                pref.setdefault("application_outputs", {})["application.id:BusPlayer"] = sink
+                try:
+                    subprocess.run([audio["CLI"], "import"], input=json.dumps(pref), text=True, check=True)
+                    wait(routed, "App preference did not target the public sink")
+                    measure_bus(.25)
+                finally:
+                    subprocess.run([audio["CLI"], "import"], input=json.dumps(saved), text=True, check=True)
+        call("next-input")
+        wait(lambda m: m["selected_input"] == "mic", "Physical input did not replace mix")
+    finally:
+        call("delete", mix)
+    wait(lambda m: not control(m, source) and not control(m, sink), "Deleted mix remained selectable")
+    print("Virtual defaults, controls, app routing and removal passed", flush=True)
+
+
+check_mix_devices()

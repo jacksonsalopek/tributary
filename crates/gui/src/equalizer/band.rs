@@ -4,6 +4,7 @@ use crate::mixer::menu::Menus;
 use crate::theme::metrics::CONTROL;
 
 const CARD_WIDTH: f32 = 516.;
+const PICKER_ICON: f32 = 22.;
 const COMPACT_WIDTH: f32 = 458.;
 const TALL_HEIGHT: f32 = 114.;
 
@@ -20,7 +21,7 @@ fn shape_icon(shape: FilterShape) -> gpui::Svg {
         FilterShape::AllPass => icons::EQ_ALL_PASS,
         FilterShape::TiltShelf => icons::EQ_TILT_SHELF,
     })
-    .size(px(24.))
+    .size(px(PICKER_ICON))
 }
 
 fn channel_icon(channel: EqChannel) -> gpui::Svg {
@@ -31,7 +32,7 @@ fn channel_icon(channel: EqChannel) -> gpui::Svg {
         EqChannel::Mid => icons::CHANNEL_MID,
         EqChannel::Side => icons::CHANNEL_SIDE,
     })
-    .size(px(20.))
+    .size(px(PICKER_ICON))
 }
 
 fn editor_bounds(size: gpui::Size<Pixels>) -> gpui::Bounds<Pixels> {
@@ -300,6 +301,7 @@ impl View {
                     cx,
                     move |v| v.pane.eq_mut().select_band(&key, n),
                 )
+                .child(subdued((n + 1).to_string()).text_xs())
             }))
     }
 
@@ -327,9 +329,9 @@ impl View {
         let band = eq.bands[i];
         let multiple = group.members.len() > 1;
 
-        let picker = |b: gpui::Stateful<Div>, width| {
-            b.min_w(px(width))
-                .px(px(3.))
+        let picker = |b: gpui::Stateful<Div>| {
+            b.min_w(px(60.))
+                .px(px(6.))
                 .gap(px(5.))
                 .justify_center()
                 .border_color(rgb(palette().border))
@@ -339,8 +341,7 @@ impl View {
             Menu::Shape,
             cx,
             |b| {
-                picker(b, 68.)
-                    .pl(px(14.))
+                picker(b)
                     .child(shape_icon(band.shape))
                     .when(!eq.design.supports(&band), |b| b.text_xs().child("Off"))
                     .when(hints, |b| b.tooltip(controls::hint("EQ Shape")))
@@ -387,7 +388,7 @@ impl View {
             Menu::Channel,
             cx,
             |b| {
-                picker(b, 46.)
+                picker(b)
                     .child(channel_icon(band.channel))
                     .when(unavailable, |b| b.text_xs().child("N/A"))
                     .when(hints, |b| {
@@ -581,18 +582,11 @@ impl View {
                                 .w_full()
                                 .gap_1()
                                 .justify_end()
+                                .children(stop)
                                 .child(options)
                                 .child(close),
                         )
-                        // Keep the channel selector under More, even during audition.
-                        .child(
-                            row()
-                                .w_full()
-                                .pl(px(2.))
-                                .gap(px(2.))
-                                .child(div().w(CONTROL).children(stop))
-                                .child(channel),
-                        ),
+                        .child(channel),
                 ),
         )
     }

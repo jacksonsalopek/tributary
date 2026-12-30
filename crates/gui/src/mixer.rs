@@ -200,6 +200,14 @@ impl View {
                     .child(menu::divider().mx_1())
             })
             .child(icon_button(
+                "open-quick-mixer",
+                icons::QUICK_MIXER,
+                "Open Quick Mixer",
+                hints,
+                cx,
+                |_, _, cx| cx.defer(windows::open_quick_mixer),
+            ))
+            .child(icon_button(
                 "open-routing",
                 icons::WIRING,
                 "Open Routing",
@@ -335,9 +343,9 @@ pub(crate) trait PlaybackControls: Menus {
         &self,
         mixer: &MixerState,
         input: bool,
-        key: &str,
-        name: &str,
+        (key, name): (&str, &str),
         device_icon: &'static str,
+        input_name_width: Pixels,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div>
     where
@@ -351,13 +359,14 @@ pub(crate) trait PlaybackControls: Menus {
         };
         let active = selected.as_deref() == Some(key);
         let mic = mixer.inputs.iter().find(|mic| input && mic.key == key);
+        let unavailable = mic.is_some_and(|m| m.unavailable);
         let device_icon = if Self::QUICK && mic.is_some_and(|mic| mic.muted == Some(true)) {
             icons::INPUT_MUTED
         } else {
             device_icon
         };
-        let mic = mic.filter(|_| !Self::QUICK);
-        let selectable = !input || mixer.can_select_input;
+        let mic = mic.filter(|_| !Self::QUICK && !unavailable);
+        let selectable = !input || (mixer.can_select_input && !unavailable);
         let mut item = row()
             .when(mic.is_none() || device_icon != icons::INPUT, |r| {
                 r.child(glyph(device_icon))
@@ -369,7 +378,10 @@ pub(crate) trait PlaybackControls: Menus {
                 } else {
                     palette().card
                 },
-            )));
+            )))
+            .when(unavailable, |r| {
+                r.child(subdued("Unavailable").text_xs().flex_shrink_0())
+            });
         if !input
             && let Some(ep) = state
                 .status
@@ -405,7 +417,14 @@ pub(crate) trait PlaybackControls: Menus {
             .filter(|_| input && active && self.volume_drag().is_none());
         let choice = choice
             .min_w_0()
-            .when(selectable, |b| b.group("device-choice"))
+            .group("device-choice")
+            .when(unavailable && self.volume_drag().is_none(), |b| {
+                b.text_color(rgb(palette().muted))
+                    .tooltip(controls::tooltip(
+                        name.to_owned(),
+                        Some("Connect this input to select it"),
+                    ))
+            })
             .when_some(reason, |b, reason| {
                 b.tooltip(controls::hint(selection_reason(reason)))
             });
@@ -414,7 +433,7 @@ pub(crate) trait PlaybackControls: Menus {
             return device.child(choice.flex_1());
         };
         // Only the name selects a device. Gain and mute remain independent tab stops.
-        let mut device = device.child(choice.w(px(122.)).h(CONTROL).flex_shrink_0());
+        let mut device = device.child(choice.w(input_name_width).h(CONTROL).flex_shrink_0());
         if let Some(gain) = mic.gain {
             device = device.child(self.input_slider(mic, name, gain, cx));
         } else {
@@ -489,6 +508,11 @@ pub(crate) trait PlaybackControls: Menus {
         };
         let state = self.playback_state();
         let selected_icon = |key: &str| {
+            let icon = if key.starts_with("tributary.") {
+                icons::WIRING
+            } else {
+                icon
+            };
             state
                 .snapshot
                 .as_ref()
@@ -514,7 +538,7 @@ pub(crate) trait PlaybackControls: Menus {
             .collect();
         let capturing = input && !mixer.capture_links.is_empty();
         let interface = selected
-            .filter(|key| !state.hidden(key))
+            .filter(|key| !key.starts_with("tributary.") && !state.hidden(key))
             .filter(|_| {
                 state
                     .snapshot
@@ -561,14 +585,26 @@ pub(crate) trait PlaybackControls: Menus {
                     })
             },
             || {
+                // Allow for a mix icon and checkmark without shortening the gain rail.
+                // At 360 px the compact panel still leaves room for padding and borders.
+                let input_name_width = px(if compact { 122. } else { 170. });
                 let devices = choices.into_iter().map(|(key, name)| {
-                    self.device_row(mixer, input, key, name, selected_icon(key), cx)
+                    self.device_row(
+                        mixer,
+                        input,
+                        (key, name),
+                        selected_icon(key),
+                        input_name_width,
+                        cx,
+                    )
                 });
                 let panel = if input {
-                    // Leave room for the popover border and padding at 360 px.
-                    column()
-                        .gap_1()
-                        .w(px(if Self::QUICK { 256. } else { 344. }))
+                    let width = if Self::QUICK {
+                        px(256.)
+                    } else {
+                        input_name_width + px(222.)
+                    };
+                    column().gap_1().w(width)
                 } else {
                     column()
                         .gap_0()
@@ -582,7 +618,7 @@ pub(crate) trait PlaybackControls: Menus {
                         panel.child(menu::title("Input selection unavailable"))
                     })
                     .children(devices)
-                    .when(input && mixer.inputs.len() > 1, |panel| {
+                    .when(input && mixer.physical_inputs().count() > 1, |panel| {
                         panel.child(capture::mute_all(self, mixer, cx))
                     })
                     .when(source.is_some() || interface.is_some(), |panel| {

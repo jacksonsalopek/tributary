@@ -9,14 +9,17 @@ use super::{
 };
 use crate::mixer::PlaybackControls;
 use gpui::{
-    Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, div, fill,
-    point, prelude::*, px, rgb, size,
+    Bounds, Context, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta,
+    ScrollWheelEvent, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
-use tributary_sdk::mixer::{MAX_PLAYBACK_GAIN, desktop_gain, desktop_percent};
-use tributary_sdk::model::{Config, Device, VolumePreferences};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use tributary_sdk::mixer::{desktop_gain, desktop_percent};
+use tributary_sdk::model::{Config, Controls, Device, VolumePreferences};
 
-const MAX_GAIN: f32 = MAX_PLAYBACK_GAIN;
 const UNITY_POSITION: f32 = 2. / 3.;
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(16);
 const THUMB: f32 = 10.;
@@ -30,7 +33,7 @@ enum Scale {
 impl Scale {
     fn maximum(self) -> f32 {
         match self {
-            Self::Route => MAX_GAIN,
+            Self::Route => Controls::MAX_GAIN,
             Self::Desktop(p) => p.maximum_gain(),
         }
     }
@@ -79,6 +82,22 @@ impl Scale {
             Self::Desktop(_) => desktop_gain(percent),
         }
         .max(0.)
+    }
+
+    fn wheel_gain(self, delta: ScrollDelta, gain: f32) -> Option<f32> {
+        // Leave touchpad swipes and horizontal scrolling (including Shift-wheel)
+        // to the enclosing panel. GPUI reports three lines per Linux wheel notch.
+        let ScrollDelta::Lines(lines) = delta else {
+            return None;
+        };
+        if lines.y == 0. || lines.x.abs() > lines.y.abs() {
+            return None;
+        }
+        if lines.y > 0. && gain >= self.maximum() {
+            return Some(gain);
+        }
+        // Keep fractional steps from high-resolution wheels across updates.
+        Some(self.gain(self.percent(gain) + lines.y / 3.))
     }
 
     fn position(self, gain: f32) -> f32 {
@@ -198,6 +217,41 @@ pub(crate) enum Target {
     Live(Playback),
 }
 
+// A scrolling list can move a slider under a stationary pointer. Only a
+// gesture that started on that slider should change its level.
+#[derive(Default)]
+pub(crate) struct Wheel {
+    previous: Option<(gpui::Point<Pixels>, Instant)>,
+    first: bool,
+    target: Option<Target>,
+}
+
+impl Wheel {
+    fn observe(&mut self, position: gpui::Point<Pixels>, now: Instant) {
+        self.first = self.previous.is_none_or(|(point, at)| {
+            point != position || now.duration_since(at) > Duration::from_millis(180)
+        });
+        if self.first {
+            self.target = None;
+        }
+        self.previous = Some((position, now));
+    }
+
+    fn accepts(&mut self, target: &Target) -> bool {
+        if self.first {
+            self.target = Some(target.clone());
+        }
+        self.target.as_ref() == Some(target)
+    }
+
+    fn adjusting(&self, target: &Target) -> bool {
+        self.target.as_ref() == Some(target)
+            && self
+                .previous
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(500))
+    }
+}
+
 impl Target {
     fn scale(&self, config: Option<&Config>) -> Scale {
         let prefs = config.map(|cfg| cfg.playback_volume).unwrap_or_default();
@@ -219,31 +273,7 @@ impl Target {
             Self::Route { device, route } => {
                 route_gain(&state.snapshot.as_ref()?.config, device, route)
             }
-            Self::Live(control) => {
-                let mixer = state.status.mixer.as_ref()?;
-                let observed = match control {
-                    Playback::Application(key) => {
-                        mixer.applications.iter().find(|app| app.key == *key)?.gain
-                    }
-                    Playback::Stream(key) => {
-                        mixer
-                            .applications
-                            .iter()
-                            .flat_map(|a| &a.streams)
-                            .find(|s| &s.key == key)?
-                            .gain
-                    }
-                    Playback::Input(key) => mixer.inputs.iter().find(|i| &i.key == key)?.gain?,
-                    Playback::Output(key) => {
-                        mixer
-                            .outputs
-                            .iter()
-                            .find(|o| &o.key == key && mixer.selected_output.as_ref() == Some(key))?
-                            .gain?
-                    }
-                };
-                Some(observed)
-            }
+            Self::Live(control) => control.gain(&state.status),
         }
     }
 }
@@ -313,6 +343,21 @@ fn route_gain(config: &Config, device: &str, route: &str) -> Option<f32> {
 }
 
 impl Volume for View {
+    fn volume_wheel(&self) -> &Wheel {
+        &self.volume_wheel
+    }
+
+    fn volume_wheel_mut(&mut self) -> &mut Wheel {
+        &mut self.volume_wheel
+    }
+
+    fn dragging_control(&self) -> bool {
+        self.volume_drag.is_some()
+            || self.balance_drag.is_some()
+            || self.cable_drag.is_some()
+            || self.pane.dragging()
+    }
+
     fn volume_drag(&self) -> Option<&Drag> {
         self.volume_drag.as_ref()
     }
@@ -384,6 +429,9 @@ pub(crate) struct Slider<'a> {
 // Hosts bind the gesture to their own model. The track, drag preview,
 // keyboard steps and cancellation are identical for both orientations.
 pub(crate) trait Volume: PlaybackControls {
+    fn volume_wheel(&self) -> &Wheel;
+    fn volume_wheel_mut(&mut self) -> &mut Wheel;
+    fn dragging_control(&self) -> bool;
     fn volume_drag(&self) -> Option<&Drag>;
     fn volume_drag_mut(&mut self) -> &mut Option<Drag>;
     fn current_gain(&self, target: &Target) -> Option<f32>;
@@ -414,6 +462,14 @@ pub(crate) trait Volume: PlaybackControls {
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
+                let wheel = view.clone();
+                window.on_mouse_event(move |e: &ScrollWheelEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = wheel.update(cx, |v, _| {
+                            v.volume_wheel_mut().observe(e.position, Instant::now());
+                        });
+                    }
+                });
                 if active {
                     let moving = view.clone();
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
@@ -590,7 +646,7 @@ pub(crate) trait Volume: PlaybackControls {
                     size(track.length, px(4.)),
                 );
                 window.paint_quad(fill(rail, rgb(colors.rail)).corner_radii(px(2.)));
-                let x = track.axis(value.min(MAX_GAIN));
+                let x = track.axis(value);
                 let filled = Bounds::new(rail.origin, size(x - track.start, rail.size.height));
                 window.paint_quad(fill(filled, rgb(colors.fill)).corner_radii(px(2.)));
                 let unity =
@@ -602,6 +658,7 @@ pub(crate) trait Volume: PlaybackControls {
         )
         .size_full();
         let key_target = target.clone();
+        let wheel_target = target.clone();
         super::row()
             .when(vertical, |r| r.flex_col().w_full().min_h_0())
             .gap_1()
@@ -623,7 +680,8 @@ pub(crate) trait Volume: PlaybackControls {
                     .focus(move |s| s.border_color(rgb(colors.focus)))
                     .when(!vertical, |d| d.hover(move |s| s.bg(rgb(colors.hover))))
                     .when(
-                        self.control_hints() || (input && !Self::QUICK && can_hover),
+                        !self.volume_wheel().adjusting(&target)
+                            && (self.control_hints() || (input && !Self::QUICK && can_hover)),
                         |d| {
                             let control = if input { "gain" } else { "volume" };
                             d.tooltip(tooltip(
@@ -686,6 +744,18 @@ pub(crate) trait Volume: PlaybackControls {
                             cx.notify();
                         }),
                     )
+                    .on_scroll_wheel(cx.listener(move |view, event: &ScrollWheelEvent, _, cx| {
+                        if !view.dragging_control()
+                            && let Some(current) = view.current_gain(&wheel_target)
+                            && let Some(next) = scale.wheel_gain(event.delta, current)
+                            && view.volume_wheel_mut().accepts(&wheel_target)
+                        {
+                            // Keep the same control under the pointer even at a limit.
+                            cx.stop_propagation();
+                            view.set_gain(&wheel_target, current, next);
+                            cx.notify();
+                        }
+                    }))
                     .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
                         if view.volume_drag().is_none()
                             && let Some(current) = view.current_gain(&key_target)
@@ -721,11 +791,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_moving_list_cannot_redirect_wheel_input_to_another_slider() {
+        let mut wheel = Wheel::default();
+        let first = Target::Live(Playback::Stream("a".into()));
+        let second = Target::Live(Playback::Stream("b".into()));
+        let at = point(px(50.), px(50.));
+        let moved = point(px(50.), px(60.));
+        let now = Instant::now();
+        // The first notch scrolls the list outside a slider.
+        wheel.observe(at, now);
+        wheel.observe(at, now + Duration::from_millis(30));
+        assert!(!wheel.accepts(&first));
+        wheel.observe(moved, now + Duration::from_millis(60));
+        assert!(wheel.accepts(&first));
+        wheel.observe(moved, now + Duration::from_millis(90));
+        assert!(wheel.accepts(&first));
+        assert!(!wheel.accepts(&second));
+        wheel.observe(moved, now + Duration::from_millis(400));
+        assert!(wheel.accepts(&second));
+    }
+
+    #[test]
+    fn wheel_changes_percentage_on_both_scales_and_preserves_partial_notches() {
+        let wheel = |y| ScrollDelta::Lines(point(0., y));
+        let desktop = Scale::Desktop(VolumePreferences::default());
+        assert_eq!(desktop.wheel_gain(wheel(-3.), 1.), Some(desktop_gain(99.)));
+        assert_eq!(Scale::Route.wheel_gain(wheel(6.), 1.), Some(1.02));
+        let mut gain = 1.;
+        for _ in 0..4 {
+            gain = desktop.wheel_gain(wheel(0.75), gain).unwrap();
+        }
+        assert!((desktop.percent(gain) - 101.).abs() < 0.001);
+    }
+
+    #[test]
+    fn wheel_stops_at_limits_and_leaves_navigation_to_the_panel() {
+        let scale = Scale::Desktop(VolumePreferences {
+            maximum_percent: 50,
+            decibels: true,
+        });
+        let up = ScrollDelta::Lines(point(0., 3.));
+        assert_eq!(scale.wheel_gain(up, desktop_gain(49.5)), Some(0.125));
+        // Raising an externally set volume above our limit must never lower it.
+        assert_eq!(scale.wheel_gain(up, 1.), Some(1.));
+        assert_eq!(
+            scale.wheel_gain(ScrollDelta::Lines(point(0., -3.)), 0.),
+            Some(0.)
+        );
+        assert_eq!(
+            scale.wheel_gain(ScrollDelta::Lines(point(3., 0.)), 1.),
+            None
+        );
+        assert_eq!(
+            scale.wheel_gain(ScrollDelta::Pixels(point(px(0.), px(12.))), 1.),
+            None
+        );
+    }
+
+    #[test]
     fn input_gain_follows_the_device_across_default_changes_and_removal() {
         use tributary_sdk::mixer::{CaptureInput, MixerState};
 
         let input = |key: &str, gain| CaptureInput {
             key: key.into(),
+            unavailable: false,
             gain,
             muted: Some(false),
         };
@@ -765,7 +894,7 @@ mod tests {
 
     #[test]
     fn limited_tracks_reach_the_configured_stop_without_changing_readbacks() {
-        for maximum_percent in [1, 50, 75, 100, 125, 150, 159] {
+        for maximum_percent in [1, 50, 75, 100, 125, 150, 159, 175, 200] {
             let scale = Scale::Desktop(VolumePreferences {
                 maximum_percent,
                 decibels: true,
@@ -777,12 +906,13 @@ mod tests {
                 vertical: false,
             };
             assert_eq!(track.gain(px(180.)), scale.maximum());
-            assert_eq!(track.axis(4.), px(180.));
-            assert_eq!(keyboard_gain(scale, "up", false, 4.), Some(4.));
+            assert_eq!(track.axis(8.), px(180.));
+            assert_eq!(keyboard_gain(scale, "up", false, 8.), Some(8.));
             assert_eq!(scale.label(0.), "−∞ dB");
             assert_eq!(scale.label(0.125), "-18.1 dB");
             assert_eq!(scale.label(1.), "0 dB");
             assert_eq!(scale.label(4.), "+12.0 dB");
+            assert_eq!(scale.label(8.), "+18.1 dB");
         }
     }
 
@@ -794,12 +924,13 @@ mod tests {
             length: px(300.),
             vertical: false,
         };
-        for percent in [0., 0.8, 25., 50., 75., 100., 125., 150.] {
+        for percent in [0., 0.8, 25., 50., 75., 100., 125., 150., 175., 200.] {
             let gain = desktop_gain(percent);
             assert!((track.gain(track.axis(gain)) - gain).abs() < 1e-5);
         }
         assert!((track.gain(px(100.)) - 0.125).abs() < 1e-6);
-        assert_eq!(track.gain(px(300.)), MAX_GAIN);
+        assert_eq!(track.gain(px(300.)), 8.);
+        assert_eq!(track.scale.label(8.), "200%");
         assert_eq!(
             keyboard_gain(
                 Scale::Desktop(VolumePreferences::default()),
@@ -825,7 +956,7 @@ mod tests {
                 false,
                 1.
             ),
-            Some(MAX_GAIN)
+            Some(8.)
         );
     }
 
@@ -835,7 +966,7 @@ mod tests {
         for (top, unity) in [(110., 265.), (372., 440.)] {
             let bounds = Bounds::from_corners(point(px(0.), px(top)), point(px(84.), px(557.)));
             let track = fader::track(bounds, VolumePreferences::default());
-            for (y, gain) in [(538., 0.), (unity, 1.), (top + 19., 4.)] {
+            for (y, gain) in [(538., 0.), (unity, 1.), (top + 19., 8.)] {
                 assert_eq!(-track.axis(gain).round(), px(y));
                 for x in [0., 55., 240.] {
                     assert_eq!(track.gain(track.coordinate(point(px(x), px(y)))), gain);

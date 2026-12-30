@@ -85,6 +85,20 @@ pub(crate) fn analyzer() -> AnalyzerColors {
     AnalyzerColors::new(palette(), preferences().minimal)
 }
 
+pub(crate) fn eq_analyzer(enabled: bool) -> AnalyzerColors {
+    if enabled {
+        analyzer()
+    } else {
+        AnalyzerColors::new(
+            Palette {
+                accent: 0x111111,
+                ..palette()
+            },
+            true,
+        )
+    }
+}
+
 impl AnalyzerColors {
     fn new(palette: Palette, minimal: bool) -> Self {
         // Keep the plot dark for the colored band handles in both window modes.

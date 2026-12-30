@@ -43,6 +43,7 @@ pub fn build(name: &str, root: &str, pw: &pkg_config::Library, dsp: Option<&str>
             "#include <spa/param/audio/raw-types.h>\n",
             "#include <spa/param/latency-utils.h>\n",
             "#include <spa/param/buffers.h>\n",
+            "#include <spa/param/props.h>\n",
         ),
     )
     .unwrap();

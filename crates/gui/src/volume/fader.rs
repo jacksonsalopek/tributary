@@ -1,6 +1,6 @@
 //! Application faders and their shared scale use the same gain transform as
 //! the pointer. A handle's center marks its gain, even at either endpoint.
-use super::{MAX_GAIN, Scale, Track, VolumePreferences, desktop_gain, desktop_percent};
+use super::{Scale, Track, VolumePreferences, desktop_gain, desktop_percent};
 use crate::palette;
 use gpui::{
     App, Bounds, Div, FontFeatures, FontWeight, Hsla, Pixels, Point, TextAlign, Window, canvas,
@@ -54,10 +54,11 @@ fn label(
 
 fn boost_steps(prefs: VolumePreferences) -> usize {
     match prefs.maximum_percent {
-        100 => 0,
+        0..=100 => 0,
         101..=130 => 1,
         131..=155 => 2,
-        _ => 3,
+        156..=180 => 3,
+        _ => 4,
     }
 }
 
@@ -67,7 +68,11 @@ fn boost_tick(step: usize, count: usize, maximum: f32) -> f32 {
     if step == count {
         return maximum;
     }
-    let span = if maximum > 158. { 60. } else { maximum - 100. };
+    let span = if maximum.round() == 159. {
+        60.
+    } else {
+        maximum - 100.
+    };
     100. + (span * step as f32 / count as f32).round()
 }
 
@@ -89,7 +94,10 @@ pub(crate) fn scale(on_right: bool, prefs: VolumePreferences) -> Div {
                     .map(|step| boost_tick(step, markers, maximum))
                     .chain([100., 75., 50., 25., 0.])
                 {
-                    if percent > 100. && percent < maximum && track.length < px(154.) {
+                    if percent > 100.
+                        && percent < maximum
+                        && track.length < px(51. * markers as f32)
+                    {
                         continue;
                     }
                     // At the shortest stacked split the scrollbar leaves
@@ -138,10 +146,10 @@ pub(super) fn paint(
     let left = snap(bounds.center().x - radius, scale);
     let center = left + radius;
     let y_at = |value| snap(-track.axis(value), scale);
-    let handle = gain.map(|value| (value, y_at(value.min(MAX_GAIN))));
+    let handle = gain.map(|value| (value, y_at(value)));
     let axis = |y| point(center, y);
     let rail = Bounds::from_corners(
-        point(left, y_at(MAX_GAIN) - radius),
+        point(left, y_at(track.scale.maximum()) - radius),
         point(left + px(RAIL), y_at(0.) + radius),
     );
     let subdued = gain.is_none();

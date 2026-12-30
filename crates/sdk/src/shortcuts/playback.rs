@@ -77,7 +77,7 @@ impl PlaybackAction {
                     .inputs
                     .iter()
                     .find(|i| Some(&i.key) == mixer.selected_input.as_ref())
-                    .context("Choose a physical input first")?;
+                    .context("Choose an input first")?;
                 return client
                     .set_input_mute(&input.key, !input.muted.context("Input mute unavailable")?);
             }
@@ -88,6 +88,12 @@ impl PlaybackAction {
                     .endpoints
                     .iter()
                     .filter(|e| e.kind == EndpointKind::Input && !cfg.endpoint_hidden(&e.node))
+                    .filter(|e| {
+                        !mixer
+                            .inputs
+                            .iter()
+                            .any(|i| i.key == e.node && i.unavailable)
+                    })
                     .map(|e| e.node.as_str());
                 let next = successor(inputs, mixer.selected_input.as_deref())
                     .context("No input available")?;

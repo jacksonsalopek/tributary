@@ -218,6 +218,8 @@ def check_inline(win):
     until("Fader lost the grab offset", lambda: abs(stream()["gain"] ** (1/3) - .50) < .005)
     key("shift+Up")
     until("Fader keyboard step failed", lambda: abs(stream()["gain"] - .60**3) < .001)
+    key("End")
+    until("200% fader stop failed", lambda: abs(stream()["gain"] - 8.) < .001)
     double_click(win, 425, 374)
     until("Fader did not reset to unity", lambda: abs(stream()["gain"] - 1.) < .001)
     print("Fader edge drag, keyboard step and reset passed", flush=True)
@@ -315,6 +317,19 @@ def main():
 
         level("A, 3 dB bell", .1 * 10**(3/20))
         assert initial["design"] == "classic"
+        # Follow a real handle, independently of the grid and labels. A 3 dB
+        # boost moves three times as far from unity at ±6 as it does at ±18.
+        x, y = band_handle(win)
+        run("xdotool", "mousemove", "--window", win, 166, 615, "click", 1,
+            "sleep", .25, "mousemove", "--window", win, 165, 506, "click", 1)
+        key("Escape")
+        close_x, close_y = band_handle(win)
+        # The disk scan can hit a different row within the 15 px handle.
+        assert close_x == x and 65 <= y - close_y <= 81, (x, y, close_x, close_y)
+        key("ctrl+0")
+        reset_x, reset_y = band_handle(win)
+        assert reset_x == x and abs(reset_y - y) < 6 and current() == initial
+
         # The processing rows sit above the oversampling controls.
         for design, y in [("matched", 314), ("natural", 376), ("linear_low", 407),
                           ("linear_medium", 438), ("linear", 469), ("linear_high", 500)]:

@@ -135,7 +135,7 @@ impl Trace {
             let name = cfg.endpoint_name(key, available.map_or(key.as_str(), |o| &o.name));
             let detail = if available.is_none() {
                 " · Offline"
-            } else if !stream.outputs.contains(key) {
+            } else if !stream.linked_to(key) {
                 " · No direct link"
             } else {
                 ""
@@ -159,6 +159,14 @@ impl Trace {
                 continue;
             };
             trace.lines.push(format!("Virtual mix · {}", mix.name));
+            if source.is_none()
+                && let Some(output) = mixer
+                    .outputs
+                    .iter()
+                    .find(|o| tributary_sdk::mixer::virtual_output_id(&o.key) == Some(device))
+            {
+                trace.output(state, mixer, &output.key);
+            }
             let mut routed = false;
             for input in &mix.sources {
                 let connected = source.map_or_else(

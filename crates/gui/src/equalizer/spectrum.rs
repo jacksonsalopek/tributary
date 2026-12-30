@@ -106,7 +106,14 @@ pub(super) async fn poll_output<T, F: Future<Output = Option<T>>>(
 
 pub(super) const CADENCE: Duration = Duration::from_millis(20);
 const RELEASE: Duration = Duration::from_millis(155);
-pub(super) const FLOOR: f64 = -90.;
+// Retain the full analyzer range so a view change can redraw the current
+// frame without waiting for another FFT or restarting the envelope.
+pub(super) const FLOOR: f64 = -120.;
+
+pub(super) fn fraction(amplitude: f64) -> f32 {
+    let db = 20. * amplitude.max(1e-12).log10();
+    (1. - db.clamp(FLOOR, 0.) / FLOOR) as f32
+}
 
 // The FFT clock and the display clock are independent. Retarget from the
 // currently painted dB value so a new block never causes a jump mid-frame.
@@ -141,8 +148,7 @@ impl Envelope {
         for (bins, frame) in self.bins.iter_mut().zip([pre, post]) {
             bins.resize(frame.magnitudes.len(), Motion::new(0., now));
             for (bin, amplitude) in bins.iter_mut().zip(frame.magnitudes) {
-                let db = 20. * amplitude.max(1e-12).log10();
-                let value = (1. - db.clamp(FLOOR, 0.) / FLOOR) as f32;
+                let value = fraction(amplitude);
                 let duration = if value < bin.sample(now) {
                     RELEASE
                 } else {
@@ -160,6 +166,7 @@ pub(crate) struct SpectrumLayer {
     target: Option<Target>,
     traces: Traces,
     viewport: super::Viewport,
+    enabled: bool,
     task: Option<Task<()>>,
     frames: Rc<RefCell<Envelope>>,
     pub(super) visible: Arc<AtomicBool>,
@@ -172,8 +179,14 @@ impl SpectrumLayer {
         }
     }
 
-    pub(super) fn set_viewport(&mut self, viewport: super::Viewport, cx: &mut Context<Self>) {
-        if self.viewport != viewport {
+    pub(super) fn set_viewport(
+        &mut self,
+        viewport: super::Viewport,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.viewport != viewport || self.enabled != enabled {
+            self.enabled = enabled;
             self.viewport = viewport;
             cx.notify();
         }
@@ -249,6 +262,7 @@ impl Render for SpectrumLayer {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let frames = self.frames.clone();
         let traces = self.traces;
+        let enabled = self.enabled;
         let viewport = self.viewport;
         let visible = self.visible.clone();
         let channel = self.target.as_ref().map_or(0, |target| target.channel);
@@ -262,10 +276,14 @@ impl Render for SpectrumLayer {
                 let frames = frames.borrow();
                 if showing && frames.step_hz > 0. {
                     let now = Instant::now();
+                    let colors = crate::theme::eq_analyzer(enabled);
                     plot::spectrum(
                         Plot::new(bounds, viewport),
                         channel,
-                        traces,
+                        [
+                            traces.pre.then_some(colors.pre),
+                            traces.post.then_some(colors.post),
+                        ],
                         &frames,
                         now,
                         window,

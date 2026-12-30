@@ -58,6 +58,7 @@ pub mod icons {
     pub const LATENCY_HIGH: &str = "latency-high.svg";
     pub const ZOOM_IN: &str = "zoom-in.svg";
     pub const ZOOM_OUT: &str = "zoom-out.svg";
+    pub const LINK: &str = "link.svg";
     pub const RESET: &str = "reset.svg";
     pub const HELP: &str = "help.svg";
     pub const APP: &str = "app.svg";
@@ -77,6 +78,7 @@ pub mod icons {
     pub const SPEAKER: &str = "speaker.svg";
     pub const TRASH: &str = "trash.svg";
     pub const WIRING: &str = "wiring.svg";
+    pub const QUICK_MIXER: &str = "quick-mixer.svg";
 }
 
 struct Tip {

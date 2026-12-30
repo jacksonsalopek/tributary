@@ -369,20 +369,24 @@ impl Graph {
             .iter()
             .filter_map(|(&id, props)| {
                 let node = prop(props, "node.name");
-                if node.starts_with("tributary.") || node.is_empty() {
-                    return None;
-                }
                 let (kind, direction) = match prop(props, "media.class") {
-                    "Audio/Source" if props.contains_key("device.id") => {
+                    class if mixer::input_node(class, node, props.contains_key("device.id")) => {
                         (EndpointKind::Input, "out")
                     }
                     // Virtual playback sinks (including Sunshine) need no hardware device.
                     "Audio/Sink" if self.mixer_output(id) => (EndpointKind::Output, "in"),
-                    "Stream/Output/Audio" => (EndpointKind::Application, "out"),
+                    "Stream/Output/Audio"
+                        if !node.is_empty() && !node.starts_with("tributary.") =>
+                    {
+                        (EndpointKind::Application, "out")
+                    }
                     _ => return None,
                 };
                 let name = match kind {
                     EndpointKind::Output => mixer::display_name(props, node),
+                    EndpointKind::Input if node.starts_with("tributary.") => {
+                        mixer::display_name(props, node)
+                    }
                     EndpointKind::Input | EndpointKind::Application => {
                         let (app_name, fallback) = if kind == EndpointKind::Application {
                             (self.application(props, AppProperty::Name), "Application")
@@ -472,7 +476,12 @@ impl Graph {
                 })
             })
             .collect();
-        endpoints.sort_by(|a, b| a.name.cmp(&b.name));
+        endpoints.sort_by(|a, b| {
+            a.node
+                .starts_with("tributary.")
+                .cmp(&b.node.starts_with("tributary."))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         endpoints
     }
 
@@ -905,7 +914,8 @@ impl Router {
                 ) else {
                     continue;
                 };
-                if !graph.mixer_output(to) {
+                // A mix feeding its own sink bypasses the configured device cycle checks.
+                if !graph.mixer_output(to) || monitor.node.starts_with("tributary.") {
                     continue;
                 }
                 let to = graph
@@ -1258,16 +1268,12 @@ fn session(
                 dirty_add.set(true);
                 return;
             }
+            let class = props.get("media.class").unwrap_or_default();
+            let name = props.get("node.name").unwrap_or_default();
             if global.type_ == ObjectType::Node
-                && (matches!(
-                    props.get("media.class"),
-                    Some("Stream/Output/Audio" | "Audio/Sink")
-                ) || (props.get("media.class") == Some("Audio/Source")
-                    && props.get("device.id").is_some()))
-                && !props
-                    .get("node.name")
-                    .unwrap_or_default()
-                    .starts_with("tributary.")
+                && ((class == "Stream/Output/Audio" && !name.starts_with("tributary."))
+                    || mixer::input_node(class, name, props.get("device.id").is_some())
+                    || mixer::output_node(class, name))
                 && props.get("node.link-group").is_none()
                 && global.permissions.contains(
                     pw::permissions::PermissionFlags::W | pw::permissions::PermissionFlags::X,
@@ -1277,7 +1283,7 @@ fn session(
             {
                 let controls = match props.get("media.class") {
                     Some("Audio/Sink") => &mut graph.outputs,
-                    Some("Audio/Source") => &mut graph.inputs,
+                    Some("Audio/Source" | "Audio/Source/Virtual") => &mut graph.inputs,
                     _ => &mut graph.streams,
                 };
                 controls.insert(

@@ -54,6 +54,7 @@ pub(super) struct Editor {
     drawing: Option<drawing::Drawing>,
     gain_cache: RefCell<Option<(Equalizer, u32, bool, GainStaging)>>,
     wheel: Option<(String, usize, Instant)>,
+    band_prefix: Option<(String, usize, Instant)>,
     drag: Option<Drag>,
 }
 
@@ -104,13 +105,37 @@ impl Editor {
         self.sessions.entry(key.to_owned()).or_default()
     }
 
+    // Select single digits immediately. A second digit can extend 1 or 2
+    // to a two-digit number on outputs with more than nine bands.
+    fn select_number(&mut self, key: &str, digit: usize, count: usize, now: Instant) -> bool {
+        let number = self
+            .band_prefix
+            .take()
+            .filter(|(output, _, at)| {
+                output == key && now.duration_since(*at) < Duration::from_millis(650)
+            })
+            .map(|(_, first, _)| 10 * first + digit)
+            .filter(|&n| n <= count)
+            .unwrap_or(digit);
+        if !(1..=count).contains(&number) {
+            return false;
+        }
+        self.select_band(key, number - 1);
+        if 10 * number <= count {
+            self.band_prefix = Some((key.to_owned(), number, now));
+        }
+        true
+    }
+
     fn select_band(&mut self, key: &str, index: usize) {
+        self.band_prefix = None;
         self.audition = None;
         self.session(key).history.selection = Selection::single(index);
         self.wheel = None;
     }
 
     fn dismiss_band(&mut self, key: &str) {
+        self.band_prefix = None;
         self.audition = None;
         self.wheel = None;
         let selection = &mut self.session(key).history.selection;
@@ -125,6 +150,7 @@ impl Editor {
     }
 
     fn focus_band(&mut self, key: &str, index: usize) {
+        self.band_prefix = None;
         self.audition = None;
         let selected = &mut self.session(key).history.selection;
         selected.visible = true;
@@ -534,11 +560,48 @@ impl View {
         }
     }
 
+    pub(crate) fn band_number_key(&mut self, event: &gpui::KeyDownEvent) -> bool {
+        let key = &event.keystroke;
+        if event.is_held
+            || key.modifiers != Default::default()
+            || self.dialog.is_some()
+            || self.pane.eq().dragging()
+            || self.pane.eq().drawing.is_some()
+        {
+            return false;
+        }
+        let [digit @ b'0'..=b'9'] = key.key.as_bytes() else {
+            self.pane.eq_mut().band_prefix = None;
+            return false;
+        };
+        let Some(output) = self
+            .state
+            .status
+            .mixer
+            .as_ref()
+            .and_then(|m| m.selected_output.clone())
+        else {
+            return false;
+        };
+        let Some(eq) = self.current_eq(&output) else {
+            return false;
+        };
+        self.pane.eq_mut().select_number(
+            &output,
+            usize::from(*digit - b'0'),
+            eq.bands.len(),
+            Instant::now(),
+        )
+    }
+
     pub(super) fn eq_shortcut(
         &mut self,
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.band_number_key(event) {
+            return true;
+        }
         let modifiers = event.keystroke.modifiers;
         if self.pane.eq().audition.is_some() && event.keystroke.key == "escape" {
             self.pane.eq_mut().audition = None;
@@ -882,6 +945,10 @@ impl View {
         let key_edit = key.clone();
         let rate = output.eq_sample_rate.unwrap_or(48000);
         let viewport = self.graph_range(&key, rate);
+        self.pane
+            .mix()
+            .output_spectrum
+            .update(cx, |s, cx| s.set_viewport(viewport, displayed.enabled, cx));
         let trim_db = self.pane.eq().trim_db(&displayed, rate, output.stereo_eq);
         let menu_open = self.popup.is_some();
         let interactive = !menu_open && self.dialog.is_none() && profile.is_none();
@@ -928,7 +995,14 @@ impl View {
             .tab_index(0)
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus(|style| style.border_color(rgb(palette().accent)))
+            .focus({
+                let focus = if displayed.enabled {
+                    palette().accent
+                } else {
+                    palette().muted
+                };
+                move |style| style.border_color(rgb(focus))
+            })
             .on_key_down(cx.listener(move |view, e: &gpui::KeyDownEvent, _, cx| {
                 let modifiers = e.keystroke.modifiers;
                 if modifiers.control
@@ -981,7 +1055,7 @@ impl View {
             .w_full()
             .h(self.pane.eq().graph_height.unwrap_or(px(260.)))
             .flex_shrink_0()
-            .bg(rgb(crate::theme::analyzer().surface))
+            .bg(rgb(crate::theme::eq_analyzer(displayed.enabled).surface))
             .cursor_crosshair()
             .when(readout && !dragging, |graph| {
                 graph
@@ -1129,7 +1203,21 @@ impl View {
                     .flex_shrink_0()
                     .child(self.eq_graph(output, eq, i, cx))
                     .when_some(self.band_editor(output, eq, i, cx), |g, editor| {
-                        g.child(editor)
+                        let key = output.key.clone();
+                        g.child(editor).on_mouse_down_out(cx.listener(
+                            move |v, e: &MouseDownEvent, _, cx| {
+                                if v.dialog.is_none()
+                                    && !v.pane.eq().dragging()
+                                    && !v
+                                        .popup
+                                        .as_ref()
+                                        .is_some_and(|p| p.contains_band_control(e.position))
+                                {
+                                    v.pane.eq_mut().dismiss_band(&key);
+                                    cx.notify();
+                                }
+                            },
+                        ))
                     }),
             ))
             .child(self.eq_footer(output, eq, cx))
@@ -1139,6 +1227,28 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn band_numbers_are_one_based_and_scoped_to_the_current_output() {
+        let mut editor = Editor::default();
+        let now = Instant::now();
+        assert!(!editor.select_number("desk", 0, 3, now));
+        assert!(!editor.select_number("desk", 4, 3, now));
+        for n in 1..=3 {
+            assert!(editor.select_number("desk", n, 3, now));
+            assert_eq!(editor.selected("desk"), n - 1);
+        }
+        for n in 10..=MAX_BANDS {
+            editor.select_number("desk", n / 10, MAX_BANDS, now);
+            assert!(editor.select_number("desk", n % 10, MAX_BANDS, now));
+            assert_eq!(editor.selected("desk"), n - 1);
+        }
+        editor.select_number("desk", 2, MAX_BANDS, now);
+        editor.select_number("phones", 1, MAX_BANDS, now);
+        assert_eq!(editor.selected("phones"), 0);
+        editor.select_number("phones", 3, MAX_BANDS, now + Duration::from_secs(1));
+        assert_eq!(editor.selected("phones"), 2);
+    }
 
     #[test]
     fn fine_mode_changes_only_subsequent_motion_and_never_jumps_on_release() {

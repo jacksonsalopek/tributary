@@ -46,9 +46,8 @@ const Builder = struct {
     }
 };
 
-pub fn connect(stream: *Stream, direction: u32, flags: u32, info: *const Format) bool {
-    if (info.channels == 0 or info.channels > info.position.len) return false;
-    var builder: Builder = .{};
+fn audioFormat(builder: *Builder, info: *const Format) ?*const Pod {
+    if (info.channels == 0 or info.channels > info.position.len) return null;
     builder.start(c.SPA_TYPE_OBJECT_Format, c.SPA_PARAM_EnumFormat);
     builder.idProp(c.SPA_FORMAT_mediaType, c.SPA_MEDIA_TYPE_audio);
     builder.idProp(c.SPA_FORMAT_mediaSubtype, c.SPA_MEDIA_SUBTYPE_raw);
@@ -57,7 +56,43 @@ pub fn connect(stream: *Stream, direction: u32, flags: u32, info: *const Format)
     builder.intProp(c.SPA_FORMAT_AUDIO_channels, info.channels);
     _ = c.spa_pod_builder_prop(&builder.b, c.SPA_FORMAT_AUDIO_position, 0);
     _ = c.spa_pod_builder_array(&builder.b, @sizeOf(u32), c.SPA_TYPE_Id, info.channels, &info.position);
-    var param: [*c]const Pod = builder.finish() orelse return false;
+    return builder.finish();
+}
+
+fn channelMap(builder: *Builder, positions: []const u32) ?*const Pod {
+    builder.start(c.SPA_TYPE_OBJECT_Props, c.SPA_PARAM_Props);
+    _ = c.spa_pod_builder_prop(&builder.b, c.SPA_PROP_channelMap, 0);
+    _ = c.spa_pod_builder_array(&builder.b, @sizeOf(u32), c.SPA_TYPE_Id, @intCast(positions.len), positions.ptr);
+    return builder.finish();
+}
+
+// A sink with existing ports acknowledges its layout by republishing the
+// channel map. WirePlumber can then link it without recreating the ports.
+pub fn notifyPortsConfigured(filter: *c.struct_pw_filter, positions: []const u32) void {
+    var builder: Builder = .{};
+    var param: [*c]const Pod = channelMap(&builder, positions) orelse return;
+    _ = c.pw_filter_update_params(filter, null, &param, 1);
+}
+
+pub fn connectFilter(filter: *c.struct_pw_filter, flags: u32, info: *const Format) bool {
+    var builder: Builder = .{};
+    var props: Builder = .{};
+    var desc: Builder = .{};
+    desc.start(c.SPA_TYPE_OBJECT_PropInfo, c.SPA_PARAM_PropInfo);
+    desc.idProp(c.SPA_PROP_INFO_id, c.SPA_PROP_channelMap);
+    desc.idProp(c.SPA_PROP_INFO_container, c.SPA_TYPE_Array);
+    desc.idProp(c.SPA_PROP_INFO_type, c.SPA_AUDIO_CHANNEL_UNKNOWN);
+    var params = [_][*c]const Pod{
+        audioFormat(&builder, info) orelse return false,
+        desc.finish() orelse return false,
+        channelMap(&props, info.position[0..info.channels]) orelse return false,
+    };
+    return c.pw_filter_connect(filter, flags, &params, params.len) >= 0;
+}
+
+pub fn connect(stream: *Stream, direction: u32, flags: u32, info: *const Format) bool {
+    var builder: Builder = .{};
+    var param: [*c]const Pod = audioFormat(&builder, info) orelse return false;
     return c.pw_stream_connect(stream, direction, c.PW_ID_ANY, flags, &param, 1) >= 0;
 }
 

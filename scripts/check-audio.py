@@ -401,7 +401,12 @@ def check_mixer():
             mixer_call("SetAppVolume", app["key"], "1.0")
             measure(speakers, (.2, .2))
             speaker_id = str(next(o["id"] for o in graph() if properties(o).get("node.name") == speakers))
+            # 50% on the stream and 200% on the output should cancel exactly.
+            mixer_call("SetStreamVolume", app["streams"][0]["key"], "0.125")
+            mixer_call("SetOutputVolume", speakers, "8.0")
+            measure(speakers, (.2, .2))
             mixer_call("SetOutputVolume", speakers, "0.5")
+            mixer_call("SetAppVolume", app["key"], "1.0")
             measure(speakers, (.1, .1))
             mixer_call("SetOutputMute", speakers, "true")
             measure(speakers, (0., 0.))
@@ -813,8 +818,8 @@ def record_stereo(target, monitor=False, during=None, physical_ports=False, chan
     if monitor:
         stream_options += " stream.capture.sink = true"
     if physical_ports:
-        # A policy-managed sink recording can follow the smart filter and tap its input.
-        # Wire this probe to the hardware monitor ports to measure the processed output.
+        # Check the destination's own ports independently of the smart sink monitor.
+        # This includes any additional processing and volume at the destination.
         probe = f"mixer-output-probe-{time.monotonic_ns()}"
         stream_options += f" node.name={probe}"
     args = ["pw-cat", "--record", "--target", "0" if physical_ports else target, *PCM,
@@ -1100,16 +1105,16 @@ def profile_eq(sink, rate):
     assert driver, f"No profiler records for {sink}"
     clock = [s for s in samples if s.get("type") == "clock" and s["id"] == driver[0]["id"]]
     assert len(clock) >= count and all(s["rate"] == f"1/{rate}" and s["duration"] == quantum for s in clock), clock[:1]
-    playback = [s for s in samples if s.get("type") == "follower" and s["name"] == f"tributary.eq.{sink}.playback"]
-    assert playback, "The profiler did not observe the EQ playback callback"
-    elapsed = sorted((s["finish"] - s["awake"]) / 1000 for s in playback
+    processor = [s for s in samples if s.get("type") == "follower" and s["name"] == f"tributary.eq.{sink}.input"]
+    assert processor, "The profiler did not observe the EQ processor callback"
+    elapsed = sorted((s["finish"] - s["awake"]) / 1000 for s in processor
                      if s["status"] == "finished" and s["finish"] >= s["awake"])
-    assert elapsed, "No completed EQ playback callbacks"
+    assert elapsed, "No completed EQ processor callbacks"
     xruns = driver[-1]["xrun_count"] - driver[0]["xrun_count"]
     missed = sum(us > quantum * 1e6 / rate for us in elapsed)
-    print(f"  {len(clock)} cycles, EQ playback awake-to-finish p50/p95/max "
+    print(f"  {len(clock)} cycles, EQ processor awake-to-finish p50/p95/max "
           f"{statistics.median(elapsed):.1f}/{elapsed[math.ceil(.95 * len(elapsed))-1]:.1f}/{elapsed[-1]:.1f} µs, "
-          f"{missed} over the quantum, {len(playback)-len(elapsed)} incomplete, driver xruns +{xruns}", flush=True)
+          f"{missed} over the quantum, {len(processor)-len(elapsed)} incomplete, driver xruns +{xruns}", flush=True)
 
 
 def measure_control_latency(sink, config, reference=.14):

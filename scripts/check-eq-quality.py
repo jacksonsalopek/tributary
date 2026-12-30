@@ -131,6 +131,38 @@ def measure(rate, center, design, factor=None):
     assert thdn < -130 and im < -130, (thdn, im)
 
 
+def check_sink_monitor():
+    # WirePlumber may attach a desktop recorder to the smart sink's monitor.
+    # Keep the player live across changes, and compare that path to the real
+    # output ports. A dry monitor would leave both tones at the same level.
+    t = np.arange(48000) / 48000
+    tone = .04 * np.sin(2 * np.pi * t[:, None] * [997, 15997])
+
+    def shelf(design):
+        configure(design, 6000., gain=18., q=2**-.5, shape="high_shelf")
+
+    # Avoid rewiring a newly negotiating player when the smart sink appears.
+    shelf(LINEAR[0])
+    with tempfile.TemporaryFile() as source:
+        source.write(tone.astype("<f4").tobytes() * 20)
+        source.seek(0)
+        with audio["running"](["pw-cat", "--playback", "--target", SINK, *audio["PCM"], "-"], stdin=source):
+            for i, design in enumerate(LINEAR):
+                if i:
+                    shelf(design)
+                levels = []
+                for monitor in (False, True):
+                    pcm = audio["record_stereo"](SINK, monitor=monitor, physical_ports=not monitor)
+                    samples = np.frombuffer(pcm, dtype="<f4").reshape(-1, 2)[-24000:]
+                    blocks = samples.reshape(-1, 2400, 2)
+                    gains = db(np.sqrt(2 * np.mean(blocks**2, axis=1)) / .04)
+                    assert np.all(np.abs(gains - [0, 17.4]) < .1), (design, monitor, gains)
+                    levels.append(gains.mean(axis=0))
+                print(f"6 kHz +18 dB shelf, {design}, 997/15997 Hz gain in dB: "
+                      f"output {levels[0]}, sink monitor {levels[1]}", flush=True)
+                assert np.allclose(*levels, atol=.02), levels
+
+
 subprocess.run(["pw-cli", "create-node", "adapter",
                 f'{{ factory.name=support.null-audio-sink node.name={SINK} media.class=Audio/Sink '
                 'device.id=9051 audio.position=[ FL FR ] object.linger=true }'], check=True)
@@ -142,6 +174,7 @@ if directory := os.getenv("TRIBUTARY_COMPARE_DIR"):
     from compare_eq import compare
     compare(directory, ("matched", *LINEAR), configure, capture, check_delay)
     raise SystemExit
+check_sink_monitor()
 for rate, center in [(48000, 997), (48000, 15000), (44100, 15000), (96000, 15000), (192000, 15000)]:
     subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate)],
                    check=True, stdout=subprocess.DEVNULL)

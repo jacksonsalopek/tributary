@@ -9,6 +9,31 @@ pub(crate) enum Playback {
 }
 
 impl Playback {
+    pub(crate) fn gain(&self, status: &tributary_sdk::Status) -> Option<f32> {
+        let mixer = status.mixer.as_ref()?;
+        match self {
+            Self::Application(key) => mixer
+                .applications
+                .iter()
+                .find(|a| &a.key == key)
+                .map(|a| a.gain),
+            Self::Stream(key) => mixer
+                .applications
+                .iter()
+                .flat_map(|a| &a.streams)
+                .find(|s| &s.key == key)
+                .map(|s| s.gain),
+            Self::Input(key) => mixer.inputs.iter().find(|i| &i.key == key)?.gain,
+            Self::Output(key) => {
+                mixer
+                    .outputs
+                    .iter()
+                    .find(|o| &o.key == key && mixer.selected_output.as_ref() == Some(key))?
+                    .gain
+            }
+        }
+    }
+
     pub(crate) fn has_balance(&self, state: &super::State) -> bool {
         let Some(m) = &state.status.mixer else {
             return false;
@@ -56,7 +81,7 @@ impl Command {
         }
         match self {
             Self::Select { input: true, .. } => {
-                "Input didn’t switch. Choose a connected microphone."
+                "Input didn’t switch. Check the connection or choose another input."
             }
             Self::Select { input: false, .. } => "Output didn’t switch. Choose a connected output.",
             Self::Route(..) => {

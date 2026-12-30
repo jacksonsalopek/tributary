@@ -23,6 +23,20 @@ use std::{
 };
 use tributary_sdk::mixer::{self, MixerState, PlaybackApp, PlaybackOutput};
 
+pub(super) fn input_node(class: &str, name: &str, has_device: bool) -> bool {
+    match class {
+        "Audio/Source" => has_device && !name.is_empty() && !name.starts_with("tributary."),
+        "Audio/Source/Virtual" => mixer::virtual_input_id(name).is_some(),
+        _ => false,
+    }
+}
+
+pub(super) fn output_node(class: &str, name: &str) -> bool {
+    class == "Audio/Sink"
+        && !name.is_empty()
+        && (!name.starts_with("tributary.") || mixer::virtual_output_id(name).is_some())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Setting {
     Volume(f32),
@@ -554,21 +568,16 @@ impl Graph {
 
     pub(super) fn mixer_output(&self, id: u32) -> bool {
         self.nodes.get(&id).is_some_and(|props| {
-            prop(props, "media.class") == "Audio/Sink"
-                && !prop(props, "node.name").starts_with("tributary.")
-                && !prop(props, "node.name").is_empty()
+            output_node(prop(props, "media.class"), prop(props, "node.name"))
                 && !props.contains_key("node.link-group")
         })
     }
 
-    fn physical_inputs(&self) -> impl Iterator<Item = (u32, &str)> {
+    fn mixer_inputs(&self) -> impl Iterator<Item = (u32, &str)> {
         self.nodes.iter().filter_map(|(&id, p)| {
             let key = prop(p, "node.name");
-            (prop(p, "media.class") == "Audio/Source"
-                && p.contains_key("device.id")
-                && !key.is_empty()
-                && !key.starts_with("tributary."))
-            .then_some((id, key))
+            input_node(prop(p, "media.class"), key, p.contains_key("device.id"))
+                .then_some((id, key))
         })
     }
 
@@ -577,7 +586,10 @@ impl Graph {
     fn mute_all_inputs(&self) -> Result<()> {
         let mut unavailable = Vec::new();
         let mut found = false;
-        for (id, key) in self.physical_inputs() {
+        for (id, key) in self
+            .mixer_inputs()
+            .filter(|(_, key)| mixer::virtual_input_id(key).is_none())
+        {
             found = true;
             // An earlier unmute may still be awaiting readback. Always
             // submit this explicit mute in queue order.
@@ -603,7 +615,7 @@ impl Graph {
         filters: &super::equalizer::Equalizers,
     ) -> MixerState {
         let mut inputs: Vec<_> = self
-            .physical_inputs()
+            .mixer_inputs()
             .map(|(id, key)| {
                 let (gain, muted, _) = self
                     .input_control(id)
@@ -611,6 +623,7 @@ impl Graph {
                     .unwrap_or_default();
                 mixer::CaptureInput {
                     key: key.into(),
+                    unavailable: self.input_unavailable(id),
                     gain,
                     muted,
                 }
@@ -642,7 +655,12 @@ impl Graph {
                 }
             })
             .collect();
-        outputs.sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
+        outputs.sort_by(|a, b| {
+            a.key
+                .starts_with("tributary.")
+                .cmp(&b.key.starts_with("tributary."))
+                .then_with(|| (&a.name, &a.key).cmp(&(&b.name, &b.key)))
+        });
         let mut apps = BTreeMap::<String, PlaybackApp>::new();
         let mut destinations = self.stream_outputs();
         for (id, stream) in &self.streams {
@@ -823,11 +841,14 @@ impl Graph {
         let property = if input {
             let props = &self.nodes[&id];
             ensure!(
-                prop(props, "media.class") == "Audio/Source"
-                    && props.contains_key("device.id")
-                    && !key.starts_with("tributary."),
-                "This device is not a physical input"
+                input_node(
+                    prop(props, "media.class"),
+                    key,
+                    props.contains_key("device.id")
+                ),
+                "This device is not a capture input"
             );
+            ensure!(!self.input_unavailable(id), "Input port is unavailable");
             if let Some(request) = &mut metadata.state.borrow_mut().output_request {
                 request.keep_input = true;
             }

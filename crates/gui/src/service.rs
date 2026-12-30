@@ -7,7 +7,13 @@ use super::View;
 use async_channel::Sender;
 pub(crate) use command::{Command, Playback};
 use gpui::{App, AppContext, Global, WeakEntity};
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tributary_sdk::{Snapshot, Status, model::Config};
 pub(super) use watch::levels;
 
@@ -104,15 +110,52 @@ enum Update {
     Refresh,
 }
 
+// The command reply can precede the corresponding PipeWire observation.
+// Use this only as a base for the next edit, never as confirmed status.
+struct AcceptedGain {
+    control: Playback,
+    gain: f32,
+    expires: Instant,
+}
+
+impl AcceptedGain {
+    fn waiting(&self, before: &Status, after: &Status) -> bool {
+        if Instant::now() >= self.expires {
+            return false;
+        }
+        let (Some(old), Some(new)) = (self.control.gain(before), self.control.gain(after)) else {
+            return false;
+        };
+        // A burst can report intermediate levels. A change away from or
+        // beyond the request takes precedence, as does reaching the target.
+        (old <= new && new < self.gain) || (old >= new && new > self.gain)
+    }
+}
+
 #[derive(Default)]
 struct Store {
     state: State,
     session: Option<Session>,
     writing: Option<u64>,
     commands: VecDeque<Command>,
+    accepted_gain: Option<AcceptedGain>,
 }
 
 impl Store {
+    fn pending_gain(&self, control: &Playback) -> Option<f32> {
+        self.commands
+            .iter()
+            .rev()
+            .find_map(|cmd| match cmd {
+                Command::Gain(key, gain) if key == control => Some(*gain),
+                _ => None,
+            })
+            .or_else(|| {
+                let last = self.accepted_gain.as_ref()?;
+                (&last.control == control && Instant::now() < last.expires).then_some(last.gain)
+            })
+    }
+
     fn replace(&mut self, generation: u64, config: Arc<Config>) -> Result<State, &'static str> {
         let state = &mut self.state;
         if state.generation != generation {
@@ -235,11 +278,14 @@ impl Store {
                     return None;
                 }
                 if *self.state.status != status {
+                    self.accepted_gain
+                        .take_if(|last| !last.waiting(&self.state.status, &status));
                     self.state.status = Arc::new(status);
                 }
             }
             Update::CommandFinished(error) => {
                 let completed = self.commands.pop_front();
+                self.accepted_gain = None;
                 if let Some(next) = self.commands.front() {
                     self.session
                         .as_ref()?
@@ -255,6 +301,18 @@ impl Store {
                         });
                     self.state.last_failure = Some(error.into());
                     return Some(message.into());
+                }
+                if let Some(Command::Gain(control, gain)) = completed
+                    && control
+                        .gain(&self.state.status)
+                        .is_some_and(|current| current != gain)
+                {
+                    // Bound the wait if hardware rounds the request or never replies.
+                    self.accepted_gain = Some(AcceptedGain {
+                        control,
+                        gain,
+                        expires: Instant::now() + Duration::from_millis(100),
+                    });
                 }
             }
             Update::Disconnected(error) => {
@@ -320,15 +378,7 @@ impl Model {
     }
 
     pub fn pending_gain(&self, control: &Playback) -> Option<f32> {
-        self.store
-            .borrow()
-            .commands
-            .iter()
-            .rev()
-            .find_map(|cmd| match cmd {
-                Command::Gain(key, gain) if key == control => Some(*gain),
-                _ => None,
-            })
+        self.store.borrow().pending_gain(control)
     }
 
     pub fn pending(&self) -> bool {
@@ -517,6 +567,62 @@ mod tests {
             ..Default::default()
         }));
         assert!(!store.state.applying());
+    }
+
+    #[test]
+    fn rapid_gain_steps_use_accepted_commands_until_the_observation_catches_up() {
+        use tributary_sdk::mixer::{CaptureInput, MixerState};
+
+        let level = |gain| {
+            Update::Status(Status {
+                mixer: Some(MixerState {
+                    inputs: vec![CaptureInput {
+                        key: "mic".into(),
+                        unavailable: false,
+                        gain,
+                        muted: Some(false),
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let mut store = Store::default();
+        let (_, mixer) = connect(&mut store, 1);
+        let mic = Playback::Input("mic".into());
+        let submit = |store: &mut Store, gain| {
+            store.command(Command::Gain(mic.clone(), gain)).unwrap();
+            mixer.try_recv().unwrap();
+            assert_eq!(store.pending_gain(&mic), Some(gain));
+        };
+        store.receive(level(Some(1.)));
+        for gain in [0.9, 0.8] {
+            submit(&mut store, gain);
+            store.receive(Update::CommandFinished(None));
+            assert_eq!(store.pending_gain(&mic), Some(gain));
+            assert_eq!(mic.gain(&store.state.status), Some(1.));
+        }
+        store.receive(level(Some(0.9)));
+        assert_eq!(store.pending_gain(&mic), Some(0.8));
+        assert_eq!(store.pending_gain(&Playback::Input("other".into())), None);
+        store.receive(level(Some(0.8)));
+        assert_eq!(store.pending_gain(&mic), None);
+
+        for external in [Some(0.3), None] {
+            store.receive(level(Some(0.8)));
+            submit(&mut store, 0.9);
+            store.receive(Update::CommandFinished(None));
+            store.receive(level(external));
+            assert_eq!(store.pending_gain(&mic), None);
+        }
+        store.receive(level(Some(0.8)));
+        submit(&mut store, 0.9);
+        store.receive(Update::CommandFinished(None));
+        store.accepted_gain.as_mut().unwrap().expires = Instant::now();
+        assert_eq!(store.pending_gain(&mic), None);
+        submit(&mut store, 0.7);
+        store.receive(Update::CommandFinished(Some("denied".into())));
+        assert_eq!(store.pending_gain(&mic), None);
     }
 
     #[test]

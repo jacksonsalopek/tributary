@@ -8,7 +8,7 @@ use crate::{
 };
 pub(crate) use devices::endpoint_icon;
 use gpui::{Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*, px, rgb};
-use tributary_sdk::model::Preferences;
+use tributary_sdk::{mixer::MAX_PLAYBACK_PERCENT, model::Preferences};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -59,8 +59,8 @@ fn segments() -> Div {
 }
 
 fn segment(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<gpui::ElementId>,
+    label: impl IntoElement,
     active: bool,
     cx: &Context<View>,
     choose: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static,
@@ -343,16 +343,15 @@ impl Settings {
             return subdued("Reconnect to change playback controls.");
         };
         let prefs = doc.config.playback_volume;
-        let limits = [
-            ("limit-unity", "100%", 100),
-            ("limit-125", "125%", 125),
-            ("limit-150", "150%", 150),
-            ("limit-full", "159%", 159),
-        ];
-        let options = limits.into_iter().map(|(id, label, maximum)| {
+        let mut limits = vec![100, 125, 150, 175, MAX_PLAYBACK_PERCENT];
+        // Keep older and imported caps visible until the user picks a preset.
+        if let Err(i) = limits.binary_search(&prefs.maximum_percent) {
+            limits.insert(i, prefs.maximum_percent);
+        }
+        let options = limits.into_iter().map(|maximum| {
             segment(
-                id,
-                label,
+                ("playback-limit", usize::from(maximum)),
+                format!("{maximum}%"),
                 prefs.maximum_percent == maximum,
                 cx,
                 move |v, _, _| {

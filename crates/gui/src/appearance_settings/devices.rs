@@ -42,6 +42,11 @@ impl Settings {
             for endpoint in endpoints.iter().filter(|e| e.kind == kind) {
                 empty = false;
                 let key = endpoint.node.clone();
+                let default = if key.starts_with("tributary.") {
+                    icons::WIRING
+                } else {
+                    default
+                };
                 let prefs = doc
                     .config
                     .endpoint_preferences
@@ -305,8 +310,12 @@ impl View {
                 );
                 return;
             };
-            let Ok(maximum) = percent(out.maximum.read(cx).value(), 1..=159) else {
-                self.notice("Enter a limit from 1 to 159%, or leave it empty.", None);
+            let Ok(maximum) = percent(out.maximum.read(cx).value(), 1..=MAX_PLAYBACK_PERCENT)
+            else {
+                self.notice(
+                    format!("Enter a limit from 1 to {MAX_PLAYBACK_PERCENT}%, or leave it empty."),
+                    None,
+                );
                 return;
             };
             update.preferred_percent = preferred;
@@ -434,14 +443,15 @@ impl OutputDefaults {
 
 #[cfg(test)]
 mod tests {
-    use super::percent;
+    use super::{MAX_PLAYBACK_PERCENT, percent};
     #[test]
     fn empty_fields_retain_the_level_and_zero_requires_an_explicit_value() {
         assert_eq!(percent("", 0..=100), Ok(None));
         assert_eq!(percent(" 0% ", 0..=100), Ok(Some(0)));
-        assert_eq!(percent("50 %", 1..=159), Ok(Some(50)));
-        for input in ["0", "160", "abc", "%", "-1", "100%%"] {
-            assert!(percent(input, 1..=159).is_err());
+        assert_eq!(percent("50 %", 1..=MAX_PLAYBACK_PERCENT), Ok(Some(50)));
+        assert_eq!(percent("200%", 1..=MAX_PLAYBACK_PERCENT), Ok(Some(200)));
+        for input in ["0", "201", "abc", "%", "-1", "100%%"] {
+            assert!(percent(input, 1..=MAX_PLAYBACK_PERCENT).is_err());
         }
     }
 }

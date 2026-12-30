@@ -20,7 +20,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tributary_sdk::{PATH, SERVICE, Snapshot, model::Config};
+use tributary_sdk::{
+    PATH, SERVICE, Snapshot,
+    mixer::{MAX_INPUT_GAIN, MAX_PLAYBACK_GAIN},
+    model::Config,
+};
 use zbus::{fdo, object_server::SignalEmitter};
 
 type SharedSnapshot = Arc<Mutex<Arc<Snapshot>>>;
@@ -115,7 +119,8 @@ impl Router {
         gain: f64,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> fdo::Result<()> {
-        let command = engine::mixer::Command::Application(key.into(), volume(gain)?);
+        let command =
+            engine::mixer::Command::Application(key.into(), volume(gain, MAX_PLAYBACK_GAIN)?);
         self.playback_volume(command, gain, connection).await
     }
 
@@ -145,7 +150,7 @@ impl Router {
         gain: f64,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> fdo::Result<()> {
-        let command = engine::mixer::Command::Stream(key.into(), volume(gain)?);
+        let command = engine::mixer::Command::Stream(key.into(), volume(gain, MAX_PLAYBACK_GAIN)?);
         self.playback_volume(command, gain, connection).await
     }
 
@@ -180,7 +185,26 @@ impl Router {
         self.mixer_control
             .request(engine::mixer::Command::Input(key.into()))
             .await
-            .map_err(failed)
+            .map_err(failed)?;
+        // Writing default.configured.audio.source only requests a change.
+        // Wait off the PipeWire thread for the effective default to follow.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            let status = self.status.read();
+            let selected = status
+                .mixer
+                .as_ref()
+                .and_then(|m| m.selected_input.as_deref());
+            if selected == Some(key) {
+                return Ok(());
+            }
+            if !status.connected || std::time::Instant::now() >= deadline {
+                return Err(failed(format!(
+                    "Input selection was not confirmed for {key}"
+                )));
+            }
+            async_io::Timer::after(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     async fn set_pause_on_unplug(&self, enabled: bool) -> fdo::Result<()> {
@@ -201,7 +225,7 @@ impl Router {
         self.mixer_control
             .request(engine::mixer::Command::InputControl(
                 key.into(),
-                volume(gain)?,
+                volume(gain, MAX_INPUT_GAIN)?,
             ))
             .await
             .map_err(failed)
@@ -211,7 +235,7 @@ impl Router {
         self.mixer_control
             .request(engine::mixer::Command::OutputControl(
                 key.into(),
-                volume(gain)?,
+                volume(gain, MAX_PLAYBACK_GAIN)?,
             ))
             .await
             .map_err(failed)
@@ -519,11 +543,23 @@ fn balance(position: f64) -> fdo::Result<engine::mixer::Setting> {
     Ok(engine::mixer::Setting::Balance(position as f32))
 }
 
-fn volume(gain: f64) -> fdo::Result<engine::mixer::Setting> {
-    if !(0.0..=4.0).contains(&gain) {
-        return Err(invalid("Volume must be between 0% and 400%"));
+fn volume(gain: f64, maximum: f32) -> fdo::Result<engine::mixer::Setting> {
+    if !(0.0..=f64::from(maximum)).contains(&gain) {
+        return Err(invalid(format!(
+            "Linear gain must be between 0 and {maximum}"
+        )));
     }
     Ok(engine::mixer::Setting::Volume(gain as f32))
+}
+
+#[test]
+fn playback_and_capture_enforce_their_own_linear_gain_limits() {
+    for (limit, top) in [(MAX_PLAYBACK_GAIN, 8.), (MAX_INPUT_GAIN, 4.)] {
+        assert!(volume(top, limit).is_ok());
+        for invalid in [-0.1, top + 0.01, f64::NAN, f64::INFINITY] {
+            assert!(volume(invalid, limit).is_err());
+        }
+    }
 }
 
 fn save(path: &Path, config: &impl serde::Serialize) -> Result<()> {

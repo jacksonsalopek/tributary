@@ -5,8 +5,28 @@ pub use equalizer::*;
 
 use serde::{Deserialize, Serialize};
 
-/// Native playback commands use linear amplitude up to +12.04 dB.
-pub const MAX_PLAYBACK_GAIN: f32 = 4.;
+// Only the two public nodes of a mix are desktop devices. EQ filters,
+// capture mute and internal routes also live under the tributary prefix.
+fn mix_id<'a>(key: &'a str, suffix: &str) -> Option<&'a str> {
+    let id = key.strip_prefix("tributary.")?.strip_suffix(suffix)?;
+    crate::model::validate_id(id).ok()?;
+    Some(id)
+}
+
+pub fn virtual_input_id(key: &str) -> Option<&str> {
+    mix_id(key, ".source")
+}
+
+pub fn virtual_output_id(key: &str) -> Option<&str> {
+    mix_id(key, ".sink")
+}
+
+/// Largest desktop playback percentage for app, stream and output controls.
+pub const MAX_PLAYBACK_PERCENT: u8 = 200;
+/// Native playback commands use linear amplitude up to 8× (+18.06 dB).
+pub const MAX_PLAYBACK_GAIN: f32 = desktop_gain(MAX_PLAYBACK_PERCENT as f32);
+/// Input volume commands retain the existing linear amplitude limit.
+pub const MAX_INPUT_GAIN: f32 = 4.;
 
 /// WirePlumber desktop percentage for nonnegative linear amplitude. Do not
 /// round here: numeric displays, pointer input and keyboard steps differ.
@@ -16,7 +36,7 @@ pub fn desktop_percent(gain: f32) -> f32 {
 
 /// Convert a desktop percentage back to linear amplitude. The caller owns
 /// validation and limits. Saved route levels are already linear.
-pub fn desktop_gain(percent: f32) -> f32 {
+pub const fn desktop_gain(percent: f32) -> f32 {
     // Keep the same rounding for constant and runtime inputs, even at 99%.
     let ratio = percent / 100.;
     ratio * ratio * ratio
@@ -36,7 +56,7 @@ pub struct OutputLevels {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MixerState {
     pub outputs: Vec<PlaybackOutput>,
-    /// Physical inputs, including those with read-only controls.
+    /// Physical inputs and public virtual mix sources, including read-only controls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<CaptureInput>,
     /// Direct sources linked to running capture streams visible to this daemon.
@@ -49,7 +69,7 @@ pub struct MixerState {
     pub output_reason: Option<SelectionReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<SelectionReason>,
-    /// WirePlumber's current default capture source. Physical choices are in Status::endpoints.
+    /// WirePlumber's effective default capture source, including virtual mixes.
     #[serde(default)]
     pub selected_input: Option<String>,
     #[serde(default)]
@@ -96,12 +116,24 @@ pub enum CaptureKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaptureInput {
-    /// PipeWire node name. A virtual mix has separate controls in Routing.
+    /// PipeWire node name.
     pub key: String,
+    /// The device reports no connected route for this input. Unknown stays selectable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     /// Native linear amplitude. Absent if the gain is unavailable.
     pub gain: Option<f32>,
     /// The native mute of this source alone. Absent for read-only sources.
     pub muted: Option<bool>,
+}
+
+impl MixerState {
+    /// The microphone privacy action deliberately leaves virtual mixes alone.
+    pub fn physical_inputs(&self) -> impl Iterator<Item = &CaptureInput> {
+        self.inputs
+            .iter()
+            .filter(|i| virtual_input_id(&i.key).is_none())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -177,6 +209,17 @@ pub struct PlaybackStream {
     pub output_override: Option<String>,
 }
 
+impl PlaybackStream {
+    /// A direct connection to a mix sink is distinct from an app capture route.
+    pub fn linked_to(&self, output: &str) -> bool {
+        if let Some(id) = virtual_output_id(output) {
+            self.virtual_links.iter().any(|link| link == id)
+        } else {
+            self.outputs.iter().any(|key| key == output)
+        }
+    }
+}
+
 /// Stable identity of the opt-in notification and event playback group.
 pub const SYSTEM_SOUNDS: &str = "media.role:Notification";
 
@@ -234,6 +277,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn virtual_devices_exclude_private_processing_nodes() {
+        assert_eq!(virtual_input_id("tributary.chat-2.source"), Some("chat-2"));
+        assert_eq!(virtual_output_id("tributary.chat-2.sink"), Some("chat-2"));
+        for node in [
+            "tributary.internal.capture-mute",
+            "tributary.eq.desk.input",
+            "tributary.chat.route.sink",
+            "tributary..source",
+            "hardware.sink",
+        ] {
+            assert_eq!(virtual_input_id(node), None);
+            assert_eq!(virtual_output_id(node), None);
+        }
+        let input: CaptureInput =
+            serde_json::from_str(r#"{"key":"mic","gain":1.0,"muted":false}"#).unwrap();
+        assert!(!input.unavailable);
+    }
+
+    #[test]
     fn native_volume_scale_is_reversible_without_integer_rounding() {
         for (percent, gain) in [
             (0., 0.),
@@ -242,6 +304,7 @@ mod tests {
             (75., 0.421875),
             (100., 1.),
             (150., 3.375),
+            (200., 8.),
         ] {
             assert_eq!(desktop_gain(percent), gain);
             assert!((desktop_percent(gain) - percent).abs() < 0.0001);
@@ -283,6 +346,7 @@ mod tests {
         });
         mixer.inputs.push(CaptureInput {
             key: "mic".into(),
+            unavailable: true,
             gain: Some(0.),
             muted: None,
         });
@@ -298,6 +362,9 @@ mod tests {
             serde_json::from_str(r#"{"key":"s","name":"S","gain":1,"channels":2}"#).unwrap();
         assert!(stream.virtual_links.is_empty() && !stream.capture_muted);
         stream.virtual_links = vec!["mix/route".into()];
+        assert!(!stream.linked_to("tributary.mix.sink"));
+        stream.virtual_links.push("mix".into());
+        assert!(stream.linked_to("tributary.mix.sink"));
         stream.capture_muted = true;
         let restored: PlaybackStream =
             serde_json::from_value(serde_json::to_value(&stream).unwrap()).unwrap();

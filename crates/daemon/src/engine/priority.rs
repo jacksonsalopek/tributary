@@ -134,7 +134,9 @@ impl Metadata {
                 && request.prior_input == state.configured_input
                 && state.default_input.as_deref() != Some(*mic)
                 && !config.endpoint_hidden(mic)
-                && graph.node(mic).is_some()
+                && graph
+                    .node(mic)
+                    .is_some_and(|id| !graph.input_unavailable(id))
         });
         drop(state);
         let level = prefs.preferred_percent.map(|p| {
@@ -182,6 +184,12 @@ impl Metadata {
             let available = endpoints
                 .iter()
                 .filter(|e| e.kind == kind && e.channels > 0)
+                .filter(|e| {
+                    !input
+                        || graph
+                            .node(&e.node)
+                            .is_some_and(|id| !graph.input_unavailable(id))
+                })
                 .map(|e| e.node.clone())
                 .collect();
             let choice = tracker.borrow_mut().observe(

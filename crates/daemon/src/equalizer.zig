@@ -1,5 +1,5 @@
 //! PipeWire owns the planes for one callback. Rust owns the meter tap until
-//! both streams have disconnected. Only the control loop prepares new banks.
+//! the sink and playback stream have disconnected. Only the control loop prepares new banks.
 const std = @import("std");
 // Trap on a checked-build violation without locking stderr on the audio thread.
 pub const panic = std.debug.no_panic;
@@ -54,8 +54,11 @@ extern fn tributary_eq_capture(tap: *const anyopaque, ch: u32, rate: u32, input:
 
 const Equalizer = struct {
     tap: *const anyopaque,
-    capture_rate: Atomic = .init(0),
-    capture: *Stream,
+    render_rate: Atomic = .init(0),
+    capture: *c.struct_pw_filter,
+    positions: [c.SPA_AUDIO_MAX_CHANNELS]u32,
+    inputs: [dsp.max_channels]*anyopaque = undefined,
+    monitors: [dsp.max_channels]*anyopaque = undefined,
     playback: *Stream,
     capture_listener: c.struct_spa_hook = .{},
     playback_listener: c.struct_spa_hook = .{},
@@ -129,91 +132,81 @@ const Equalizer = struct {
         if (delay == eq.reported_delay) eq.compensation_db = compensation;
     }
 
+    // The sink has fixed DSP ports. Confirm their layout when WirePlumber
+    // configures the sink, including after a policy service restart.
+    fn sinkParam(data: ?*anyopaque, port_data: ?*anyopaque, id: u32, param: [*c]const c.struct_spa_pod) callconv(.c) void {
+        if (port_data != null or param == null or id != c.SPA_PARAM_Format) return;
+        const eq = pw.userdata(Equalizer, data);
+        pw.notifyPortsConfigured(eq.capture, eq.positions[0..eq.processor.channels]);
+    }
+
     fn formatChanged(data: ?*anyopaque, id: u32, param: [*c]const c.struct_spa_pod) callconv(.c) void {
         const eq = pw.userdata(Equalizer, data);
         if (id != c.SPA_PARAM_Format or param == null) return;
         const info = pw.parse(param) orelse return;
         if (info.format != c.SPA_AUDIO_FORMAT_F32P or info.channels != eq.processor.channels) {
-            _ = c.pw_stream_set_error(eq.capture, -c.ENOTSUP, "Unexpected EQ input format");
+            _ = c.pw_stream_set_error(eq.playback, -c.ENOTSUP, "Unexpected EQ playback format");
             return;
         }
         if (eq.sample_rate != info.rate) {
             eq.sample_rate = info.rate;
-            eq.capture_rate.store(info.rate, .monotonic);
+            eq.render_rate.store(info.rate, .monotonic);
             eq.prepare();
         }
     }
 
-    fn captureReady(data: ?*anyopaque) callconv(.c) void {
+    // The smart sink must supply its own monitor ports. An adapter's automatic
+    // monitors expose the dry mix to clients recording the destination sink.
+    fn process(data: ?*anyopaque, position: [*c]c.struct_spa_io_position) callconv(.c) void {
         const eq = pw.userdata(Equalizer, data);
-        if (c.pw_stream_trigger_process(eq.playback) < 0) {
-            const unused = c.pw_stream_dequeue_buffer(eq.capture);
-            if (unused != null) _ = c.pw_stream_queue_buffer(eq.capture, unused);
-        }
-    }
-
-    fn playbackReady(data: ?*anyopaque) callconv(.c) void {
-        const eq = pw.userdata(Equalizer, data);
-        const in = c.pw_stream_dequeue_buffer(eq.capture);
-        defer if (in != null) {
-            _ = c.pw_stream_queue_buffer(eq.capture, in);
-        };
+        if (position == null or position.*.clock.duration > std.math.maxInt(u32)) return;
+        const frames: u32 = @intCast(position.*.clock.duration);
+        defer _ = c.pw_stream_trigger_process(eq.playback);
         const out = c.pw_stream_dequeue_buffer(eq.playback);
         if (out == null) return;
-        defer _ = c.pw_stream_queue_buffer(eq.playback, out);
-        out.*.size = 0;
+        // A malformed or undersized block must never publish stale samples.
+        var ready = false;
+        defer {
+            if (ready) {
+                _ = c.pw_stream_queue_buffer(eq.playback, out);
+            } else {
+                _ = c.pw_stream_return_buffer(eq.playback, out);
+            }
+        }
         const dest = planes(out);
-        const source = planes(in);
-        if (dest.len == 0) return;
-
-        // Bound every slice by the shortest plane, including chunk padding.
-        var frames: u32 = if (out.*.requested == 0) std.math.maxInt(u32) else @intCast(@min(out.*.requested, std.math.maxInt(u32)));
-        for (dest) |*d| {
-            if (d.chunk == null) return;
-            d.chunk.* = .{ .stride = @sizeOf(f32) };
-            frames = @min(frames, d.maxsize / @sizeOf(f32));
-        }
-        if (source.len == 0 and out.*.requested == 0) frames = 0;
-        for (source) |*d| {
-            if (d.chunk == null or d.chunk.*.offset > d.maxsize) return;
-            const bytes = @min(d.chunk.*.size, d.maxsize - d.chunk.*.offset);
-            frames = @min(frames, bytes / @sizeOf(f32));
-        }
         const channels = eq.processor.channels;
+        if (dest.len != channels) return;
         var inputs: [dsp.max_channels]?[]const f32 = @splat(null);
         var outputs: [dsp.max_channels]?[]f32 = @splat(null);
         var meters: [dsp.max_channels]?[*]const f32 = @splat(null);
         for (dest, 0..) |*d, ch| {
-            if (d.data) |ptr| {
-                if (@intFromPtr(ptr) % @alignOf(f32) != 0) continue;
-                const buf = @as([*]f32, @ptrCast(@alignCast(ptr)))[0..frames];
-                d.chunk.*.size = frames * @sizeOf(f32);
-                if (ch >= channels) {
-                    @memset(buf, 0);
-                    continue;
-                }
-                outputs[ch] = buf;
-                meters[ch] = buf.ptr;
-            }
-            if (ch < channels and ch < source.len) {
-                const src = &source[ch];
-                const base: [*]const u8 = @ptrCast(src.data orelse continue);
-                const ptr = base + src.chunk.*.offset;
-                if (@intFromPtr(ptr) % @alignOf(f32) == 0)
-                    inputs[ch] = @as([*]const f32, @ptrCast(@alignCast(ptr)))[0..frames];
+            if (d.chunk == null or frames > d.maxsize / @sizeOf(f32)) return;
+            const ptr = d.data orelse return;
+            if (@intFromPtr(ptr) % @alignOf(f32) != 0) return;
+            d.chunk.* = .{ .stride = @sizeOf(f32), .size = frames * @sizeOf(f32) };
+            const buf = @as([*]f32, @ptrCast(@alignCast(ptr)))[0..frames];
+            outputs[ch] = buf;
+            meters[ch] = buf.ptr;
+            if (c.pw_filter_get_dsp_buffer(eq.inputs[ch], frames)) |src| {
+                if (@intFromPtr(src) % @alignOf(f32) != 0) continue;
+                inputs[ch] = @as([*]const f32, @ptrCast(@alignCast(src)))[0..frames];
             }
         }
-        const rate = eq.capture_rate.load(.monotonic);
+        const rate = eq.render_rate.load(.monotonic);
         const block = dsp.Block{ .frames = frames, .inputs = inputs[0..channels], .outputs = outputs[0..channels] };
         eq.processor.render(block);
         const minimum = dsp.limitOutput(block, rate, @bitCast(eq.ceiling.load(.monotonic)), &eq.limit_gain);
         tributary_output_levels(eq.tap, @intCast(channels), rate, frames, &meters, minimum);
         for (0..channels) |ch| {
-            const x = inputs[ch] orelse continue;
             const y = outputs[ch] orelse continue;
+            if (c.pw_filter_get_dsp_buffer(eq.monitors[ch], frames)) |ptr| {
+                @memcpy(@as([*]align(1) f32, @ptrCast(ptr))[0..frames], y);
+            }
+            const x = inputs[ch] orelse continue;
             tributary_eq_capture(eq.tap, @intCast(ch), rate, x.ptr, y.ptr, frames);
         }
         out.*.size = frames;
+        ready = true;
     }
 };
 
@@ -224,21 +217,35 @@ fn planes(buffer: [*c]c.struct_pw_buffer) []c.struct_spa_data {
     return b.*.datas[0..b.*.n_datas];
 }
 
-const capture_events = c.struct_pw_stream_events{ .version = c.PW_VERSION_STREAM_EVENTS, .process = Equalizer.captureReady, .param_changed = Equalizer.formatChanged };
-const playback_events = c.struct_pw_stream_events{ .version = c.PW_VERSION_STREAM_EVENTS, .process = Equalizer.playbackReady };
+fn port(filter: *c.struct_pw_filter, pos: [*:0]const u8, monitor: bool) ?*anyopaque {
+    var buf: [48]u8 = undefined;
+    const prefix: []const u8 = if (monitor) "monitor" else "playback";
+    const name = std.fmt.bufPrintSentinel(&buf, "{s}_{s}", .{ prefix, pos }, 0) catch return null;
+    const props = pw.properties(&.{
+        .{ c.PW_KEY_PORT_NAME, name.ptr },
+        .{ c.PW_KEY_PORT_GROUP, "stream.0" },
+        .{ c.PW_KEY_FORMAT_DSP, "32 bit float mono audio" },
+        .{ c.PW_KEY_AUDIO_CHANNEL, pos },
+        .{ c.PW_KEY_PORT_MONITOR, if (monitor) "true" else "false" },
+    }) orelse return null;
+    return c.pw_filter_add_port(filter, if (monitor) c.PW_DIRECTION_OUTPUT else c.PW_DIRECTION_INPUT, c.PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0, props, null, 0);
+}
+
+const capture_events = c.struct_pw_filter_events{ .version = c.PW_VERSION_FILTER_EVENTS, .process = Equalizer.process, .param_changed = Equalizer.sinkParam };
+const playback_events = c.struct_pw_stream_events{ .version = c.PW_VERSION_STREAM_EVENTS, .param_changed = Equalizer.formatChanged };
 
 export fn tributary_eq_create(core: *c.struct_pw_core, input_name: [*:0]const u8, playback_name: [*:0]const u8, group: [*:0]const u8, target: [*:0]const u8, channels: u32, positions: [*]const [*:0]const u8, tap: *const anyopaque) ?*Equalizer {
     if (channels == 0 or channels > dsp.max_channels or channels > c.SPA_AUDIO_MAX_CHANNELS) return null;
     var info = pw.Format{ .format = c.SPA_AUDIO_FORMAT_F32P, .channels = channels };
     for (positions[0..channels], 0..) |pos, i| info.position[i] = c.spa_type_audio_channel_from_short_name(pos);
-    const capture = c.pw_stream_new(core, input_name, pw.properties(&.{
+    const capture = c.pw_filter_new(core, input_name, pw.properties(&.{
         .{ c.PW_KEY_NODE_NAME, input_name },     .{ c.PW_KEY_NODE_DESCRIPTION, "Tributary Equalizer" },
         .{ c.PW_KEY_MEDIA_CLASS, "Audio/Sink" }, .{ c.PW_KEY_NODE_LINK_GROUP, group },
         .{ c.PW_KEY_NODE_GROUP, group },         .{ "filter.smart", "true" },
         .{ "filter.smart.target", target },      .{ c.PW_KEY_PRIORITY_SESSION, "0" },
     }) orelse return null) orelse return null;
     var keep = false;
-    defer if (!keep) c.pw_stream_destroy(capture);
+    defer if (!keep) c.pw_filter_destroy(capture);
     const playback = c.pw_stream_new(core, playback_name, pw.properties(&.{
         .{ c.PW_KEY_NODE_NAME, playback_name }, .{ c.PW_KEY_NODE_DESCRIPTION, "Tributary Equalizer" },
         .{ c.PW_KEY_NODE_LINK_GROUP, group },   .{ c.PW_KEY_NODE_GROUP, group },
@@ -247,13 +254,21 @@ export fn tributary_eq_create(core: *c.struct_pw_core, input_name: [*:0]const u8
     }) orelse return null) orelse return null;
     defer if (!keep) c.pw_stream_destroy(playback);
     const eq = alloc.create(Equalizer) catch return null;
-    eq.* = .{ .tap = tap, .capture = capture, .playback = playback, .processor = .{ .channels = channels, .left = @intFromBool(channels == 2 and info.position[1] == c.SPA_AUDIO_CHANNEL_FL) } };
-    c.pw_stream_add_listener(capture, &eq.capture_listener, &capture_events, eq);
+    eq.* = .{ .tap = tap, .positions = info.position, .capture = capture, .playback = playback, .processor = .{ .channels = channels, .left = @intFromBool(channels == 2 and info.position[1] == c.SPA_AUDIO_CHANNEL_FL) } };
+    defer if (!keep) alloc.destroy(eq);
+    for (positions[0..channels], 0..) |pos, i| {
+        eq.inputs[i] = port(capture, pos, false) orelse return null;
+        eq.monitors[i] = port(capture, pos, true) orelse return null;
+    }
+    c.pw_filter_add_listener(capture, &eq.capture_listener, &capture_events, eq);
     c.pw_stream_add_listener(playback, &eq.playback_listener, &playback_events, eq);
     keep = true;
-    const common = c.PW_STREAM_FLAG_AUTOCONNECT | c.PW_STREAM_FLAG_MAP_BUFFERS | c.PW_STREAM_FLAG_RT_PROCESS;
-    if (!pw.connect(playback, c.PW_DIRECTION_OUTPUT, common | c.PW_STREAM_FLAG_TRIGGER, &info) or
-        !pw.connect(capture, c.PW_DIRECTION_INPUT, common | c.PW_STREAM_FLAG_ASYNC, &info))
+    // The sink callback queues a complete block before triggering playback.
+    // ASYNC lets it borrow the next buffer while the previous one is in use.
+    const flags = c.PW_STREAM_FLAG_AUTOCONNECT | c.PW_STREAM_FLAG_MAP_BUFFERS | c.PW_STREAM_FLAG_RT_PROCESS |
+        c.PW_STREAM_FLAG_TRIGGER | c.PW_STREAM_FLAG_ASYNC;
+    if (!pw.connect(playback, c.PW_DIRECTION_OUTPUT, flags, &info) or
+        !pw.connectFilter(capture, c.PW_FILTER_FLAG_RT_PROCESS, &info))
     {
         tributary_eq_destroy(eq);
         return null;
@@ -262,9 +277,8 @@ export fn tributary_eq_create(core: *c.struct_pw_core, input_name: [*:0]const u8
 }
 
 export fn tributary_eq_destroy(eq: *Equalizer) void {
-    _ = c.pw_stream_disconnect(eq.capture);
+    c.pw_filter_destroy(eq.capture);
     c.pw_stream_destroy(eq.playback);
-    c.pw_stream_destroy(eq.capture);
     eq.processor.deinit();
     if (eq.fir) |s| s.destroy();
     alloc.destroy(eq);

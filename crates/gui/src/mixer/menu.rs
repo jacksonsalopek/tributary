@@ -29,6 +29,7 @@ pub(crate) enum Menu {
 
 pub(crate) struct Popup {
     pub(super) menu: Menu,
+    band_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
     pub(super) focus: FocusHandle,
     trigger: Option<FocusHandle>,
     position: Option<Point<Pixels>>,
@@ -39,6 +40,26 @@ pub(crate) struct Popup {
 }
 
 impl View {
+    pub(crate) fn mixer_menu_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.menu == Menu::BandOptions)
+            && self.band_number_key(event)
+        {
+            self.close_menu(window);
+            cx.stop_propagation();
+            cx.notify();
+        } else {
+            self.menu_key(event, window, cx);
+        }
+    }
+
     pub(crate) fn begin_mixer_layout(&mut self) {
         if self.dialog.is_some() {
             self.popup = None;
@@ -138,6 +159,7 @@ pub(crate) trait Menus: Sized + 'static {
             trigger: window.focused(cx),
             focus: focus.clone(),
             rendered: Cell::new(true),
+            band_bounds: Rc::default(),
             inspecting: false,
             test: None,
             max_height: (window.viewport_size().height - px(24.)).min(px(342.)),
@@ -247,6 +269,12 @@ impl Menus for View {
 }
 
 impl Popup {
+    pub(crate) fn contains_band_control(&self, position: Point<Pixels>) -> bool {
+        self.band_bounds
+            .get()
+            .is_some_and(|b| b.contains(&position))
+    }
+
     fn attach<V: Menus>(
         &self,
         id: &'static str,
@@ -281,6 +309,16 @@ impl Popup {
                 }
             }))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            // A band menu can extend beyond the graph, especially in stacked mode.
+            .when(
+                matches!(self.menu, Menu::Shape | Menu::Channel | Menu::BandOptions),
+                |panel| {
+                    let bounds = self.band_bounds.clone();
+                    panel.child(div().absolute().inset_0().child(
+                        canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).size_full(),
+                    ))
+                },
+            )
             .child(content.flex_shrink_0());
         let placement = if let Some(position) = self.position {
             anchored().position(position)
@@ -411,7 +449,7 @@ pub(crate) fn choice<V: Menus>(
 
 pub(crate) fn segment(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
+    label: impl IntoElement,
     active: bool,
     cx: &Context<View>,
     apply: impl Fn(&mut View) + 'static,
@@ -431,7 +469,7 @@ pub(crate) fn segment(
             b.bg(rgb(palette().selected))
                 .text_color(rgb(palette().accent_text))
         })
-        .child(label.into())
+        .child(label)
 }
 
 pub(crate) fn segments() -> Div {

@@ -11,6 +11,8 @@ pub(super) struct Viewport {
     pub low: f64,
     pub high: f64,
     pub span_db: f64,
+    /// Lower limit in dBFS. None links the spectrum to the EQ's vertical scale.
+    pub spectrum_floor: Option<i32>,
 }
 
 impl Default for Viewport {
@@ -19,6 +21,7 @@ impl Default for Viewport {
             low: 20.,
             high: 20_000.,
             span_db: 18.,
+            spectrum_floor: Some(-90),
         }
     }
 }
@@ -56,6 +59,11 @@ impl RangeDrag {
 }
 
 impl Viewport {
+    pub fn spectrum_floor_dbfs(self) -> f64 {
+        // The EQ spans both cuts and boosts. Full scale stays at the top.
+        self.spectrum_floor.map_or(-2. * self.span_db, f64::from)
+    }
+
     pub fn upper(rate: u32) -> f64 {
         (0.49 * f64::from(rate)).clamp(21., 20_000.)
     }
@@ -258,11 +266,6 @@ impl View {
         {
             drag.cancelled = true;
         }
-        let range = self.graph_range(&output.key, rate);
-        self.pane
-            .mix()
-            .output_spectrum
-            .update(cx, |s, cx| s.set_viewport(range, cx));
         if !self.pane.eq().expanded {
             return None;
         }
@@ -479,15 +482,74 @@ impl View {
             )
             .flex_1()
         }));
+        let mut spectrum = menu::segments();
+        let floors = [Some(-30), Some(-60), Some(-90), Some(-120), None];
+        for (i, floor) in floors.into_iter().enumerate() {
+            let key = key.clone();
+            let label = match floor {
+                Some(db) => format!("−{}", -db).into_any_element(),
+                None => controls::glyph(icons::LINK)
+                    .when(range.spectrum_floor.is_none(), |g| {
+                        g.text_color(gpui::rgb(crate::palette().accent_text))
+                    })
+                    .into_any_element(),
+            };
+            let preset = menu::segment(
+                ("spectrum-floor", i),
+                label,
+                range.spectrum_floor == floor,
+                cx,
+                move |v| {
+                    v.pane
+                        .eq_mut()
+                        .ranges
+                        .entry(key.clone())
+                        .or_default()
+                        .spectrum_floor = floor;
+                },
+            )
+            .flex_1()
+            .when(
+                floor.is_none() && self.pane.eq().range_drag.is_none(),
+                |b| {
+                    b.tooltip(controls::tooltip(
+                        "Link spectrum to EQ",
+                        Some("Use the same height per dB on both scales."),
+                    ))
+                },
+            );
+            spectrum = spectrum.child(preset);
+        }
         column()
             .w(px(270.))
-            .gap_1()
             .p_2()
             .child(self.range_events(cx))
-            .child(subdued("Frequency range").text_xs())
-            .child(frequencies)
-            .child(subdued("Response range (dB)").text_xs())
-            .child(spans)
+            .child(
+                column()
+                    .gap_1()
+                    .child(subdued("Frequency range").text_xs())
+                    .child(frequencies),
+            )
+            .child(
+                column()
+                    .gap_1()
+                    .child(subdued("Response range (dB)").text_xs())
+                    .child(spans),
+            )
+            .child(
+                column()
+                    .gap_1()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(subdued("Spectrum range (dBFS)").text_xs())
+                            .child(
+                                subdued(format!("−{} to 0", -range.spectrum_floor_dbfs()))
+                                    .text_xs(),
+                            ),
+                    )
+                    .child(spectrum),
+            )
     }
 }
 
@@ -517,7 +579,8 @@ mod tests {
             Viewport {
                 low: 33.,
                 high: 8000.,
-                span_db: 12.
+                span_db: 12.,
+                ..Default::default()
             }
         );
     }

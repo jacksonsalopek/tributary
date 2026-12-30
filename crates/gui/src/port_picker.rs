@@ -216,7 +216,8 @@ impl View {
         let mut devices = Vec::new();
         let mut counts = std::collections::HashMap::new();
         for ep in &self.state.status.endpoints {
-            if ep.kind != kind || self.state.hidden(&ep.node) {
+            // Mix-to-mix connections use the device picker and its cycle checks.
+            if ep.kind != kind || ep.node.starts_with("tributary.") || self.state.hidden(&ep.node) {
                 continue;
             }
             let name = self.state.endpoint_name(&ep.node, &ep.name);

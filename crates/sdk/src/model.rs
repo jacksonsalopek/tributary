@@ -1,3 +1,4 @@
+use crate::mixer::MAX_PLAYBACK_PERCENT;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -14,7 +15,7 @@ pub struct Config {
     /// Sample-peak ceiling in dBFS. An absent key leaves output protection disabled.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub output_limiters: std::collections::BTreeMap<String, f32>,
-    /// Preferred physical output by stable application key. Stream exceptions live on the graph.
+    /// Preferred playback output by stable application key. Stream exceptions live on the graph.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub application_outputs: std::collections::BTreeMap<String, String>,
     /// Persistent app identities shown first when playing in Quick Mixer.
@@ -84,7 +85,7 @@ pub struct EndpointPreferences {
     /// New listening level on an explicit output switch, in desktop points (0–100).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_percent: Option<u8>,
-    /// Cap on Tributary's desktop output adjustments (1–159).
+    /// Cap on Tributary's desktop output adjustments (1–200%).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum_percent: Option<u8>,
 }
@@ -116,10 +117,10 @@ impl Config {
 }
 
 /// UI settings only. Loading preferences must never write live levels.
-/// 159 is the rounded label for the existing 4× linear upper bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VolumePreferences {
+    /// Desktop percent, 100–200 globally. Individual outputs may lower it to 1.
     pub maximum_percent: u8,
     pub decibels: bool,
 }
@@ -127,7 +128,7 @@ pub struct VolumePreferences {
 impl Default for VolumePreferences {
     fn default() -> Self {
         Self {
-            maximum_percent: 159,
+            maximum_percent: MAX_PLAYBACK_PERCENT,
             decibels: false,
         }
     }
@@ -139,6 +140,10 @@ impl VolumePreferences {
     }
 
     pub fn maximum_gain(self) -> f32 {
+        // Older explicit 159% limits represented exactly 4×, rounded for display.
+        if self.maximum_percent == 159 {
+            return 4.;
+        }
         crate::mixer::desktop_gain(self.maximum_percent as f32).min(crate::mixer::MAX_PLAYBACK_GAIN)
     }
 }
@@ -252,6 +257,11 @@ pub struct Controls {
     pub enabled: bool,
     pub gain: f32,
     pub mute: bool,
+}
+
+impl Controls {
+    /// Routing source and monitor levels are linear, with 1.0 at unity.
+    pub const MAX_GAIN: f32 = 4.;
 }
 
 impl Default for Controls {
@@ -380,8 +390,8 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported configuration version");
         ensure!(
-            (100..=159).contains(&self.playback_volume.maximum_percent),
-            "Playback maximum must be 100–159%"
+            (100..=MAX_PLAYBACK_PERCENT).contains(&self.playback_volume.maximum_percent),
+            "Playback maximum must be 100–{MAX_PLAYBACK_PERCENT}%"
         );
         ensure!(
             self.system_sounds.starting_percent.is_none_or(|n| n <= 100),
@@ -398,8 +408,10 @@ impl Config {
                 "Preferred volume must be 0–100%"
             );
             ensure!(
-                prefs.maximum_percent.is_none_or(|p| (1..=159).contains(&p)),
-                "Maximum volume must be 1–159%"
+                prefs
+                    .maximum_percent
+                    .is_none_or(|p| (1..=MAX_PLAYBACK_PERCENT).contains(&p)),
+                "Maximum volume must be 1–{MAX_PLAYBACK_PERCENT}%"
             );
             ensure!(
                 prefs.priority.is_none_or(|p| (1..=9).contains(&p)),
@@ -431,8 +443,9 @@ impl Config {
             );
             validate_label(output, "Playback output")?;
             ensure!(
-                !output.starts_with("tributary."),
-                "Application policy requires an external playback output"
+                !output.starts_with("tributary.")
+                    || crate::mixer::virtual_output_id(output).is_some(),
+                "Choose a playback device or a virtual mix"
             );
         }
         for eq in self.output_equalizers.values() {
@@ -537,7 +550,7 @@ fn validate_label(label: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_id(id: &str) -> Result<()> {
+pub(crate) fn validate_id(id: &str) -> Result<()> {
     ensure!(
         !id.is_empty()
             && id.len() <= 80
@@ -554,7 +567,7 @@ fn validate_route(
     outputs: usize,
 ) -> Result<()> {
     ensure!(
-        (0.0..=4.0).contains(&controls.gain),
+        (0.0..=Controls::MAX_GAIN).contains(&controls.gain),
         "Gain must be between 0 and 4"
     );
     let mut seen = HashSet::new();
@@ -749,9 +762,27 @@ mod tests {
 #[cfg(test)]
 mod desktop_tests {
     #[test]
+    fn saved_playback_limits_round_trip_without_raising_the_old_ceiling() {
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["playback_volume"] = serde_json::json!({"maximum_percent": 159, "decibels": true});
+        let mut cfg: Config = serde_json::from_value(saved).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.playback_volume.maximum_gain(), 4.);
+        cfg.playback_volume.maximum_percent = 200;
+        cfg.endpoint_preferences
+            .entry("desk".into())
+            .or_default()
+            .maximum_percent = Some(175);
+        let cfg: Config = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.output_volume("desk").maximum_gain(), 1.75_f32.powi(3));
+        assert_eq!(cfg.output_volume("other").maximum_gain(), 8.);
+    }
+
+    #[test]
     fn playback_limits_preserve_default_range_and_reject_unsupported_values() {
         let mut cfg = Config::default();
-        assert_eq!(cfg.playback_volume.maximum_gain(), 4.);
+        assert_eq!(cfg.playback_volume.maximum_gain(), 8.);
         assert!(
             !serde_json::to_string(&cfg)
                 .unwrap()
@@ -759,7 +790,7 @@ mod desktop_tests {
         );
         cfg.playback_volume.maximum_percent = 125;
         assert_eq!(cfg.playback_volume.maximum_gain(), 1.25_f32.powi(3));
-        for value in [99, 160] {
+        for value in [99, 201] {
             cfg.playback_volume.maximum_percent = value;
             assert!(cfg.validate().is_err());
         }
@@ -826,7 +857,7 @@ mod desktop_tests {
             cfg.endpoint_preferences["studio"].paired_input.as_deref(),
             Some("mic")
         );
-        for invalid in [0, 160] {
+        for invalid in [0, 201] {
             cfg.endpoint_preferences
                 .get_mut("studio")
                 .unwrap()

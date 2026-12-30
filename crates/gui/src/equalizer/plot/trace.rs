@@ -1,5 +1,6 @@
 //! Display interpolation only. Keep measurements and EQ processing independent.
 use super::Plot;
+use crate::equalizer::spectrum;
 use crate::meter_motion::Motion;
 use gpui::{Path, PathBuilder, Pixels, Point, point, px};
 use std::time::Instant;
@@ -11,7 +12,7 @@ pub(super) fn points(plot: Plot, bins: &[Motion], step: f64, now: Instant) -> Ve
     if high <= range.low || step <= 0. {
         return Vec::new();
     }
-    let y = |value| area.bottom() - area.size.height * value;
+    let y = |value: f32| plot.spectrum_y((1. - f64::from(value)) * spectrum::FLOOR);
     // The first and last visible frequencies usually lie between bins. Include
     // their neighbours even if the whole zoomed range is narrower than one bin.
     let edge = |hz: f64| {
@@ -123,6 +124,40 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_range_redraws_quiet_bins_without_changing_the_eq() {
+        let now = Instant::now();
+        let bins = [Motion::new(spectrum::fraction(10f64.powf(-105. / 20.)), now); 3];
+        let level = |p| points(p, &bins, 10_000., now)[0].y;
+        let default = plot(Viewport::default());
+        let wide = plot(Viewport {
+            spectrum_floor: Some(-120),
+            ..Viewport::default()
+        });
+        assert_eq!(level(default), default.0.bottom());
+        assert_eq!(level(wide), wide.0.top() + wide.0.size.height * 0.875);
+        assert_eq!(wide.y(6.), default.y(6.));
+    }
+
+    #[test]
+    fn linked_spectrum_and_eq_use_the_same_pixels_per_db() {
+        let now = Instant::now();
+        let level = |p, db| {
+            let bins = [Motion::new(spectrum::fraction(10f64.powf(db / 20.)), now); 3];
+            points(p, &bins, 10_000., now)[0].y
+        };
+        for span_db in [6., 12., 18., 24., 36.] {
+            let p = plot(Viewport {
+                span_db,
+                spectrum_floor: None,
+                ..Viewport::default()
+            });
+            assert_eq!(level(p, 0.), p.0.top());
+            let boost = level(p, -9.) - level(p, -6.);
+            assert!((boost - (p.y(0.) - p.y(3.))).abs() < px(0.001));
+        }
+    }
+
+    #[test]
     fn both_edges_are_drawn_even_when_zoomed_between_two_bins() {
         let now = Instant::now();
         for n in FFT_SIZES {
@@ -153,7 +188,7 @@ mod tests {
         let bins: Vec<_> = frame
             .magnitudes
             .iter()
-            .map(|v| Motion::new((1. + 20. * v.log10() / 90.).clamp(0., 1.) as f32, now))
+            .map(|&v| Motion::new(spectrum::fraction(v), now))
             .collect();
         let plot = plot(Viewport::default());
         let pts = points(plot, &bins, 48000. / MAX_FFT_SIZE as f64, now);
@@ -169,7 +204,7 @@ mod tests {
         let plot = plot(Viewport::default());
         let silent = points(plot, &bins, 12., now);
         assert!(path(&silent, plot.0.bottom(), false).is_none());
-        bins[1000] = Motion::new(0.75, now);
+        bins[1000] = Motion::new(spectrum::fraction(10f64.powf(-22.5 / 20.)), now);
         let pts = points(plot, &bins, 12., now);
         let peak = pts.iter().position(|p| p.x == plot.x(12000.)).unwrap();
         let level = plot.0.top() + plot.0.size.height * 0.25;

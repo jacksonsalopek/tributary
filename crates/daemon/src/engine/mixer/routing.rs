@@ -133,9 +133,11 @@ impl Metadata {
         for (&id, node) in &graph.streams {
             if !node.routing.get().is_some_and(|caps| caps.pinned)
                 || !self.can_route(id, node)
-                || !linked
-                    .get(&id)
-                    .is_some_and(|links| links.outputs.contains(&active))
+                || !linked.get(&id).is_some_and(|links| {
+                    links.outputs.contains(&active)
+                        || tributary_sdk::mixer::virtual_output_id(&active)
+                            .is_some_and(|id| links.virtual_links.contains(id))
+                })
                 || self.claim(id, graph).is_some()
                 || self.state.borrow().targets.contains_key(&id)
                 || self
@@ -340,7 +342,11 @@ impl Graph {
                 .entry(source)
                 .or_insert_with(Destinations::default);
             if let Some(name) = sinks.get(&sink) {
-                path.outputs.insert((*name).into());
+                if let Some(mix) = tributary_sdk::mixer::virtual_output_id(name) {
+                    path.virtual_links.insert(mix.into());
+                } else {
+                    path.outputs.insert((*name).into());
+                }
             } else if Some(sink) == silent {
                 path.capture_muted = true;
             } else if let Some(props) = self.nodes.get(&sink)

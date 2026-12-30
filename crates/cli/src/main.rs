@@ -397,6 +397,9 @@ fn main() -> Result<()> {
             let (name, kind, count) = match rest {
                 ["pass"] => ("Pass-Thru".to_owned(), SourceKind::PassThru, 64),
                 ["hardware", node, selection @ ..] => {
+                    if let Some(source) = tributary_sdk::mixer::virtual_input_id(node) {
+                        bail!("Use source {id} device {source} to connect a virtual mix");
+                    }
                     let status = client.status()?;
                     let endpoint = status.endpoint(EndpointKind::Input, node);
                     wires =
@@ -456,6 +459,9 @@ fn main() -> Result<()> {
             return Ok(());
         }
         ["monitor", id, node, selection @ ..] => {
+            if let Some(target) = tributary_sdk::mixer::virtual_output_id(node) {
+                bail!("Use source {target} device {id} to connect a virtual mix");
+            }
             let device = device(config, id)?;
             let status = client.status()?;
             let endpoint = status.endpoint(EndpointKind::Output, node);

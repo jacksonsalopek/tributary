@@ -328,7 +328,7 @@ impl Client {
         Ok(RouterProxy::new(&self.connection)?.select_output(key)?)
     }
 
-    /// Set the WirePlumber default to a physical input node from Status::endpoints.
+    /// Request a WirePlumber default input from Status::endpoints, including virtual mixes.
     pub fn select_input(&self, key: &str) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.select_input(key)?)
     }
@@ -345,7 +345,7 @@ impl Client {
         Ok(RouterProxy::new(&self.connection)?.set_output_balance(key, position.into())?)
     }
 
-    /// Adjust a single physical input, preserving channel ratios. Linear amplitude 0–4.
+    /// Adjust a single input, preserving channel ratios. Linear amplitude 0–4.
     pub fn set_input_volume(&self, key: &str, gain: f32) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.set_input_volume(key, gain.into())?)
     }
@@ -356,11 +356,12 @@ impl Client {
         Ok(RouterProxy::new(&self.connection)?.mute_all_inputs()?)
     }
 
-    /// Mute or unmute one native input. Other inputs and virtual mixes stay independent.
+    /// Mute or unmute one input. Other inputs stay independent.
     pub fn set_input_mute(&self, key: &str, muted: bool) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.set_input_mute(key, muted)?)
     }
 
+    /// Set native output gain in linear amplitude (0–8, or 0–200% desktop volume).
     pub fn set_output_volume(&self, key: &str, gain: f32) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.set_output_volume(key, gain.into())?)
     }
@@ -375,6 +376,7 @@ impl Client {
         Ok(RouterProxy::new(&self.connection)?.set_app_balance(key, position.into())?)
     }
 
+    /// Set application playback gain in linear amplitude (0–8).
     pub fn set_app_volume(&self, key: &str, gain: f32) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.set_app_volume(key, gain.into())?)
     }
@@ -389,6 +391,7 @@ impl Client {
         Ok(RouterProxy::new(&self.connection)?.set_stream_balance(key, position.into())?)
     }
 
+    /// Set a live playback stream's gain in linear amplitude (0–8).
     pub fn set_stream_volume(&self, key: &str, gain: f32) -> Result<()> {
         Ok(RouterProxy::new(&self.connection)?.set_stream_volume(key, gain.into())?)
     }

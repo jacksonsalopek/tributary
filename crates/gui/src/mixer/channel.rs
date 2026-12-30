@@ -173,16 +173,11 @@ pub(crate) trait ChannelMenu: BalanceControl {
                 cx,
             );
         }
-        let destinations = s
+        let destinations = mixer
             .outputs
             .iter()
-            .filter_map(|key| {
-                mixer
-                    .outputs
-                    .iter()
-                    .find(|o| &o.key == key)
-                    .map(|o| self.playback_state().endpoint_name(&o.key, &o.name))
-            })
+            .filter(|o| s.linked_to(&o.key))
+            .map(|o| self.playback_state().endpoint_name(&o.key, &o.name))
             .collect::<Vec<_>>()
             .join(", ");
         let mut details = format!("{} ch", s.channels);

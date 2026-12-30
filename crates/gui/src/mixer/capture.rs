@@ -35,17 +35,21 @@ pub(super) fn indicator(mixer: &MixerState, compact: bool) -> Div {
 
 pub(super) fn mute_all<V: Volume>(view: &V, mixer: &MixerState, cx: &gpui::Context<V>) -> Div {
     let state = view.playback_state();
-    let muted = mixer
-        .inputs
-        .iter()
-        .filter(|i| i.muted == Some(true))
-        .count();
-    let (label, icon, command) = if muted == mixer.inputs.len() {
+    let inputs: Vec<_> = mixer.physical_inputs().collect();
+    let muted = inputs.iter().filter(|i| i.muted == Some(true)).count();
+    let (label, icon, command) = if muted == inputs.len() {
         // Only unmute the inputs confirmed muted when the action was shown.
-        let keys = mixer.inputs.iter().map(|i| i.key.clone()).collect();
+        let keys = inputs.iter().map(|i| i.key.clone()).collect();
         ("Unmute all", icons::INPUT, Command::UnmuteInputs(keys))
     } else {
         ("Mute all", icons::INPUT_MUTED, Command::MuteAllInputs)
+    };
+    let label = if inputs.len() == mixer.inputs.len() {
+        label
+    } else if muted == inputs.len() {
+        "Unmute all physical inputs"
+    } else {
+        "Mute all physical inputs"
     };
     column()
         .gap_1()
@@ -56,27 +60,21 @@ pub(super) fn mute_all<V: Volume>(view: &V, mixer: &MixerState, cx: &gpui::Conte
             .child(glyph(icon))
             .when(view.volume_drag().is_none(), |b| {
                 b.tooltip(controls::hint(format!(
-                    "{muted} of {} inputs muted",
-                    mixer.inputs.len()
+                    "{muted} of {} physical inputs muted",
+                    inputs.len()
                 )))
             }),
         )
-        .children(
-            mixer
-                .inputs
-                .iter()
-                .filter(|i| i.muted.is_none())
-                .map(|input| {
-                    let hardware = state
-                        .status
-                        .endpoint(tributary_sdk::EndpointKind::Input, &input.key)
-                        .map_or(input.key.as_str(), |ep| ep.name.as_str());
-                    let name = state.endpoint_name(&input.key, hardware);
-                    subdued(format!("Mute unavailable · {name}"))
-                        .px_2()
-                        .text_xs()
-                }),
-        )
+        .children(inputs.iter().filter(|i| i.muted.is_none()).map(|input| {
+            let hardware = state
+                .status
+                .endpoint(tributary_sdk::EndpointKind::Input, &input.key)
+                .map_or(input.key.as_str(), |ep| ep.name.as_str());
+            let name = state.endpoint_name(&input.key, hardware);
+            subdued(format!("Mute unavailable · {name}"))
+                .px_2()
+                .text_xs()
+        }))
 }
 
 pub(super) fn details(view: &impl Volume, mixer: &MixerState) -> Div {
@@ -85,12 +83,12 @@ pub(super) fn details(view: &impl Volume, mixer: &MixerState) -> Div {
         .gap_0()
         .child(menu::title("Active capture"))
         .children(mixer.capture_links.iter().enumerate().map(|(index, link)| {
-            let muted = link.kind == CaptureKind::Input
+            let muted = matches!(link.kind, CaptureKind::Input | CaptureKind::Virtual)
                 && mixer
                     .inputs
                     .iter()
                     .any(|mic| mic.key == link.source && mic.muted == Some(true));
-            let selected = link.kind == CaptureKind::Input
+            let selected = matches!(link.kind, CaptureKind::Input | CaptureKind::Virtual)
                 && mixer.selected_input.as_ref() == Some(&link.source);
             let (label, icon) = match link.kind {
                 CaptureKind::Input if muted => ("Mic", icons::INPUT_MUTED),

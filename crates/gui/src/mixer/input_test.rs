@@ -62,9 +62,14 @@ pub(super) fn panel<V: Volume>(view: &V, input: &str, cx: &Context<V>) -> Div {
     if !(1..=8).contains(&ep.channels) || ep.channels != ep.channel_positions.len() {
         return panel.child(super::menu::title("Test available for 1–8 named channels"));
     }
+    let label = if tributary_sdk::mixer::virtual_input_id(input).is_some() {
+        "Test mix"
+    } else {
+        "Test microphone"
+    };
     let key = input.to_owned();
     panel.child(
-        super::menu::detail("test-input", "Test microphone", cx, move |v, w, cx| {
+        super::menu::detail("test-input", label, cx, move |v, w, cx| {
             let state = v.playback_state();
             let Some(mixer) = &state.status.mixer else {
                 return;
@@ -181,7 +186,7 @@ impl Meter {
             reading: if worker.is_ok() {
                 Reading::Opening
             } else {
-                Reading::Failed("Could not start the microphone test.".into())
+                Reading::Failed("Could not start the input test.".into())
             },
             output: name,
             channels,
@@ -226,7 +231,7 @@ fn run(
         let Some(block) = mic.read()? else {
             ensure!(
                 last.elapsed() < Duration::from_secs(2),
-                "No microphone signal received. Check the input."
+                "No signal received. Check the input."
             );
             std::thread::sleep(Duration::from_millis(4));
             continue;
@@ -296,7 +301,7 @@ impl Render for Meter {
         let mut panel = column().gap_1();
         let output = self.output.as_deref();
         match &self.reading {
-            Reading::Opening => panel.child(subdued("Opening microphone…").px_2()),
+            Reading::Opening => panel.child(subdued("Opening input…").px_2()),
             Reading::Failed(message) => panel.child(subdued(message.clone()).text_xs().px_2()),
             Reading::Playing => panel.child(heading("Playing test…").px_2()),
             Reading::Ready { clipped, gap } => panel

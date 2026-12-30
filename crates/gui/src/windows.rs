@@ -110,37 +110,41 @@ impl Request {
     }
 
     fn open(self, cx: &mut App) {
-        if let Self::Editor(w) = self {
-            return open(w, cx);
+        match self {
+            Self::Editor(workspace) => open(workspace, cx),
+            Self::Quick => open_quick_mixer(cx),
         }
-        if let Some(panel) = cx.global::<Windows>().quick
-            && panel
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
+    }
+}
+
+pub(super) fn open_quick_mixer(cx: &mut App) {
+    if let Some(panel) = cx.global::<Windows>().quick
+        && panel
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return;
+    }
+    let bounds = Bounds::centered(None, size(px(460.), px(crate::compact::BASE_HEIGHT)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(360.), px(crate::compact::BASE_HEIGHT))),
+        kind: gpui::WindowKind::PopUp,
+        titlebar: None,
+        ..Default::default()
+    };
+    match cx.open_window(options, |window, cx| {
+        window.set_app_id(APP_ID);
+        window.set_window_title("Tributary Quick Mixer");
+        let panel = cx.new(|cx| Compact::live(window, cx));
+        window.focus(&panel.read(cx).focus);
+        panel
+    }) {
+        Ok(panel) => {
+            cx.global_mut::<Windows>().quick = Some(panel);
+            cx.activate(true);
         }
-        let bounds = Bounds::centered(None, size(px(460.), px(crate::compact::BASE_HEIGHT)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(360.), px(crate::compact::BASE_HEIGHT))),
-            kind: gpui::WindowKind::PopUp,
-            titlebar: None,
-            ..Default::default()
-        };
-        match cx.open_window(options, |window, cx| {
-            window.set_app_id(APP_ID);
-            window.set_window_title("Tributary Quick Mixer");
-            let panel = cx.new(|cx| Compact::live(window, cx));
-            window.focus(&panel.read(cx).focus);
-            panel
-        }) {
-            Ok(panel) => {
-                cx.global_mut::<Windows>().quick = Some(panel);
-                cx.activate(true);
-            }
-            Err(error) => eprintln!("Could not open Quick Mixer: {error}"),
-        }
+        Err(error) => eprintln!("Could not open Quick Mixer: {error}"),
     }
 }
 

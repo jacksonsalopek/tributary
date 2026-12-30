@@ -133,6 +133,7 @@ struct View {
     selected_cable: Option<wiring::CableSelection>,
     cable_drag: Option<wiring::CableDrag>,
     volume_drag: Option<volume::Drag>,
+    volume_wheel: volume::Wheel,
     balance_drag: Option<mixer::BalanceDrag>,
     popup: Option<mixer::menu::Popup>,
     narrow_editor: bool,
@@ -176,6 +177,7 @@ impl View {
             selected_cable: None,
             cable_drag: None,
             volume_drag: None,
+            volume_wheel: Default::default(),
             balance_drag: None,
             popup: None,
             narrow_editor: true,
@@ -966,7 +968,7 @@ impl gpui::Render for View {
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release_sidebar)))
             .child(self.volume_events(cx))
             .when(self.popup.is_some(), |root| root
-                .capture_key_down(cx.listener(Self::menu_key))
+                .capture_key_down(cx.listener(Self::mixer_menu_key))
                 .on_scroll_wheel(cx.listener(|v, _, window, cx| {
                     v.close_menu(window);
                     cx.notify();
@@ -1110,12 +1112,7 @@ impl View {
 
     fn show_workspace_hints(&self) -> bool {
         // GPUI can keep an already-visible tooltip over an occluding element.
-        self.dialog.is_none()
-            && self.popup.is_none()
-            && self.cable_drag.is_none()
-            && self.balance_drag.is_none()
-            && self.volume_drag.is_none()
-            && !self.pane.dragging()
+        self.dialog.is_none() && self.popup.is_none() && !self.dragging_control()
     }
 
     fn connection_status(&self, concise: bool) -> gpui::Stateful<gpui::Div> {
