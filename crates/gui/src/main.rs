@@ -826,7 +826,7 @@ fn titlebar(
                 .px_2()
                 .gap_2()
                 .child(
-                    glyph("tributary-mark.svg")
+                    glyph("tributary-mark-small.svg")
                         .size(px(18.))
                         .text_color(rgb(palette().accent_text)),
                 )

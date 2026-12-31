@@ -6,6 +6,20 @@ DESTDIR ?=
 PROFILE ?= release
 USER_DATADIR = $(or $(XDG_DATA_HOME),$(HOME)/.local/share)
 USER_PATHS = PREFIX="$(HOME)/.local" DATADIR="$(USER_DATADIR)" SYSTEMD_USER_DIR="$(USER_DATADIR)/systemd/user" USER_INSTALL=1
+ICON_THEME = $(DESTDIR)$(DATADIR)/icons/hicolor
+ICON_SIZES = 16 22 24 32 36 48 64 72 96 128 192 256 512
+APP_ICONS = $(foreach size,$(ICON_SIZES),$(size)x$(size)/apps/audio.fluid.Tributary.png) \
+	scalable/apps/audio.fluid.Tributary.svg symbolic/apps/audio.fluid.Tributary-symbolic.svg
+
+# Desktop icon lookups can stay cached when only files deep in the theme change.
+define refresh_icons
+	@if test -z "$(DESTDIR)" && test -d "$(ICON_THEME)"; then \
+		touch "$(ICON_THEME)"; \
+		if test -f "$(ICON_THEME)/icon-theme.cache" && command -v gtk-update-icon-cache >/dev/null; then \
+			gtk-update-icon-cache -f -t "$(ICON_THEME)"; \
+		fi; \
+	fi
+endef
 
 .PHONY: all install install-app install-gui install-native
 all:
@@ -46,7 +60,10 @@ ifeq ($(USER_INSTALL),1)
 	sed -i 's|^Exec=tributary-launch|Exec="$(BINDIR)/tributary-launch"|' "$(DESTDIR)$(DATADIR)/applications/audio.fluid.Tributary.desktop"
 endif
 	install -Dm644 data/audio.fluid.Tributary.metainfo.xml "$(DESTDIR)$(DATADIR)/metainfo/audio.fluid.Tributary.metainfo.xml"
-	install -Dm644 data/audio.fluid.Tributary.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/audio.fluid.Tributary.svg"
+	@set -e; for icon in $(APP_ICONS); do \
+		install -Dm644 "packaging/icons/hicolor/$$icon" "$(ICON_THEME)/$$icon"; \
+	done
+	$(refresh_icons)
 
 install-native:
 	install -d "$(DESTDIR)$(DATADIR)/dbus-1/services" "$(DESTDIR)$(SYSTEMD_USER_DIR)"
@@ -57,5 +74,7 @@ install-native:
 uninstall:
 	$(RM) "$(DESTDIR)$(BINDIR)/tributary" "$(DESTDIR)$(BINDIR)/tributaryd" "$(DESTDIR)$(BINDIR)/tributaryctl" "$(DESTDIR)$(BINDIR)/tributary-launch"
 	$(RM) "$(DESTDIR)$(DATADIR)/applications/audio.fluid.Tributary.desktop" "$(DESTDIR)$(DATADIR)/metainfo/audio.fluid.Tributary.metainfo.xml"
-	$(RM) "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/audio.fluid.Tributary.svg" "$(DESTDIR)$(DATADIR)/dbus-1/services/audio.fluid.Tributary.Daemon.service"
+	$(RM) "$(DESTDIR)$(DATADIR)/dbus-1/services/audio.fluid.Tributary.Daemon.service"
+	$(RM) $(foreach icon,$(APP_ICONS),"$(ICON_THEME)/$(icon)")
+	$(refresh_icons)
 	$(RM) "$(DESTDIR)$(SYSTEMD_USER_DIR)/tributaryd.service"
