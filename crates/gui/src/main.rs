@@ -1214,15 +1214,11 @@ impl View {
                 sidebar.child(
                     row()
                         .h(px(68.))
-                        .px_5()
+                        .px_3()
                         .flex_shrink_0()
-                        .gap(px(11.))
-                        .child(
-                            glyph("tributary-mark.svg")
-                                .size(px(25.))
-                                .text_color(rgb(palette().accent_text)),
-                        )
-                        .child(heading("Routing").text_lg()),
+                        .gap_1()
+                        .child(controls::tributary_icon())
+                        .child(heading("Tributary").text_lg()),
                 )
             })
             .child(

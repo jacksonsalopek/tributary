@@ -3,7 +3,10 @@ use crate::theme::metrics::{CONTROL, CONTROL_RADIUS, GLYPH};
 use gpui::{
     App, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(rust_embed::RustEmbed)]
@@ -181,6 +184,23 @@ pub fn glyph(path: &'static str) -> gpui::Svg {
         .path(path)
         .text_color(rgb(palette().muted))
         .size(GLYPH)
+        .flex_shrink_0()
+}
+
+pub fn tributary_icon() -> gpui::Img {
+    static ICON: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../../packaging/icons/hicolor/72x72/apps/audio.fluid.Tributary.png")
+                .to_vec(),
+        ))
+    });
+
+    // Center the visible case within the header despite the extra space above it.
+    gpui::img(ICON.clone())
+        .w(px(47.))
+        .h(px(36.))
+        .mt(-px(6.))
         .flex_shrink_0()
 }
 

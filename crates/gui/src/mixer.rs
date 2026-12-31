@@ -96,7 +96,7 @@ impl View {
     pub(super) fn mixer(&mut self, width: Pixels, height: Pixels, cx: &mut Context<Self>) -> Div {
         let compact = width < px(620.);
         let hints = self.show_workspace_hints();
-        let mut header = bar(Edge::Bottom).child(heading("Mixer").text_lg().flex_shrink_0().mr_1());
+        let mut header = bar(Edge::Bottom).child(controls::tributary_icon().mr_1());
         let mut body = column()
             .id("mixer-scroll")
             .flex_1()
